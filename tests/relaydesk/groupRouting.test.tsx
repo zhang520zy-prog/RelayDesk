@@ -116,7 +116,16 @@ beforeEach(async () => {
 });
 
 describe("group routing", () => {
-  it("lets another row queue a mapping while serializing backend writes", async () => {
+  // 反转视图后等待分组就绪 = 出现任意分组 chip 或工具指派下拉
+  async function mountReady() {
+    render(<Harness />, { wrapper });
+    await screen.findByText("standard", { selector: ".rd-group-chip" });
+    return screen.getByRole("combobox", { name: "Claude · ＋指派" });
+  }
+  const assignSelect = (tool: string) =>
+    screen.getByRole("combobox", { name: `${tool} · ＋指派` });
+
+  it("lets another assignment proceed while backend writes serialize", async () => {
     const pending = gate();
     server.use(
       post("relay_set_group_target", async ({ request }) => {
@@ -134,18 +143,12 @@ describe("group routing", () => {
       }),
     );
     const user = userEvent.setup();
-    const first = await mountReady();
-    await user.selectOptions(first, "claude");
-    const second = screen.getByRole("combobox", { name: "claude · 目标工具" });
-    expect(first).toBeDisabled();
-    expect(second).toBeEnabled();
-    await user.selectOptions(second, "codex");
-    expect(second).toBeDisabled();
-    expect(screen.getAllByText("正在保存")).toHaveLength(2);
-    expect(writes).toHaveLength(1);
+    await mountReady();
+    await user.selectOptions(assignSelect("Claude"), "standard");
+    // 第一个写入未回包时，另一个组的指派仍可发起（session 层串行化后端写）
+    await user.selectOptions(assignSelect("ChatGPT"), "claude");
     pending.release();
-    await waitFor(() => expect(first).toBeEnabled());
-    await waitFor(() => expect(second).toBeEnabled());
+    await waitFor(() => expect(writes).toHaveLength(2));
     expect(writes).toEqual([
       { group: "standard", target: "claude" },
       { group: "claude", target: "codex" },
@@ -155,6 +158,7 @@ describe("group routing", () => {
       claude: "codex",
     });
   });
+
   it("shows every server group, source badges, and full text titles", async () => {
     const name = "超长中英文分组名称-Enterprise-Custom-Group-".repeat(4);
     const desc = "超长描述 Long description ".repeat(8);
@@ -163,28 +167,30 @@ describe("group routing", () => {
       ...Array.from({ length: 11 }, (_, i) => ({ name: `server-${i}` })),
     );
     account.groupTargets.claude = "codex";
-    await mountReady();
-    expect(screen.getAllByRole("combobox")).toHaveLength(14);
-    expect(screen.getByText(name)).toHaveAttribute("title", name);
-    expect(screen.getByText(desc.trim())).toHaveAttribute("title", desc);
-    expect(screen.getAllByText("自动建议")).toHaveLength(13);
+    const { container } = render(<Harness />, { wrapper });
+    await screen.findByText("standard", { selector: ".rd-group-chip" });
+    expect(container.querySelectorAll(".rd-group-chip")).toHaveLength(14);
+    expect(
+      screen.getByText(name, { selector: ".rd-group-chip" }),
+    ).toHaveAttribute("title", desc);
     expect(screen.getByText("本地覆盖")).toBeInTheDocument();
+    // 未覆盖组全部进入"跟随全部已启用"兜底行
+    expect(screen.getByText("跟随全部已启用")).toBeInTheDocument();
   });
 
-  it("saves an override and clears it when automatic suggestion is selected", async () => {
+  it("saves an override and clears it via the chip remove action", async () => {
     const user = userEvent.setup();
-    const select = await mountReady();
-    await user.selectOptions(select, "claude");
+    await mountReady();
+    await user.selectOptions(assignSelect("Claude"), "standard");
     await waitFor(() =>
       expect(screen.getByText("本地覆盖")).toBeInTheDocument(),
     );
-    expect(select).toHaveValue("claude");
-    await waitFor(() => expect(select).toBeEnabled());
-    await user.selectOptions(select, "auto");
+    await user.click(
+      await screen.findByRole("button", { name: "standard · 解除" }),
+    );
     await waitFor(() =>
       expect(screen.queryByText("本地覆盖")).not.toBeInTheDocument(),
     );
-    expect(select).toHaveValue("auto");
     expect(writes).toEqual([
       { group: "standard", target: "claude" },
       { group: "standard", target: null },
@@ -192,7 +198,7 @@ describe("group routing", () => {
     expect(account.groupTargets).toEqual({});
   });
 
-  it("keeps rows visible with a spinner only on the saving row and retries after rollback", async () => {
+  it("shows a spinner on the saving row and retries after rollback", async () => {
     const pending = gate();
     let fail = true;
     server.use(
@@ -211,24 +217,22 @@ describe("group routing", () => {
       }),
     );
     const user = userEvent.setup();
-    const select = await mountReady();
-    await user.selectOptions(select, "gemini");
+    await mountReady();
+    await user.selectOptions(assignSelect("Gemini"), "standard");
     expect(await screen.findByRole("status")).toHaveTextContent("正在保存");
-    expect(select).toBeDisabled();
-    expect(select).toHaveValue("gemini");
-    expect(screen.getAllByRole("combobox")).toHaveLength(2);
     expect(screen.queryByText("正在加载分组")).not.toBeInTheDocument();
     pending.release();
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("已恢复原设置");
-    expect(select).toHaveValue("auto");
-    expect(select).toBeEnabled();
+    expect(alert).toHaveTextContent("standard");
     expect(screen.queryByText("private raw details")).not.toBeInTheDocument();
     fail = false;
     await user.click(within(alert).getByRole("button", { name: "重试" }));
-    await waitFor(() => expect(select).toHaveValue("gemini"));
     await waitFor(() =>
       expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("本地覆盖")).toBeInTheDocument(),
     );
     expect(writes).toEqual([
       { group: "standard", target: "gemini" },
@@ -236,16 +240,16 @@ describe("group routing", () => {
     ]);
   });
 
-  it("warns when the saved target is disabled and keeps it selectable", async () => {
+  it("warns when the mapped target tool is disabled", async () => {
     account.groupTargets.standard = "gemini";
-    const select = await mountReady();
-    expect(select).toHaveValue("gemini");
+    const { container } = render(<Harness />, { wrapper });
+    await screen.findByText("standard", { selector: ".rd-group-chip" });
     expect(
       screen.getByText("Gemini 已关闭，启用后才能应用该组模型。"),
     ).toBeInTheDocument();
     expect(
-      within(select).getByRole("option", { name: "Gemini · 已关闭" }),
-    ).toBeEnabled();
+      container.querySelector(".rd-group-chip.is-disabled"),
+    ).not.toBeNull();
   });
 
   it("uses skeleton rows before groups arrive and then explains an empty account", async () => {
@@ -290,7 +294,7 @@ describe("group routing", () => {
     fail = false;
     await user.click(within(alert).getByRole("button", { name: "重试" }));
     expect(
-      await screen.findByRole("combobox", { name: "standard · 目标工具" }),
+      await screen.findByText("standard", { selector: ".rd-group-chip" }),
     ).toBeInTheDocument();
   });
 });

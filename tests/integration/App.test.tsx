@@ -998,8 +998,8 @@ describe("RelayDesk user flows", () => {
     mount();
     await user.click(await screen.findByRole("button", { name: "应用目标" }));
     await user.selectOptions(
-      await screen.findByRole("combobox", { name: "standard · 目标工具" }),
-      "claude",
+      await screen.findByRole("combobox", { name: "Claude · ＋指派" }),
+      "standard",
     );
     await waitFor(() => expect(account!.groupTargets.standard).toBe("claude"));
     await user.click(screen.getByRole("button", { name: "模型中心" }));

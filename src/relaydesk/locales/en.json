@@ -753,5 +753,8 @@
   "piiModeHint": "Detects sensitive data in outbound request bodies: mask replaces values with placeholders restored on the way back; block rejects the request; off costs nothing.",
   "piiWarned": "PII detected: {{hits}} field(s) let through",
   "routing": "Routing",
-  "routingPageHint": "Request-level routing: per-tool strategy, candidate order and live state. Strategies apply only when failover is enabled with ≥2 queued providers."
+  "routingPageHint": "Request-level routing: per-tool strategy, candidate order and live state. Strategies apply only when failover is enabled with ≥2 queued providers.",
+  "groupAssign": "+ Assign",
+  "groupAutoBucket": "Follow all enabled",
+  "groupResetToAuto": "Back to auto suggestion"
 }

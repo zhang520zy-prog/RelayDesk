@@ -1,6 +1,6 @@
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, Loader2, RefreshCw, X } from "lucide-react";
 import {
   inferDeployTools,
   inferRelayTargets,
@@ -18,128 +18,132 @@ type ChangeGroupTarget = (
 ) => Promise<boolean>;
 type Selection = RelayTarget | "auto";
 
-function GroupRoutingRow({
+/** 分组的归属判定：显式覆盖 > 家族推断 > 全部已启用；仅部署组单列 */
+type Bucket =
+  | { kind: "explicit"; tool: RelayTarget }
+  | { kind: "inferred"; tool: RelayTarget }
+  | { kind: "all" }
+  | { kind: "deploy" };
+
+function bucketOf(group: RelayGroup, mapped?: RelayTarget): Bucket {
+  if (mapped) return { kind: "explicit", tool: mapped };
+  const inferred = inferRelayTargets(group.name)[0];
+  if (inferred) return { kind: "inferred", tool: inferred };
+  if (inferDeployTools(group.name)[0]) return { kind: "deploy" };
+  return { kind: "all" };
+}
+
+function GroupChip({
   group,
-  target,
-  apps,
+  explicit,
+  disabledTarget,
   busy,
-  changeGroupTarget,
+  onUnassign,
 }: {
   group: RelayGroup;
-  target?: RelayTarget;
-  apps: RelayApplyApps;
+  explicit: boolean;
+  disabledTarget: boolean;
   busy: boolean;
-  changeGroupTarget: ChangeGroupTarget;
+  onUnassign?: () => void;
 }) {
   const { t } = useTranslation("relaydesk");
-  const noticeId = useId();
-  const saving = useRef(false);
-  const [draft, setDraft] = useState<Selection | null>(null);
-  const [failedSelection, setFailedSelection] = useState<Selection | null>(
-    null,
-  );
-  // 建议值必须与 apply 的推断一致：显示推断目标本身；
-  // 推断不出的组（如 Grok/特惠组）落到"全部已启用"，不再假装猜中某客户端。
-  const suggestion = inferRelayTargets(group.name)[0] ?? null;
-  // 归属仅部署工具的组（如 SWE 系列 → Devin）：不下拉可选，但要标出来
-  const deployOnly = inferDeployTools(group.name)[0] ?? null;
-  const selected = draft ?? target ?? "auto";
-  const effectiveTarget =
-    selected === "auto" ? (suggestion ?? undefined) : selected;
-  const disabledTarget = effectiveTarget
-    ? !apps[effectiveTarget]
-    : !targetIds.some((id) => apps[id]);
-
-  async function save(next: Selection) {
-    if (busy || saving.current) return;
-    saving.current = true;
-    setDraft(next);
-    setFailedSelection(null);
-    let saved = false;
-    try {
-      saved = await changeGroupTarget(
-        group.name,
-        next === "auto" ? null : next,
-      );
-    } catch {
-      // Keep raw backend details out of the UI, including credentials.
-    } finally {
-      saving.current = false;
-      setDraft(null);
-      if (!saved) setFailedSelection(next);
-    }
-  }
-
   return (
-    <div className="rd-routing-row" role="listitem" aria-busy={draft !== null}>
-      <div className="rd-routing-description">
-        <strong title={group.name}>{group.name}</strong>
-        {group.desc && <small title={group.desc}>{group.desc}</small>}
-        <span className={`rd-routing-source ${target ? "is-local" : ""}`}>
-          {t(target ? "groupRoutingLocal" : "groupRoutingAutomatic")}
-        </span>
-        {deployOnly && (
-          <span
-            className="rd-routing-deploy-badge"
-            title={t("groupRoutingDeployHint")}
-          >
-            {t("groupRoutingDeployBadge")}
-          </span>
-        )}
-      </div>
-      <div className="rd-routing-control">
-        <select
-          aria-label={`${group.name} · ${t("groupTarget")}`}
-          aria-describedby={
-            disabledTarget || failedSelection ? noticeId : undefined
-          }
-          value={selected}
-          disabled={busy || draft !== null}
-          onChange={(event) => void save(event.target.value as Selection)}
+    <span
+      className={`rd-group-chip ${explicit ? "is-explicit" : "is-auto"}${disabledTarget ? " is-disabled" : ""}`}
+      title={group.desc || group.name}
+    >
+      {group.name}
+      {explicit && (
+        <span className="rd-group-chip__tag">{t("groupRoutingLocal")}</span>
+      )}
+      {disabledTarget && (
+        <AlertTriangle
+          size={12}
+          aria-hidden="true"
+          className="rd-group-chip__warn"
+        />
+      )}
+      {explicit && onUnassign && (
+        <button
+          type="button"
+          className="rd-group-chip__x"
+          aria-label={`${group.name} · ${t("unrest")}`}
+          title={t("groupResetToAuto")}
+          disabled={busy}
+          onClick={onUnassign}
         >
-          <option value="auto">
-            {suggestion
-              ? t("followSuggestion", { target: targetLabels[suggestion] })
-              : t("followAllEnabled")}
-          </option>
-          {targetIds.map((id) => (
-            <option key={id} value={id}>
-              {apps[id]
-                ? targetLabels[id]
-                : t("groupRoutingDisabledOption", { target: targetLabels[id] })}
-            </option>
-          ))}
-        </select>
-        {draft !== null && (
+          <X size={11} />
+        </button>
+      )}
+    </span>
+  );
+}
+
+function ToolGroupRow({
+  tool,
+  groups,
+  others,
+  apps,
+  busy,
+  saving,
+  onSave,
+}: {
+  tool: RelayTarget;
+  groups: { group: RelayGroup; explicit: boolean }[];
+  others: RelayGroup[];
+  apps: RelayApplyApps;
+  busy: boolean;
+  saving: Map<string, Selection>;
+  onSave: (group: string, sel: Selection) => void;
+}) {
+  const { t } = useTranslation("relaydesk");
+  const enabled = apps[tool];
+  return (
+    <div className={`rd-tool-group ${enabled ? "" : "is-off"}`} role="listitem">
+      <span className="rd-tool-group__name">{targetLabels[tool]}</span>
+      <div className="rd-tool-group__chips">
+        {groups.map(({ group, explicit }) => (
+          <GroupChip
+            key={group.name}
+            group={group}
+            explicit={explicit}
+            disabledTarget={explicit && !enabled}
+            busy={busy || saving.has(group.name)}
+            onUnassign={() => onSave(group.name, "auto")}
+          />
+        ))}
+        {(groups.some((g) => saving.has(g.group.name)) ||
+          [...saving.values()].some((sel) => sel === tool)) && (
           <span className="rd-routing-saving" role="status">
-            <Loader2 size={13} className="rd-spin" />
+            <Loader2 size={13} className="rd-spin" aria-hidden="true" />
             {t("groupRoutingSaving")}
           </span>
         )}
       </div>
-      {(disabledTarget || failedSelection) && (
-        <div id={noticeId} className="rd-routing-notices">
-          {disabledTarget && (
-            <p className="rd-routing-warning">
-              <AlertTriangle size={13} />
-              {t("groupRoutingDisabled", {
-                target: targetLabels[effectiveTarget],
-              })}
-            </p>
-          )}
-          {failedSelection && (
-            <div role="alert" className="rd-routing-error">
-              <span>{t("groupRoutingSaveFailed")}</span>
-              <Action
-                disabled={busy}
-                onClick={() => void save(failedSelection)}
-              >
-                <RefreshCw size={13} />
-                {t("retry")}
-              </Action>
-            </div>
-          )}
-        </div>
+      <select
+        className="rd-tool-group__assign"
+        value=""
+        disabled={busy}
+        aria-label={`${targetLabels[tool]} · ${t("groupAssign")}`}
+        title={t("groupAssign")}
+        onChange={(e) => {
+          const g = e.target.value;
+          if (g) onSave(g, tool);
+          e.target.value = "";
+        }}
+      >
+        <option value="">{t("groupAssign")}</option>
+        {others.map((g) => (
+          <option key={g.name} value={g.name}>
+            {g.name}
+          </option>
+        ))}
+      </select>
+      {!enabled && groups.some((g) => g.explicit) && (
+        <span className="rd-routing-warning rd-tool-group__warn">
+          <AlertTriangle size={13} />
+          {t("groupRoutingDisabled", { target: targetLabels[tool] })}
+        </span>
       )}
     </div>
   );
@@ -166,6 +170,49 @@ export function GroupRouting({
 }) {
   const { t } = useTranslation("relaydesk");
   const headingId = useId();
+  const [saving, setSaving] = useState<Map<string, Selection>>(new Map());
+  const [failed, setFailed] = useState<{
+    group: string;
+    sel: Selection;
+  } | null>(null);
+
+  async function save(group: string, sel: Selection) {
+    if (busy || saving.has(group)) return;
+    setSaving((prev) => new Map(prev).set(group, sel));
+    setFailed(null);
+    let ok = false;
+    try {
+      ok = await changeGroupTarget(group, sel === "auto" ? null : sel);
+    } catch {
+      // Keep raw backend details out of the UI, including credentials.
+    } finally {
+      setSaving((prev) => {
+        const next = new Map(prev);
+        next.delete(group);
+        return next;
+      });
+      if (!ok) setFailed({ group, sel });
+    }
+  }
+
+  // 按归属把分组摊到各工具卡行；自动组收进兜底行
+  const byTool = new Map<
+    RelayTarget,
+    { group: RelayGroup; explicit: boolean }[]
+  >();
+  const autoPool: RelayGroup[] = [];
+  const deployPool: RelayGroup[] = [];
+  for (const group of groups) {
+    const b = bucketOf(group, groupTargets[group.name]);
+    if (b.kind === "deploy") deployPool.push(group);
+    else if (b.kind === "all") autoPool.push(group);
+    else {
+      const list = byTool.get(b.tool) ?? [];
+      list.push({ group, explicit: b.kind === "explicit" });
+      byTool.set(b.tool, list);
+    }
+  }
+
   return (
     <section
       className="rd-group-routing rd-routing-panel"
@@ -207,23 +254,86 @@ export function GroupRouting({
           )}
           {groups.length ? (
             <div
-              className="rd-routing-list"
+              className="rd-tool-groups"
               role="list"
               aria-label={t("groupRouting")}
             >
-              {groups.map((group) => (
-                <GroupRoutingRow
-                  key={group.name}
-                  group={group}
-                  target={groupTargets[group.name]}
-                  {...{ apps, busy, changeGroupTarget }}
+              {targetIds.map((tool) => (
+                <ToolGroupRow
+                  key={tool}
+                  tool={tool}
+                  groups={byTool.get(tool) ?? []}
+                  others={groups.filter((g) => {
+                    const b = bucketOf(g, groupTargets[g.name]);
+                    return (
+                      b.kind !== "deploy" &&
+                      !(b.kind === "explicit" && b.tool === tool)
+                    );
+                  })}
+                  {...{ apps, busy, saving, onSave: save }}
                 />
               ))}
+              {autoPool.length > 0 && (
+                <div
+                  className="rd-tool-group rd-tool-group--auto"
+                  role="listitem"
+                >
+                  <span className="rd-tool-group__name">
+                    {t("groupAutoBucket")}
+                  </span>
+                  <div className="rd-tool-group__chips">
+                    {autoPool.map((g) => (
+                      <GroupChip
+                        key={g.name}
+                        group={g}
+                        explicit={false}
+                        disabledTarget={false}
+                        busy={busy}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+              {deployPool.length > 0 && (
+                <div
+                  className="rd-tool-group rd-tool-group--deploy"
+                  role="listitem"
+                >
+                  <span className="rd-tool-group__name">
+                    {t("groupRoutingDeployBadge")}
+                  </span>
+                  <div className="rd-tool-group__chips">
+                    {deployPool.map((g) => (
+                      <GroupChip
+                        key={g.name}
+                        group={g}
+                        explicit={false}
+                        disabledTarget={false}
+                        busy={busy}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             !loadingError && (
               <p className="rd-routing-state">{t("groupRoutingEmpty")}</p>
             )
+          )}
+          {failed && (
+            <div role="alert" className="rd-routing-error">
+              <span>
+                {t("groupRoutingSaveFailed")} · {failed.group}
+              </span>
+              <Action
+                disabled={busy}
+                onClick={() => void save(failed.group, failed.sel)}
+              >
+                <RefreshCw size={13} />
+                {t("retry")}
+              </Action>
+            </div>
           )}
         </>
       )}

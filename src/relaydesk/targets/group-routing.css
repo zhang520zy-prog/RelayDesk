@@ -180,3 +180,124 @@
   line-height: 1.5;
   white-space: nowrap;
 }
+
+/* 反转视图：每工具一行，分组以 chip 聚合 */
+.rd-tool-groups {
+  display: flex;
+  flex-direction: column;
+}
+
+.rd-tool-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rd-line);
+  font-size: var(--rd-font-caption, 12px);
+}
+
+.rd-tool-group:last-child {
+  border-bottom: none;
+}
+
+.rd-tool-group.is-off .rd-tool-group__name {
+  color: var(--rd-text-faint, #8a93a3);
+}
+
+.rd-tool-group__name {
+  width: 72px;
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--rd-text);
+}
+
+.rd-tool-group__chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rd-tool-group__assign {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px dashed var(--rd-line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--rd-text-dim);
+  font-size: inherit;
+  cursor: pointer;
+}
+
+.rd-tool-group__assign:hover {
+  border-color: var(--rd-teal);
+  color: var(--rd-text);
+}
+
+.rd-tool-group__warn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rd-tool-group--auto .rd-tool-group__name,
+.rd-tool-group--deploy .rd-tool-group__name {
+  font-weight: 500;
+  color: var(--rd-text-dim);
+}
+
+.rd-group-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: inherit;
+  max-width: 200px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.rd-group-chip.is-auto {
+  border: 1px dashed var(--rd-line);
+  color: var(--rd-text-dim);
+  background: transparent;
+}
+
+.rd-group-chip.is-explicit {
+  border: 1px solid var(--rd-teal);
+  color: var(--rd-text);
+  background: var(--rd-soft);
+}
+
+.rd-group-chip.is-disabled {
+  border-color: var(--rd-warn, #b45309);
+}
+
+.rd-group-chip__tag {
+  font-size: 10px;
+  color: var(--rd-teal);
+}
+
+.rd-group-chip__warn {
+  color: var(--rd-warn, #b45309);
+}
+
+.rd-group-chip__x {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--rd-text-dim);
+  cursor: pointer;
+}
+
+.rd-group-chip__x:hover {
+  color: var(--rd-bad, #dc2626);
+}
