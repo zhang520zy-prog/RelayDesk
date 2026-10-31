@@ -73,6 +73,28 @@ impl Database {
         Ok(())
     }
 
+    /// 按给定顺序重写队列供应商的 sort_index（队列顺序即 sort_index 顺序）
+    pub fn reorder_failover_queue(
+        &self,
+        app_type: &str,
+        ordered_provider_ids: &[String],
+    ) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        for (i, provider_id) in ordered_provider_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE providers SET sort_index = ?3 WHERE id = ?1 AND app_type = ?2",
+                rusqlite::params![provider_id, app_type, i as i64],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     /// 从故障转移队列中移除供应商
     pub fn remove_from_failover_queue(
         &self,

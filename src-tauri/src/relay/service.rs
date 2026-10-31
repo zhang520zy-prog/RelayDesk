@@ -400,12 +400,9 @@ impl RelayService {
         {
             Ok(account) => Ok(Some(account)),
             Err(error) if is_auth_error(&error) || error.to_string() == "relay.session_expired" => {
-                log::warn!("已保存的中转站登录凭据被站点拒绝({error})，移除该条记住登录");
-                let _ = state
-                    .relay_vault
-                    .lock()
-                    .map_err(|_| AppError::Message("relay.saved_login_storage_failed".to_string()))?
-                    .remove(saved_id);
+                // 不在首次 401 时物理删除记住登录：服务端抖动/会话边界态
+                // 造成的瞬时拒绝不应销毁凭据。凭据真死时用户重登会覆盖同 id 条目。
+                log::warn!("已保存的中转站登录凭据被站点拒绝({error})，保留记住登录条目供重试");
                 Err(AppError::Message("relay.saved_login_expired".to_string()))
             }
             Err(error) => Err(error),
@@ -2278,7 +2275,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saved_session_expiry_removes_only_the_rejected_account() {
+    async fn saved_session_expiry_keeps_entry_for_manual_retry() {
         let (base, server) = saved_login_fixture(axum::http::StatusCode::UNAUTHORIZED).await;
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         let mut account = account_with_apps(RelayApplyApps::default());
@@ -2287,7 +2284,8 @@ mod tests {
         let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
         let error = RelayService::restore_saved(&state, &id).await.unwrap_err();
         assert_eq!(error.to_string(), "relay.saved_login_expired");
-        assert!(RelayService::saved_logins(&state).unwrap().is_empty());
+        // 401 不再物理删除条目：重试/覆盖由用户决定
+        assert_eq!(RelayService::saved_logins(&state).unwrap().len(), 1);
         assert!(RelayService::account(&state).unwrap().is_none());
         server.abort();
     }

@@ -17,6 +17,62 @@ fn require_failover_app(app_type: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 队列为空时，把该应用全部可故障转移的供应商自动入队。
+/// 顺序 = 供应商 sort_index（当前供应商提到首位）。返回实际入队的 provider id 序。
+fn seed_queue_if_empty(
+    db: &crate::database::Database,
+    app_type: &str,
+) -> Result<Vec<String>, String> {
+    let all_providers = db
+        .get_all_providers(app_type)
+        .map_err(|e| e.to_string())?;
+    let queue_nonempty = db
+        .get_failover_queue(app_type)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|item| {
+            all_providers.get(&item.provider_id).is_some_and(|provider| {
+                crate::proxy::provider_router::provider_supports_failover(app_type, provider)
+            })
+        });
+    if queue_nonempty {
+        return Ok(Vec::new());
+    }
+
+    let app_enum = crate::app_config::AppType::from_str(app_type)
+        .map_err(|e| format!("无效的应用类型: {e}"))?;
+    let current_id = crate::settings::get_effective_current_provider(db, &app_enum)
+        .map_err(|e| e.to_string())?;
+
+    let mut providers: Vec<_> = all_providers
+        .values()
+        .filter(|provider| {
+            crate::proxy::provider_router::provider_supports_failover(app_type, provider)
+        })
+        .collect();
+    providers.sort_by_key(|p| (p.sort_index.unwrap_or(usize::MAX), p.id.clone()));
+    let mut candidates: Vec<String> = providers.into_iter().map(|p| p.id.clone()).collect();
+
+    if let Some(current) = &current_id {
+        if let Some(pos) = candidates.iter().position(|id| id == current) {
+            candidates.remove(pos);
+            candidates.insert(0, current.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return Err("该应用没有可加入故障转移的供应商，请先添加供应商".to_string());
+    }
+
+    for provider_id in &candidates {
+        db.add_to_failover_queue(app_type, provider_id)
+            .map_err(|e| e.to_string())?;
+    }
+    // add 不写 sort_index——显式按候选顺序落位，保证 P1=当前供应商
+    db.reorder_failover_queue(app_type, &candidates)
+        .map_err(|e| e.to_string())?;
+    Ok(candidates)
+}
+
 fn require_failover_provider(
     db: &crate::database::Database,
     app_type: &str,
@@ -34,10 +90,21 @@ fn require_failover_provider(
 
 #[cfg(test)]
 mod tests {
-    use super::{require_failover_app, require_failover_provider};
+    use super::{require_failover_app, require_failover_provider, seed_queue_if_empty};
     use crate::database::Database;
     use crate::provider::{AuthBinding, AuthBindingSource, Provider, ProviderMeta};
     use serde_json::json;
+
+    fn basic_provider(id: &str, sort_index: usize) -> Provider {
+        let mut p = Provider::with_id(
+            id.to_string(),
+            id.to_string(),
+            json!({ "auth": { "key": "sk" }, "config": "" }),
+            None,
+        );
+        p.sort_index = Some(sort_index);
+        p
+    }
 
     #[test]
     fn failover_rejects_apps_without_a_proxy_data_plane() {
@@ -66,6 +133,40 @@ mod tests {
         db.save_provider("codex", &official).expect("save official");
 
         assert!(require_failover_provider(&db, "codex", &official.id).is_err());
+    }
+
+    #[test]
+    fn seed_enrolls_all_capable_providers_with_current_first() {
+        let db = Database::memory().expect("memory db");
+        db.save_provider("claude", &basic_provider("b", 0))
+            .expect("save b");
+        db.save_provider("claude", &basic_provider("a", 1))
+            .expect("save a");
+        db.save_provider("claude", &basic_provider("c", 2))
+            .expect("save c");
+        db.set_current_provider("claude", "c").expect("set current");
+
+        let seeded = seed_queue_if_empty(&db, "claude").expect("seed");
+
+        assert_eq!(seeded, vec!["c", "b", "a"]);
+        let queue = db.get_failover_queue("claude").expect("queue");
+        let order: Vec<String> = queue.iter().map(|i| i.provider_id.clone()).collect();
+        assert_eq!(order, vec!["c", "b", "a"]);
+    }
+
+    #[test]
+    fn seed_is_noop_when_queue_already_has_members() {
+        let db = Database::memory().expect("memory db");
+        db.save_provider("claude", &basic_provider("b", 0))
+            .expect("save b");
+        db.add_to_failover_queue("claude", "b").expect("enqueue b");
+        db.save_provider("claude", &basic_provider("a", 1))
+            .expect("save a");
+
+        let seeded = seed_queue_if_empty(&db, "claude").expect("seed");
+
+        assert!(seeded.is_empty());
+        assert!(!db.is_in_failover_queue("claude", "a").unwrap());
     }
 }
 
@@ -456,8 +557,9 @@ pub async fn set_auto_failover_enabled(
         return Err("需要先启用该应用的代理接管，再开启故障转移".to_string());
     }
 
-    // 队列为空时把当前供应商自动加入作为 P1，避免用户陷入"必须先加队列才能开启"的死锁
-    let mut auto_added_provider_id: Option<String> = None;
+    // 队列为空时把全部可转移供应商自动入队（当前供应商排首位），
+    // 避免"必须先手动加队列才能开启"的死锁
+    let mut auto_added_provider_ids: Vec<String> = Vec::new();
     let p1_provider_id = if enabled {
         let all_providers = state
             .db
@@ -480,23 +582,7 @@ pub async fn set_auto_failover_enabled(
             .collect::<Vec<_>>();
 
         if queue.is_empty() {
-            let app_enum = crate::app_config::AppType::from_str(&app_type)
-                .map_err(|_| format!("无效的应用类型: {app_type}"))?;
-
-            let current_id = crate::settings::get_effective_current_provider(&state.db, &app_enum)
-                .map_err(|e| e.to_string())?;
-
-            let Some(current_id) = current_id else {
-                return Err("故障转移队列为空，且未设置当前供应商，无法开启故障转移".to_string());
-            };
-
-            require_failover_provider(&state.db, &app_type, &current_id)?;
-
-            state
-                .db
-                .add_to_failover_queue(&app_type, &current_id)
-                .map_err(|e| e.to_string())?;
-            auto_added_provider_id = Some(current_id);
+            auto_added_provider_ids = seed_queue_if_empty(&state.db, &app_type)?;
 
             queue = state
                 .db
@@ -531,8 +617,10 @@ pub async fn set_auto_failover_enabled(
             .switch_proxy_target(&app_type, &p1_provider_id)
             .await
         {
-            if let Some(provider_id) = auto_added_provider_id {
-                let _ = state.db.remove_from_failover_queue(&app_type, &provider_id);
+            for provider_id in &auto_added_provider_ids {
+                let _ = state
+                    .db
+                    .remove_from_failover_queue(&app_type, provider_id);
             }
             return Err(e);
         }

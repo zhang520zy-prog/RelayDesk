@@ -492,6 +492,56 @@ mod tests {
 
     #[test]
     #[serial]
+    fn add_auto_joins_failover_queue_when_app_failover_enabled() {
+        with_test_home(|state, _| {
+            state
+                .db
+                .set_proxy_flags_sync(AppType::Codex.as_str(), true, true)
+                .expect("enable failover");
+            let provider = codex_provider_with_usage(
+                "codex-autoq",
+                "https://api.a.example/v1/",
+                "sk-a",
+                None,
+                None,
+                None,
+            );
+
+            ProviderService::add(state, AppType::Codex, provider, false)
+                .expect("add provider");
+
+            assert!(state
+                .db
+                .is_in_failover_queue(AppType::Codex.as_str(), "codex-autoq")
+                .expect("queue membership query"));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn add_stays_out_of_queue_when_failover_disabled() {
+        with_test_home(|state, _| {
+            let provider = codex_provider_with_usage(
+                "codex-noq",
+                "https://api.a.example/v1/",
+                "sk-a",
+                None,
+                None,
+                None,
+            );
+
+            ProviderService::add(state, AppType::Codex, provider, false)
+                .expect("add provider");
+
+            assert!(!state
+                .db
+                .is_in_failover_queue(AppType::Codex.as_str(), "codex-noq")
+                .expect("queue membership query"));
+        });
+    }
+
+    #[test]
+    #[serial]
     fn update_preserves_usage_credentials_that_only_match_previous_config() {
         with_test_home(|state, _| {
             let provider = codex_provider_with_usage(
@@ -5271,6 +5321,22 @@ impl ProviderService {
 
         // Save to database
         state.db.save_provider(app_type.as_str(), &provider)?;
+
+        // 该应用已开启故障转移时新供应商自动入队——避免"加了供应商路由页看不到"。
+        // 失败仅告警不阻塞添加（用户仍可在路由页手动入队）。
+        if state.db.get_proxy_flags_sync(app_type.as_str()).1
+            && crate::proxy::provider_router::provider_supports_failover(
+                app_type.as_str(),
+                &provider,
+            )
+        {
+            if let Err(e) = state
+                .db
+                .add_to_failover_queue(app_type.as_str(), &provider.id)
+            {
+                log::warn!("新供应商自动加入故障转移队列失败: {e}");
+            }
+        }
 
         // Additive mode apps (OpenCode, OpenClaw): optionally write to live config.
         if app_type.is_additive_mode() {
