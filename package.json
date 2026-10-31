@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm tauri dev",
+    "dev:beta": "RELAYDESK_CONFIG_DIR=$HOME/.relaydesk-beta pnpm tauri dev",
     "build": "pnpm tauri build",
+    "build:beta": "RELAYDESK_DATA_DIR_NAME=.relaydesk-beta pnpm tauri build --config src-tauri/tauri.beta.conf.json",
     "tauri": "tauri",
     "dev:renderer": "vite",
     "build:renderer": "vite build",

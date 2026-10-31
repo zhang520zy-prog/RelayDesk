@@ -235,13 +235,29 @@ pub fn get_claude_settings_path() -> PathBuf {
     settings
 }
 
-/// 获取应用配置目录路径 (~/.relaydesk)
+/// 数据目录名：正式版 `.relaydesk`；Beta 包编译期通过
+/// `RELAYDESK_DATA_DIR_NAME=.relaydesk-beta` 烘焙为独立目录，与正式版隔离。
+pub(crate) const DATA_DIR_NAME: &str = match option_env!("RELAYDESK_DATA_DIR_NAME") {
+    Some(v) => v,
+    None => ".relaydesk",
+};
+
+/// 获取应用配置目录路径（默认 `~/.relaydesk`；Beta 构建 `~/.relaydesk-beta`）
+///
+/// 优先级：`RELAYDESK_CONFIG_DIR` 环境变量（dev/测试期显式隔离） >
+/// settings 里的 app_config_dir 覆盖 > 编译期烘焙的默认目录。
 pub fn get_app_config_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("RELAYDESK_CONFIG_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
     if let Some(custom) = crate::app_store::get_app_config_dir_override() {
         return custom;
     }
 
-    let default_dir = get_home_dir().join(".relaydesk");
+    let default_dir = get_home_dir().join(DATA_DIR_NAME);
 
     // 兼容 v3.10.3：当用户环境存在 `HOME` 且与真实用户目录不同，
     // v3.10.3 可能在 `HOME/.relaydesk/` 下创建/使用了数据库。
@@ -555,6 +571,22 @@ mod tests {
         std::env::remove_var("RELAYDESK_TEST_HOME");
         std::env::remove_var("CODEX_HOME");
         assert!(env_override_dir("CODEX_HOME").is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn config_dir_env_isolates_beta_from_default() {
+        std::env::set_var("RELAYDESK_CONFIG_DIR", "/tmp/relaydesk-beta-test");
+        assert_eq!(
+            get_app_config_dir(),
+            PathBuf::from("/tmp/relaydesk-beta-test")
+        );
+        // 空白值不生效，回落到默认目录
+        std::env::set_var("RELAYDESK_CONFIG_DIR", "  ");
+        if crate::app_store::get_app_config_dir_override().is_none() {
+            assert!(get_app_config_dir().ends_with(DATA_DIR_NAME));
+        }
+        std::env::remove_var("RELAYDESK_CONFIG_DIR");
     }
 
     #[test]
