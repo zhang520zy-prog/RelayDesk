@@ -9,6 +9,7 @@ import type {
   RelayModelInfo,
 } from "@/lib/api/relay";
 import { Action } from "../ui";
+import { ModelPicker } from "./ModelPicker";
 import type { ApplyReport } from "../state/useRelayApply";
 
 /** 搜索过滤一个分组内的模型；无搜索词时返回全部 */
@@ -47,6 +48,7 @@ function GroupCard({
   const [selected, setSelected] = useState<string>(
     activeModel ?? models[0]?.id ?? "",
   );
+  const [copied, setCopied] = useState(false);
 
   // 搜索/数据刷新后当前选中项可能不在列表里，回落到第一个可选模型
   const effectiveSelected = models.some((m) => m.id === selected)
@@ -70,7 +72,9 @@ function GroupCard({
   async function copy(id: string) {
     try {
       await copyText(id);
+      setCopied(true);
       toast.success(t("copied"));
+      setTimeout(() => setCopied(false), 1500);
     } catch {
       toast.error(t("copyFailed"));
     }
@@ -89,20 +93,13 @@ function GroupCard({
         <small className="rd-price-note">{t("groupRatio")}</small>
       </div>
       <div className="rd-model-group-pick">
-        <select
-          className="rd-select"
-          aria-label={t("selectModelIn", { group })}
+        <ModelPicker
+          group={group}
+          models={models}
           value={effectiveSelected}
           disabled={busy || !models.length}
-          onChange={(e) => setSelected(e.target.value)}
-        >
-          {models.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.id}
-              {m.quotaType === 1 ? ` · ${t("perCall")}` : ""}
-            </option>
-          ))}
-        </select>
+          onSelect={setSelected}
+        />
         <button
           type="button"
           className="rd-copy"
@@ -111,7 +108,11 @@ function GroupCard({
           disabled={!effectiveSelected}
           onClick={() => void copy(effectiveSelected)}
         >
-          <Copy size={13} />
+          {copied ? (
+            <Check size={13} className="rd-copy-pop" />
+          ) : (
+            <Copy size={13} />
+          )}
         </button>
       </div>
       <Action

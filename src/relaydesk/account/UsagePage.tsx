@@ -107,6 +107,17 @@ export function UsagePage({
     }));
   const [refreshVersion, setRefreshVersion] = useState(0);
   const query = useMemo(() => queryForRange(range), [range, refreshVersion]);
+  // 按 key/provider 计费：与上方模型表共用同一时间窗
+  const providerStats = useQuery({
+    queryKey: ["relaydesk", "provider-stats", query],
+    queryFn: () =>
+      relayApi.getProviderStats({
+        startDate: Math.floor(new Date(query.start).getTime() / 1000),
+        endDate: Math.floor(new Date(query.end).getTime() / 1000),
+      }),
+    retry: false,
+    staleTime: 30_000,
+  });
   const models = useQuery({
     queryKey: ["relaydesk", "usage-models", query],
     queryFn: () => relayApi.getUsageModels(query),
@@ -428,6 +439,60 @@ export function UsagePage({
               </tbody>
             </table>
           </div>
+        ) : (
+          <p className="rd-account-empty">{t("usageNoData")}</p>
+        )}
+      </section>
+
+      <section className="rd-provider-billing" aria-label={t("perKeyBilling")}>
+        <h3 className="rd-program-section__title">{t("perKeyBilling")}</h3>
+        {providerStats.data?.length ? (
+          <div className="rd-account-table-scroll" role="region" tabIndex={0}>
+            <table className="rd-account-table rd-usage-table">
+              <thead>
+                <tr>
+                  <th scope="col">{t("providerKey")}</th>
+                  <th scope="col" className="rd-numeric">
+                    {t("usageRequests")}
+                  </th>
+                  <th scope="col" className="rd-numeric">
+                    {t("usageTotalTokens")}
+                  </th>
+                  <th scope="col" className="rd-numeric">
+                    {t("usageCharged")}
+                  </th>
+                  <th scope="col" className="rd-numeric">
+                    {t("successRate")}
+                  </th>
+                  <th scope="col" className="rd-numeric">
+                    {t("avgLatency")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {providerStats.data.map((row) => (
+                  <tr key={row.providerId}>
+                    <td>{row.providerName || row.providerId}</td>
+                    <td className="rd-numeric">
+                      {numberValue(row.requestCount)}
+                    </td>
+                    <td className="rd-numeric">
+                      {numberValue(row.totalTokens)}
+                    </td>
+                    <td className="rd-numeric">
+                      ${Number(row.totalCost || 0).toFixed(3)}
+                    </td>
+                    <td className="rd-numeric">
+                      {(row.successRate * 100).toFixed(0)}%
+                    </td>
+                    <td className="rd-numeric">{row.avgLatencyMs}ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : providerStats.isLoading ? (
+          <p className="rd-account-empty">{t("usageLoading")}</p>
         ) : (
           <p className="rd-account-empty">{t("usageNoData")}</p>
         )}

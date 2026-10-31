@@ -1,0 +1,169 @@
+/* Motion language: signature ease + micro-interactions.
+   Curve borrows from fluid desktop UIs — fast attack, gentle settle.
+   All animations must be listed in the reduced-motion block at the bottom. */
+
+@keyframes rd-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+@keyframes rd-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.94);
+  }
+}
+@keyframes rd-copy-pop {
+  0% {
+    transform: scale(0.55);
+  }
+  55% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes rd-skeleton-shift {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@keyframes rd-dot-in {
+  from {
+    transform: scale(0);
+  }
+}
+@keyframes rd-dot-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--rd-brand) 45%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 5px transparent;
+  }
+}
+
+/* Page transition — AppShell renders <main class="rd-content" key={page}>,
+   so the animation replays on every navigation. */
+.rd-content {
+  animation: rd-view-in var(--rd-motion-view) var(--rd-ease);
+}
+
+/* Popovers, menus and dialogs pop in from their anchor. */
+.rd-menu,
+.rd-dialog {
+  animation: rd-pop-in var(--rd-motion-panel) var(--rd-ease);
+  transform-origin: var(
+    --radix-dropdown-menu-content-transform-origin,
+    var(--radix-popper-transform-origin, top center)
+  );
+}
+
+/* Copied! check bounce — add to the success icon of a copy button. */
+.rd-copy-pop {
+  animation: rd-copy-pop var(--rd-motion-panel) var(--rd-ease);
+  transform-origin: center;
+}
+
+/* "New" badge dot: pops in, then rings out twice to catch the eye. */
+.rd-dot-new {
+  animation:
+    rd-dot-in var(--rd-motion-fast) var(--rd-ease),
+    rd-dot-ring 1.4s ease-out 0.15s 2;
+}
+
+/* logo 拆件动画:行星(右上发光球)浮动+光晕呼吸,尾迹(左下粒子带)漂移发光,
+   再加一道周期性斜扫全图的高光。叠层与底图同图,filter/transform 只作用于
+   clip-path 区域内的像素。 */
+.rd-mark__planet {
+  clip-path: circle(5% at 73.5% 34.5%);
+  transform-origin: 73.5% 34.5%;
+  animation: rd-mark-bob 3.4s ease-in-out infinite;
+}
+.rd-mark__trail {
+  clip-path: polygon(3% 85%, 8% 62%, 24% 62%, 19% 86%);
+  animation: rd-mark-shimmer 3s ease-in-out infinite;
+}
+.rd-mark__sheen {
+  background: linear-gradient(
+    105deg,
+    transparent 40%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 60%
+  );
+  mix-blend-mode: screen;
+  animation: rd-mark-sheen 4.6s ease-in-out infinite;
+}
+@keyframes rd-mark-bob {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+    filter: brightness(1);
+  }
+  50% {
+    transform: translateY(-10%) scale(1.2);
+    filter: brightness(1.45) drop-shadow(0 0 2px rgba(160, 255, 210, 0.9));
+  }
+}
+@keyframes rd-mark-shimmer {
+  0%,
+  100% {
+    transform: translate(0, 0);
+    filter: brightness(1);
+  }
+  50% {
+    transform: translate(1.5%, -1.5%);
+    filter: brightness(1.9);
+  }
+}
+@keyframes rd-mark-sheen {
+  0%,
+  60% {
+    transform: translateX(-90%);
+  }
+  90%,
+  100% {
+    transform: translateX(90%);
+  }
+}
+
+/* Skeleton shimmer — replaces the flat opacity pulse on skeleton pieces. */
+.rd-boot-skeleton i,
+.rd-list-skeleton i,
+.rd-list-skeleton span,
+.rd-list-skeleton b {
+  background: linear-gradient(
+    90deg,
+    var(--rd-raised) 25%,
+    var(--rd-hover) 45%,
+    var(--rd-raised) 65%
+  );
+  background-size: 200% 100%;
+  animation: rd-skeleton-shift 1.4s ease-in-out infinite;
+}
+/* The container-level pulse fights the per-piece shimmer; keep pieces only. */
+.rd-list-skeleton {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rd-content,
+  .rd-menu,
+  .rd-dialog,
+  .rd-copy-pop,
+  .rd-dot-new,
+  .rd-mark__planet,
+  .rd-mark__trail,
+  .rd-mark__sheen,
+  .rd-boot-skeleton i,
+  .rd-list-skeleton i,
+  .rd-list-skeleton span,
+  .rd-list-skeleton b {
+    animation: none;
+  }
+}

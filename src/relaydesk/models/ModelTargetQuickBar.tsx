@@ -1,6 +1,11 @@
+import { useEffect, useState } from "react";
 import { Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { type RelayApplyApps, type RelayTarget } from "@/lib/api/relay";
+import {
+  relayApi,
+  type RelayApplyApps,
+  type RelayTarget,
+} from "@/lib/api/relay";
 import {
   deployOnlyIds,
   targetIds,
@@ -28,6 +33,43 @@ export function ModelTargetQuickBar({
   onConfigure: (app?: RelayTarget) => void;
 }) {
   const { t } = useTranslation("relaydesk");
+
+  // 路由组 v1：选中支持路由策略的程序时展示策略下拉
+  const ROUTED_APPS = new Set(["claude", "codex", "gemini", "grokbuild"]);
+  const [strategy, setStrategy] = useState<string | null>(null);
+  useEffect(() => {
+    if (!program || !ROUTED_APPS.has(program)) {
+      setStrategy(null);
+      return;
+    }
+    let cancelled = false;
+    void relayApi
+      .getRoutingStrategy(program)
+      .then((s) => {
+        if (!cancelled) setStrategy(s);
+      })
+      .catch(() => {
+        if (!cancelled) setStrategy(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [program]);
+
+  const onStrategy = async (value: string) => {
+    if (!program) return;
+    setStrategy(value);
+    try {
+      await relayApi.setRoutingStrategy(program, value);
+    } catch {
+      void relayApi
+        .getRoutingStrategy(program)
+        .then(setStrategy)
+        .catch(() => undefined);
+    }
+  };
+
   return (
     <section className="rd-target-quick-bar" aria-label={t("applyTargets")}>
       <div className="rd-target-quick-bar__icons" role="tablist">
@@ -89,6 +131,20 @@ export function ModelTargetQuickBar({
           );
         })}
       </div>
+      {strategy != null && (
+        <select
+          className="rd-strategy-select"
+          value={strategy}
+          onChange={(e) => void onStrategy(e.target.value)}
+          disabled={busy}
+          aria-label={t("routingStrategy")}
+          title={t("routingStrategyHint")}
+        >
+          <option value="order">{t("strategyOrder")}</option>
+          <option value="usage">{t("strategyUsage")}</option>
+          <option value="sticky">{t("strategySticky")}</option>
+        </select>
+      )}
       <Action onClick={() => onConfigure()} disabled={busy}>
         <Settings2 size={14} />
         {t("manageTargets")}

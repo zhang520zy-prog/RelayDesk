@@ -182,10 +182,10 @@ code {
   white-space: normal;
   text-align: center;
   transition:
-    background var(--rd-motion-fast),
-    border-color var(--rd-motion-fast),
-    color var(--rd-motion-fast),
-    box-shadow var(--rd-motion-fast);
+    background var(--rd-motion-fast) var(--rd-ease),
+    border-color var(--rd-motion-fast) var(--rd-ease),
+    color var(--rd-motion-fast) var(--rd-ease),
+    box-shadow var(--rd-motion-fast) var(--rd-ease);
 }
 .rd-button:not(:disabled):active {
   box-shadow: var(--rd-pressed-shadow);

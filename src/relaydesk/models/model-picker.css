@@ -1,0 +1,161 @@
+/* 模型选择器:替换原生 <select> 的搜索弹层(magpie 式 picker)。
+   面板复用 .rd-menu 基样式,pop-in 动画见 motion.css。 */
+
+/* 触发器:外观对齐 .rd-select,内容为「当前模型 + chevron」 */
+.rd-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.rd-picker-current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rd-picker-trigger > .lucide {
+  color: var(--rd-muted);
+  transition: transform var(--rd-motion-fast) var(--rd-ease);
+}
+.rd-picker-trigger[data-state="open"] {
+  border-color: var(--rd-focus);
+}
+.rd-picker-trigger[data-state="open"] > .lucide {
+  transform: rotate(180deg);
+}
+
+/* 面板:宽度跟随触发器 */
+.rd-picker {
+  width: var(--radix-dropdown-menu-trigger-width);
+  min-width: 250px;
+  max-width: 340px;
+  padding: 0;
+  overflow: hidden;
+}
+.rd-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--rd-line);
+  color: var(--rd-muted);
+}
+.rd-picker-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rd-text);
+  font-size: var(--rd-font-caption);
+  outline: none;
+}
+.rd-picker-input::placeholder {
+  color: var(--rd-muted);
+}
+.rd-picker-list {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px;
+}
+/* 分组小标签:大写窄字距(magpie 的「TOKEN/PROFILES」式排印) */
+.rd-picker .rd-menu-label {
+  border-bottom: 0;
+  margin-bottom: 2px;
+  padding: 6px 8px 4px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.rd-picker-row {
+  display: flex;
+  align-items: center;
+}
+.rd-picker-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--rd-text);
+  font-size: var(--rd-font-caption);
+  text-align: left;
+  cursor: pointer;
+}
+.rd-picker-check {
+  width: 14px;
+  flex-shrink: 0;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--rd-brand);
+}
+.rd-picker-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--rd-font-code);
+  font-size: 12px;
+}
+/* 按次计费等小标签:淡底深字,不用实色块 */
+.rd-picker-tag {
+  flex-shrink: 0;
+  font-style: normal;
+  font-size: 10px;
+  line-height: 1.6;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--rd-info-soft);
+  color: var(--rd-teal);
+  white-space: nowrap;
+}
+.rd-picker-star {
+  flex-shrink: 0;
+  width: 26px;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--rd-muted);
+  cursor: pointer;
+}
+.rd-picker-star:hover {
+  color: var(--rd-text);
+}
+.rd-picker-star.is-fav {
+  color: var(--rd-warning);
+}
+.rd-picker-star.is-fav .lucide {
+  fill: currentColor;
+}
+.rd-picker-more {
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--rd-muted);
+  font-size: var(--rd-font-caption);
+  cursor: pointer;
+}
+.rd-picker-more[data-highlighted],
+.rd-picker-more:hover {
+  background: var(--rd-soft);
+  color: var(--rd-text);
+  outline: 0;
+}
+.rd-picker-empty {
+  padding: 18px;
+  text-align: center;
+  color: var(--rd-muted);
+  font-size: var(--rd-font-caption);
+}

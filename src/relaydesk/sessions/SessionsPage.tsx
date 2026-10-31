@@ -17,6 +17,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Copy,
+  Check,
   TerminalSquare,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -35,6 +36,34 @@ const providerIcons: Record<string, typeof Bot> = {
 };
 
 const providerOrder = ["claude", "codex", "gemini"];
+
+function SessionCopyButton({ content }: { content: string }) {
+  const { t } = useTranslation("relaydesk");
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="rd-session-copy"
+      aria-label={t("copyMessage")}
+      title={t("copyMessage")}
+      onClick={() => {
+        void copyText(content)
+          .then(() => {
+            setCopied(true);
+            toast.success(t("copied"));
+            setTimeout(() => setCopied(false), 1500);
+          })
+          .catch(() => toast.error(t("copyFailed")));
+      }}
+    >
+      {copied ? (
+        <Check size={12} className="rd-copy-pop" aria-hidden="true" />
+      ) : (
+        <Copy size={12} aria-hidden="true" />
+      )}
+    </button>
+  );
+}
 
 /** 会话 providerId → relay_launch_target 目标 app 名（grokbuild 是内部名，
  *  桌面端目标叫 grok）。不在表内的 provider 没有桌面端入口。 */
@@ -422,19 +451,7 @@ export function SessionsPage() {
                     className={`rd-session-message rd-session-message--${msg.role}`}
                   >
                     <span className="rd-session-message-role">{msg.role}</span>
-                    <button
-                      type="button"
-                      className="rd-session-copy"
-                      aria-label={t("copyMessage")}
-                      title={t("copyMessage")}
-                      onClick={() => {
-                        void copyText(msg.content)
-                          .then(() => toast.success(t("copied")))
-                          .catch(() => toast.error(t("copyFailed")));
-                      }}
-                    >
-                      <Copy size={12} aria-hidden="true" />
-                    </button>
+                    <SessionCopyButton content={msg.content} />
                     <p>{msg.content}</p>
                   </li>
                 ))}

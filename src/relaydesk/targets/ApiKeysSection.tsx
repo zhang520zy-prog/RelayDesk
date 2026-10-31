@@ -45,7 +45,11 @@ function CopyButton({ text, label }: { text: string; label: string }) {
         });
       }}
     >
-      {copied ? <Check size={14} /> : <Copy size={14} />}
+      {copied ? (
+        <Check size={14} className="rd-copy-pop" />
+      ) : (
+        <Copy size={14} />
+      )}
     </button>
   );
 }

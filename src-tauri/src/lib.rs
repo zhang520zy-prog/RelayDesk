@@ -1469,6 +1469,10 @@ pub fn run() {
             commands::testUsageScript,
             // subscription quota
             commands::get_subscription_quota,
+            commands::list_subscription_accounts,
+            commands::add_subscription_account,
+            commands::remove_subscription_account,
+            commands::get_account_quota,
             commands::get_codex_oauth_quota,
             commands::get_codex_oauth_models,
             commands::get_xai_oauth_models,
@@ -1620,6 +1624,11 @@ pub fn run() {
             commands::remove_from_failover_queue,
             commands::get_auto_failover_enabled,
             commands::set_auto_failover_enabled,
+            commands::get_routing_strategy,
+            commands::set_routing_strategy,
+            commands::get_pii_mode,
+            commands::set_pii_mode,
+            commands::get_pii_stats,
             // Usage statistics
             commands::get_usage_summary,
             commands::get_usage_summary_by_app,

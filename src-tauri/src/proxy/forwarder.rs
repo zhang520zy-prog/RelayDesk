@@ -10,6 +10,7 @@ use super::{
     failover_switch::FailoverSwitchManager,
     json_canonical::{canonicalize_value, short_value_hash},
     log_codes::fwd as log_fwd,
+    pii_mask::{self, PiiMode, Restorer},
     provider_router::ProviderRouter,
     providers::{
         codex_chat_history::CodexChatHistoryStore, gemini_shadow::GeminiShadowStore, get_adapter,
@@ -34,10 +35,51 @@ use futures::StreamExt;
 use http::Extensions;
 use serde_json::Value;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 
 const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
+
+/// 把响应包一层占位符还原：Buffered 直接换字节；其余统一转成 Streamed
+/// 逐 chunk 还原（`{{PII_` 可能跨 chunk 边界，由 Restorer 保留尾部）。
+fn pii_wrap_response(response: ProxyResponse, map: &pii_mask::PiiMap) -> ProxyResponse {
+    let Some(restorer) = Restorer::new(map) else {
+        return response;
+    };
+    match response {
+        ProxyResponse::Buffered {
+            status,
+            headers,
+            body,
+        } => {
+            let mut r = restorer;
+            let mut out = r.apply(&body);
+            out.extend_from_slice(&r.drain_pending());
+            ProxyResponse::buffered(status, headers, Bytes::from(out))
+        }
+        other => {
+            let status = other.status();
+            let headers = other.headers().clone();
+            let restorer = Arc::new(std::sync::Mutex::new(restorer));
+            let tail_restorer = restorer.clone();
+            let stream = other
+                .bytes_stream()
+                .map(move |item| {
+                    item.map(|chunk| {
+                        Bytes::from(restorer.lock().unwrap().apply(&chunk))
+                    })
+                })
+                .chain(futures::stream::once(async move {
+                    let tail = tail_restorer.lock().unwrap().drain_pending();
+                    Ok(Bytes::from(tail))
+                }))
+                .filter(|result| {
+                    futures::future::ready(!matches!(result, Ok(b) if b.is_empty()))
+                });
+            ProxyResponse::streamed(status, headers, stream)
+        }
+    }
+}
 
 fn codex_bearer_access_token(headers: &http::HeaderMap) -> Option<&str> {
     let authorization = headers
@@ -188,6 +230,8 @@ pub struct RequestForwarder {
     /// `max_attempts = max_retries + 1`，所以 max_retries=0 表示仅尝试一家、
     /// max_retries=3（默认）表示最多 4 家。loop 同时受 providers.len() 自然限制。
     max_attempts: usize,
+    /// 本次请求的 PII 占位符映射（off 时始终为空）
+    pii_map: std::sync::RwLock<pii_mask::PiiMap>,
 }
 
 impl RequestForwarder {
@@ -278,6 +322,7 @@ impl RequestForwarder {
                 streaming_first_byte_timeout,
             ),
             max_attempts,
+            pii_map: std::sync::RwLock::new(pii_mask::PiiMap::default()),
         }
     }
 
@@ -287,6 +332,12 @@ impl RequestForwarder {
         app_type: &str,
         used_half_open_permit: bool,
     ) {
+        // sticky 路由：钉住本次会话命中的 provider
+        if self.session_client_provided && !self.session_id.is_empty() {
+            self.router
+                .record_sticky(&self.session_id, provider_id)
+                .await;
+        }
         if used_half_open_permit {
             if let Err(e) = self
                 .router
@@ -402,11 +453,31 @@ impl RequestForwarder {
             s.total_requests = s.total_requests.saturating_add(1);
             s.last_request_at = Some(chrono::Utc::now().to_rfc3339());
         }
-        let result = self
+        let mut result = self
             .forward_with_retry_inner(
                 app_type, method, endpoint, body, headers, extensions, providers,
             )
             .await;
+
+        // PII 还原：请求命中过占位符，把响应里的占位符换回原值
+        //（客户端拿到的是原值，上游只见过占位符）。
+        if let Ok(fr) = &mut result {
+            fr.response = {
+                let map = self
+                    .pii_map
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner());
+                pii_wrap_response(std::mem::replace(
+                    &mut fr.response,
+                    ProxyResponse::buffered(
+                        http::StatusCode::OK,
+                        http::HeaderMap::new(),
+                        Bytes::new(),
+                    ),
+                ), &map)
+            };
+        }
+
         // 把 guard 注入到 Ok 结果，让它随响应一起流转到 response_processor，
         // 在流式 body 的 future 内才真正 drop。
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
@@ -2260,6 +2331,37 @@ impl RequestForwarder {
             ordered_headers.insert(name, value);
         }
 
+        // PII 脱敏：off|mask|warn 换占位符；block 命中即拒绝。
+        let pii_mode = PiiMode::from_setting(
+            self.router.read_setting("pii_mode").as_deref(),
+        );
+        if pii_mode != PiiMode::Off {
+            let hits = {
+                let mut map = self
+                    .pii_map
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                pii_mask::mask_json(&mut filtered_body, &mut map)
+            };
+            if hits > 0 {
+                if pii_mode == PiiMode::Block {
+                    log::warn!("[PII] 命中 {hits} 处敏感信息，按 block 模式拦截请求");
+                    return Err(ProxyError::InvalidRequest(format!(
+                        "PII 脱敏拦截：请求体命中 {hits} 处敏感信息"
+                    )));
+                }
+                log::info!("[PII] mode={} 本次请求脱敏 {hits} 处", pii_mode.as_str());
+                if pii_mode == PiiMode::Warn {
+                    if let Some(handle) = &self.app_handle {
+                        let _ = handle.emit(
+                            "pii-masked",
+                            serde_json::json!({ "hits": hits }),
+                        );
+                    }
+                }
+            }
+        }
+
         // 序列化请求体。GET/HEAD 是 idempotent/safe 方法，按 HTTP 语义不应携带 body；
         // 强行附带 JSON body 会让某些上游（如 Google Gemini 的 models.list）拒绝请求。
         let body_bytes = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
@@ -3892,6 +3994,7 @@ mod tests {
             non_streaming_timeout,
             streaming_first_byte_timeout,
             max_attempts: 1,
+            pii_map: std::sync::RwLock::new(pii_mask::PiiMap::default()),
         }
     }
 

@@ -351,7 +351,7 @@ const KNOWN_TIERS: &[&str] = &[
 /// 瞬时传输失败（网络/超时/读体中断）返回 `Err`（前端 reject → retry + 保留上次
 /// 成功值）；确定性失败（鉴权/非 2xx/响应体非法 JSON）返回 `Ok(success:false)`。
 /// codex/gemini 两个查询函数遵守同一约定。
-async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, String> {
+pub(crate) async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, String> {
     let client = crate::proxy::http_client::get();
 
     let resp = client
@@ -1306,6 +1306,56 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 /// 瞬时传输失败以 `Err` 传播（前端 reject → retry + 保留上次成功值）。Expired
 /// 分支的"过期也试一把"重试同样用 `?` 传播瞬时错误——不能折叠成"已过期"，
 /// 否则一次网络抖动会被误报成确定性的凭据过期。
+/// 用登记的订阅账号凭据查询额度（多账号面板/轮换基础）。
+/// `credential_json`：{"access_token": "...", "refresh_token"?: "...", "account_id"?: "..."}
+pub async fn get_account_quota(
+    tool: &str,
+    credential_json: &str,
+) -> Result<SubscriptionQuota, String> {
+    let cred: serde_json::Value = serde_json::from_str(credential_json)
+        .map_err(|e| format!("invalid account credential: {e}"))?;
+    let access_token = cred
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let refresh_token = cred
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let account_id = cred
+        .get("account_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    match tool {
+        "claude" => {
+            let token = access_token.ok_or("credential missing access_token")?;
+            query_claude_quota(&token).await
+        }
+        "codex" => {
+            let token = access_token.ok_or("credential missing access_token")?;
+            query_codex_quota(
+                &token,
+                account_id.as_deref(),
+                "codex",
+                "Authentication failed. Please re-login with Codex CLI.",
+            )
+            .await
+        }
+        "gemini" => {
+            // Gemini access_token ~1h 有效：优先 refresh，否则直接试 access_token
+            if let Some(rt) = refresh_token {
+                if let Some(new_token) = refresh_gemini_token(&rt).await {
+                    return query_gemini_quota(&new_token).await;
+                }
+            }
+            let token = access_token.ok_or("credential missing access_token")?;
+            query_gemini_quota(&token).await
+        }
+        _ => Err(format!("unsupported subscription tool: {tool}")),
+    }
+}
+
 pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, String> {
     match tool {
         "claude" => {

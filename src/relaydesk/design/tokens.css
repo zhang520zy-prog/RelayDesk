@@ -63,7 +63,19 @@
   --rd-control-line: #80978c;
   --rd-focus: var(--rd-teal-600);
   --rd-panel-radius: 18px;
+  --rd-motion-micro: 120ms;
   --rd-motion-fast: 140ms;
+  --rd-motion-view: 300ms;
+  /* 标志性回弹曲线:进得快、落得稳,用于弹层/卡片/页切换 */
+  --rd-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --rd-ease-morph: cubic-bezier(0.42, 0, 0.58, 1);
+  /* 语义色淡色底:badge/提示条用「淡底深字」而非实色块 */
+  --rd-success-soft: #ddf2e6;
+  --rd-warning-soft: #f8ecd6;
+  --rd-danger-soft: #f9e1e5;
+  --rd-info-soft: #dceef8;
+  /* 卡片描边:发丝边框 + 呼吸阴影 */
+  --rd-card-edge: 0 0 0 1px rgb(25 62 47 / 5%), 0 1px 2px rgb(25 62 47 / 5%);
   --rd-bg: #f4f8f7;
   --rd-sidebar: #edf5f2;
   --rd-surface: #ffffff;
@@ -169,6 +181,13 @@
   --rd-shadow-sm: 0 2px 5px rgb(0 0 0 / 12%);
   --rd-shadow-md: 0 8px 28px rgb(0 0 0 / 14%);
   --rd-shadow-lg: 0 24px 64px rgb(0 0 0 / 36%);
+  --rd-success-soft: #16382b;
+  --rd-warning-soft: #3a2d1a;
+  --rd-danger-soft: #3e2229;
+  --rd-info-soft: #1c3343;
+  /* 暗色卡边:内嵌高光代替投影(投影在暗底上不显形) */
+  --rd-card-edge:
+    inset 0 0 0 1px rgb(196 242 215 / 7%), inset 0 1px 0 rgb(196 242 215 / 4%);
   --ring: 160 55% 78%;
   color-scheme: dark;
 }

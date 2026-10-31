@@ -22,6 +22,7 @@ import { CurrentModelCard } from "./CurrentModelCard";
 import { CustomProviders } from "./CustomProviders";
 import { ModelGroupCards } from "./ModelGroupCards";
 import { ModelTargetQuickBar } from "./ModelTargetQuickBar";
+import { QuotaWindows } from "./QuotaWindows";
 import {
   groupMatchesProgram,
   uniqueModelCount,
@@ -173,6 +174,7 @@ export function ModelCenterPage({
         onProgram={setProgram}
         onConfigure={targets}
       />
+      <QuotaWindows />
       {notice && (
         <div className="rd-alert warning" role="alert">
           <span>{t(notice)}</span>

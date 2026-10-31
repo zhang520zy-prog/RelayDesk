@@ -131,9 +131,15 @@ impl RequestContext {
 
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
+        // sticky 策略只对客户端真实会话键生效（生成的 UUID 无跨请求意义）
+        let sticky_key = if session_result.client_provided {
+            Some(session_id.as_str())
+        } else {
+            None
+        };
         let providers = state
             .provider_router
-            .select_providers(app_type_str)
+            .select_providers(app_type_str, sticky_key)
             .await
             .map_err(|e| match e {
                 crate::error::AppError::AllProvidersCircuitOpen => {

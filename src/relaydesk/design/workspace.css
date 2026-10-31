@@ -419,11 +419,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  padding: 12px;
-  border: 1px solid var(--rd-line);
-  border-radius: var(--rd-panel-radius);
-  background: var(--rd-surface);
-  margin-bottom: 16px;
+  /* 无外框:chips 自带描边,去掉嵌套盒 */
+  padding: 4px 0;
+  margin-bottom: 12px;
 }
 .rd-target-quick-bar__icons {
   display: flex;
@@ -443,8 +441,8 @@
   font-size: var(--rd-font-caption);
   cursor: pointer;
   transition:
-    background var(--rd-motion-fast),
-    border-color var(--rd-motion-fast);
+    background var(--rd-motion-fast) var(--rd-ease),
+    border-color var(--rd-motion-fast) var(--rd-ease);
 }
 .rd-target-quick-bar__chip:hover:not(:disabled) {
   background: var(--rd-hover);
@@ -508,20 +506,17 @@
 }
 .rd-custom-providers__list {
   list-style: none;
-  margin: 10px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 .rd-custom-provider {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--rd-line);
-  border-radius: var(--rd-control-radius);
-  background: var(--rd-raised);
+  padding: 8px 2px;
+  border-top: 1px solid var(--rd-line);
 }
 .rd-custom-provider__meta {
   display: flex;
@@ -696,8 +691,11 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: var(--rd-font-body);
+  /* 小字距眉题(magpie 式分组头) */
+  font-size: var(--rd-font-caption);
   font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
   color: var(--rd-text);
 }
 .rd-program-section__title svg {
@@ -811,7 +809,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
 .rd-session-provider li {
   display: flex;
@@ -826,19 +824,22 @@
   min-width: 0;
   text-align: left;
   padding: 10px 12px;
-  border: 1px solid var(--rd-line);
+  /* 无边框行：透明边框占位保持尺寸一致,hover/active 只动底色 */
+  border: 1px solid transparent;
   border-radius: var(--rd-control-radius);
-  background: var(--rd-raised);
+  background: transparent;
   color: var(--rd-text);
   cursor: pointer;
   transition:
-    background var(--rd-motion-fast),
-    border-color var(--rd-motion-fast);
+    background var(--rd-motion-fast) var(--rd-ease),
+    border-color var(--rd-motion-fast) var(--rd-ease);
 }
-.rd-session-item:hover,
+.rd-session-item:hover {
+  background: var(--rd-hover);
+}
 .rd-session-item.is-active {
   background: var(--rd-soft);
-  border-color: var(--rd-teal);
+  border-color: color-mix(in srgb, var(--rd-teal) 40%, transparent);
 }
 .rd-session-item:focus-visible {
   outline: 2px solid var(--rd-focus);
@@ -880,7 +881,7 @@
   cursor: pointer;
   /* 默认隐藏省横向空间；hover/键盘 focus-within/选中项时显现 */
   opacity: 0;
-  transition: opacity var(--rd-motion-fast) ease;
+  transition: opacity var(--rd-motion-fast) var(--rd-ease);
 }
 .rd-sessions-list li:hover .rd-session-delete,
 .rd-sessions-list li:focus-within .rd-session-delete,
@@ -930,8 +931,8 @@
   font-size: var(--rd-font-caption);
   cursor: pointer;
   transition:
-    background var(--rd-motion-fast),
-    border-color var(--rd-motion-fast);
+    background var(--rd-motion-fast) var(--rd-ease),
+    border-color var(--rd-motion-fast) var(--rd-ease);
 }
 .rd-session-resume:hover:not(:disabled) {
   border-color: var(--rd-teal);
@@ -1101,8 +1102,8 @@
   border-radius: 12px;
   border: 1px solid transparent;
   transition:
-    background var(--rd-motion-fast) ease,
-    border-color var(--rd-motion-fast) ease;
+    background var(--rd-motion-fast) var(--rd-ease),
+    border-color var(--rd-motion-fast) var(--rd-ease);
 }
 .rd-onboarding-step.is-current {
   background: color-mix(in srgb, var(--rd-teal) 6%, var(--rd-raised));
@@ -1184,8 +1185,8 @@
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background var(--rd-motion-fast) ease,
-    transform var(--rd-motion-fast) ease;
+    background var(--rd-motion-fast) var(--rd-ease),
+    transform var(--rd-motion-fast) var(--rd-ease);
 }
 .rd-onboarding-cta:hover {
   background: var(--rd-action-hover);
@@ -1249,32 +1250,37 @@
   }
 }
 
-/* 模型分组卡片：分组名 → 计费参考 → 组内模型下拉 → 应用 */
+/* 模型分组列表：整列一张卡 + 行间发丝分隔（行不再各自带边框），
+   分组名 → 计费参考 → 组内模型下拉 → 应用 */
 .rd-model-groups {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  border: 1px solid var(--rd-line);
+  border-radius: 12px;
+  background: var(--rd-surface);
+  overflow: hidden;
 }
 .rd-model-group {
   /* grid 定列：名称 | 倍率(定宽右对齐) | 模型下拉(伸缩)+复制 | 应用按钮，
      各行控制列 x 坐标一致，不会因倍率位数不同而错位 */
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px minmax(0, 1.4fr) auto;
+  grid-template-columns: minmax(0, 1fr) 60px minmax(0, 1.4fr) auto;
   align-items: center;
   gap: 16px;
   padding: 10px 16px;
-  border: 1px solid var(--rd-line);
-  border-radius: var(--rd-control-radius);
-  background: var(--rd-surface);
-  transition:
-    border-color var(--rd-motion-fast) ease,
-    background var(--rd-motion-fast) ease;
+  border-bottom: 1px solid var(--rd-line);
+  transition: background var(--rd-motion-fast) var(--rd-ease);
+}
+.rd-model-group:last-child {
+  border-bottom: 0;
+}
+.rd-model-group:hover {
+  background: var(--rd-hover);
 }
 .rd-model-group.is-current {
-  border-color: color-mix(in srgb, var(--rd-teal) 40%, var(--rd-line));
   background: color-mix(in srgb, var(--rd-soft) 45%, var(--rd-surface));
 }
 .rd-model-group-name {
@@ -1309,7 +1315,8 @@
   font-variant-numeric: tabular-nums;
 }
 .rd-model-group-billing .rd-price-note {
-  margin-top: 0;
+  /* 行内只留 ×N 数字,完整倍率说明在 title 提示里 */
+  display: none;
 }
 .rd-model-group-pick {
   min-width: 0;
@@ -1418,8 +1425,8 @@
   cursor: pointer;
   opacity: 0;
   transition:
-    opacity var(--rd-motion-fast) ease,
-    color var(--rd-motion-fast) ease;
+    opacity var(--rd-motion-fast) var(--rd-ease),
+    color var(--rd-motion-fast) var(--rd-ease);
 }
 .rd-session-message:hover .rd-session-copy,
 .rd-session-message:focus-within .rd-session-copy {

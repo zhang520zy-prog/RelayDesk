@@ -6,6 +6,7 @@ import "./index.css";
 import "./relaydesk/design/brand.css";
 import "./relaydesk/design/polish.css";
 import "./relaydesk/design/workspace.css";
+import "./relaydesk/design/motion.css";
 // 导入国际化配置
 import i18n from "./i18n";
 import { QueryClientProvider } from "@tanstack/react-query";

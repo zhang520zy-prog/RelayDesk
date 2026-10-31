@@ -112,6 +112,24 @@ code {
   height: 34px;
   border-radius: 10px;
 }
+/* logo 拆件容器:底图 + 两个 clip-path 叠层(动画定义在 motion.css) */
+.rd-mark {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.rd-mark i {
+  position: absolute;
+  inset: 0;
+}
+.rd-mark img {
+  position: absolute;
+  inset: 0;
+}
 .rd-sidebar .rd-brand {
   margin: 0 8px 20px;
 }
@@ -298,6 +316,7 @@ code {
   background: var(--rd-surface);
   margin-bottom: 20px;
   overflow: hidden;
+  box-shadow: var(--rd-card-edge);
 }
 .rd-metric {
   min-width: 0;
@@ -494,19 +513,21 @@ code {
 .rd-search > svg {
   position: absolute;
   left: 12px;
-  top: 12px;
+  top: 9px;
   color: var(--rd-muted);
 }
 .rd-search .rd-input {
   padding-left: 38px;
   padding-right: 30px;
-  background: var(--rd-bg);
+  height: 36px;
+  min-height: 36px;
+  background: var(--rd-raised);
   font-size: var(--rd-font-caption);
 }
 .rd-search > button {
   position: absolute;
   right: 10px;
-  top: 13px;
+  top: 10px;
   color: var(--rd-muted);
   border: 0;
   background: none;
@@ -546,10 +567,12 @@ code {
   padding: 5px 9px;
   min-height: 29px;
   background: transparent;
+  border-color: transparent;
 }
 .rd-use:hover {
   color: var(--rd-teal);
   border-color: var(--rd-brand);
+  background: var(--rd-soft);
 }
 .rd-button.rd-in-use {
   font-size: var(--rd-font-caption);

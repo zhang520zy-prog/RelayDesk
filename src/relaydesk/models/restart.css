@@ -1,7 +1,8 @@
+/* Children participate in .rd-header-actions' flex row directly, so the
+   target summary's flex-basis:100% wraps to its own line instead of
+   crushing the buttons into vertical text. */
 .rd-restart-entry {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+  display: contents;
 }
 .rd-restart-badge {
   color: var(--rd-muted);

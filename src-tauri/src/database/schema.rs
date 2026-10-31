@@ -124,6 +124,20 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        // 订阅账号表：登记多个 OAuth 订阅账号（多账号额度面板 / 轮换基础）
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS subscription_accounts (
+                id TEXT PRIMARY KEY,
+                tool TEXT NOT NULL,
+                label TEXT NOT NULL,
+                credential TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
         // 8. Proxy Config 表（三行结构，app_type 主键）
         conn.execute("CREATE TABLE IF NOT EXISTS proxy_config (
             app_type TEXT PRIMARY KEY CHECK (app_type IN ('claude','codex','gemini','grokbuild')),

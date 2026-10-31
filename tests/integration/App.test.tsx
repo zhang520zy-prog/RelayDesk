@@ -48,24 +48,37 @@ function mount() {
     </QueryClientProvider>,
   );
 }
-/** 找到包含 modelId（可选再含 extra 文本）的分组卡片 */
+/** 找到包含 modelId（可选再含 extra 文本）的分组卡片。
+ *  ModelPicker 关闭时卡内只渲染当前选中模型，extra（组名）可作为回退定位依据。 */
 async function modelCard(modelId: string, extra?: string) {
-  const card = (await screen.findAllByRole("listitem")).find(
-    (el) =>
-      el.textContent?.includes(modelId) &&
-      (!extra || el.textContent?.includes(extra)),
-  );
+  const cards = await screen.findAllByRole("listitem");
+  const card =
+    cards.find(
+      (el) =>
+        el.textContent?.includes(modelId) &&
+        (!extra || el.textContent?.includes(extra)),
+    ) ??
+    (extra ? cards.find((el) => el.textContent?.includes(extra)) : undefined);
   expect(card).toBeDefined();
   return card!;
 }
-/** 在分组卡片的下拉中选择目标模型 */
+/** 在分组卡片的选择器中挑选目标模型（搜索框过滤后点击菜单项） */
 async function pickModel(
   user: ReturnType<typeof userEvent.setup>,
   modelId: string,
   extra?: string,
 ) {
   const card = await modelCard(modelId, extra);
-  await user.selectOptions(within(card).getByRole("combobox"), modelId);
+  const trigger = card.querySelector<HTMLElement>(".rd-picker-trigger");
+  expect(trigger).not.toBeNull();
+  await user.click(trigger!);
+  const input = await screen.findByPlaceholderText("搜索模型");
+  await user.type(input, modelId);
+  const item = (await screen.findAllByRole("menuitem")).find(
+    (el) => el.querySelector(".rd-picker-id")?.textContent === modelId,
+  );
+  expect(item).toBeDefined();
+  await user.click(item!);
   return card;
 }
 beforeEach(async () => {
@@ -661,10 +674,11 @@ describe("RelayDesk user flows", () => {
     // 程序化分区后页面可能存在多个 <ul>（分组列表 + 节内供应列表）
     expect((await screen.findAllByRole("list")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("$10.00").length).toBeGreaterThan(0);
-    // 同名模型出现在不同分组的下拉选项里（standard + value）
-    expect(screen.getAllByRole("option", { name: /new-model/ })).toHaveLength(
-      2,
-    );
+    // 同名模型出现在不同分组的选择器里（standard + value）
+    const user = userEvent.setup();
+    for (const group of ["standard", "value"]) {
+      await pickModel(user, "new-model", group);
+    }
     expect(
       screen.queryByRole("button", { name: "MCP" }),
     ).not.toBeInTheDocument();

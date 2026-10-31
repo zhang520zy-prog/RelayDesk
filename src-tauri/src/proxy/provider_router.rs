@@ -10,7 +10,11 @@ use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerC
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
+
+/// sticky 会话钉住的保留时长
+const STICKY_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// Codex Official requests carry the selected account's native Authorization
 /// header. Reusing that request against another account card would cross the
@@ -26,6 +30,8 @@ pub struct ProviderRouter {
     db: Arc<Database>,
     /// 熔断器管理器 - key 格式: "app_type:provider_id"
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
+    /// sticky 路由策略的会话钉住表：session_key -> (provider_id, 记录时间)
+    sticky_sessions: Arc<RwLock<HashMap<String, (String, Instant)>>>,
 }
 
 impl ProviderRouter {
@@ -34,6 +40,7 @@ impl ProviderRouter {
         Self {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
+            sticky_sessions: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -42,7 +49,13 @@ impl ProviderRouter {
     /// 返回按优先级排序的可用供应商列表：
     /// - 故障转移关闭时：仅返回当前供应商
     /// - 故障转移开启时：仅使用故障转移队列，按队列顺序依次尝试（P1 → P2 → ...）
-    pub async fn select_providers(&self, app_type: &str) -> Result<Vec<Provider>, AppError> {
+    /// `session_key`：sticky 策略使用的会话标识（由请求侧 extract_session_id 得到），
+    /// 其他策略可传 None。
+    pub async fn select_providers(
+        &self,
+        app_type: &str,
+        session_key: Option<&str>,
+    ) -> Result<Vec<Provider>, AppError> {
         let mut result = Vec::new();
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
@@ -127,7 +140,66 @@ impl ProviderRouter {
             }
         }
 
+        // 路由组 v1 策略：在候选列表定序后再按策略重排
+        let strategy = self
+            .db
+            .get_setting(&format!("routing_strategy:{app_type}"))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "order".to_string());
+        match strategy.as_str() {
+            "usage" => self.apply_usage_ordering(app_type, &mut result).await,
+            "sticky" => self.apply_sticky(session_key, &mut result).await,
+            _ => {}
+        }
+
         Ok(result)
+    }
+
+    /// usage 策略：当天请求数最少的供应商优先（平票保持原队列顺序）。
+    async fn apply_usage_ordering(&self, app_type: &str, providers: &mut Vec<Provider>) {
+        let counts = self
+            .db
+            .get_provider_request_counts_today(app_type)
+            .unwrap_or_default();
+        providers.sort_by_key(|p| counts.get(&p.id).copied().unwrap_or(0));
+    }
+
+    /// sticky 策略：会话已钉住的 provider 提至队首（保住上游 prompt cache）。
+    async fn apply_sticky(&self, session_key: Option<&str>, providers: &mut Vec<Provider>) {
+        let Some(key) = session_key else {
+            return;
+        };
+        let pinned = {
+            let map = self.sticky_sessions.read().await;
+            map.get(key)
+                .filter(|(_, at)| at.elapsed() < STICKY_TTL)
+                .map(|(id, _)| id.clone())
+        };
+        if let Some(pinned_id) = pinned {
+            if let Some(pos) = providers.iter().position(|p| p.id == pinned_id) {
+                let provider = providers.remove(pos);
+                providers.insert(0, provider);
+            }
+        }
+    }
+
+    /// 读 settings KV（供 forwarder 读 pii_mode 等轻量配置）。
+    pub(crate) fn read_setting(&self, key: &str) -> Option<String> {
+        self.db.get_setting(key).ok().flatten()
+    }
+
+    /// 记录会话 → provider 钉住关系（forwarder 在请求成功后调用）。
+    pub async fn record_sticky(&self, session_key: &str, provider_id: &str) {
+        let mut map = self.sticky_sessions.write().await;
+        map.retain(|_, (_, at)| at.elapsed() < STICKY_TTL);
+        if map.len() >= 10_000 {
+            map.clear();
+        }
+        map.insert(
+            session_key.to_string(),
+            (provider_id.to_string(), Instant::now()),
+        );
     }
 
     /// 请求执行前获取熔断器“放行许可”
@@ -397,7 +469,7 @@ mod tests {
         db.add_to_failover_queue("claude", "b").unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude").await.unwrap();
+        let providers = router.select_providers("claude", None).await.unwrap();
 
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "a");
@@ -430,7 +502,7 @@ mod tests {
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude").await.unwrap();
+        let providers = router.select_providers("claude", None).await.unwrap();
 
         assert_eq!(providers.len(), 2);
         // 故障转移开启时：仅按队列顺序选择（忽略当前供应商）
@@ -462,7 +534,7 @@ mod tests {
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude").await.unwrap();
+        let providers = router.select_providers("claude", None).await.unwrap();
 
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "b");
@@ -490,7 +562,7 @@ mod tests {
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let providers = ProviderRouter::new(db)
-            .select_providers("codex")
+            .select_providers("codex", None)
             .await
             .unwrap();
         assert_eq!(providers.len(), 1);
@@ -527,7 +599,7 @@ mod tests {
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let providers = ProviderRouter::new(db)
-            .select_providers("codex")
+            .select_providers("codex", None)
             .await
             .unwrap();
         assert_eq!(
@@ -576,7 +648,7 @@ mod tests {
             .await
             .unwrap();
 
-        let providers = router.select_providers("claude").await.unwrap();
+        let providers = router.select_providers("claude", None).await.unwrap();
         assert_eq!(providers.len(), 2);
 
         assert!(router.allow_provider_request("b", "claude").await.allowed);
@@ -633,5 +705,80 @@ mod tests {
         let third = router.allow_provider_request("a", "claude").await;
         assert!(third.allowed);
         assert!(third.used_half_open_permit);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_sticky_strategy_pins_session_provider() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        let provider_a =
+            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
+        let provider_b =
+            Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
+        db.save_provider("claude", &provider_a).unwrap();
+        db.save_provider("claude", &provider_b).unwrap();
+        db.add_to_failover_queue("claude", "a").unwrap();
+        db.add_to_failover_queue("claude", "b").unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_setting("routing_strategy:claude", "sticky").unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        router.record_sticky("sess-1", "b").await;
+
+        let providers = router
+            .select_providers("claude", Some("sess-1"))
+            .await
+            .unwrap();
+        assert_eq!(providers[0].id, "b");
+
+        // 其他会话保持队列顺序
+        let providers = router
+            .select_providers("claude", Some("sess-2"))
+            .await
+            .unwrap();
+        assert_eq!(providers[0].id, "a");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_usage_strategy_least_used_first() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        let provider_a =
+            Provider::with_id("a".to_string(), "Provider A".to_string(), json!({}), None);
+        let provider_b =
+            Provider::with_id("b".to_string(), "Provider B".to_string(), json!({}), None);
+        db.save_provider("claude", &provider_a).unwrap();
+        db.save_provider("claude", &provider_b).unwrap();
+        db.add_to_failover_queue("claude", "a").unwrap();
+        db.add_to_failover_queue("claude", "b").unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_setting("routing_strategy:claude", "usage").unwrap();
+
+        // provider a 今天已有 3 次请求，b 为 0 → usage 应把 b 排前
+        {
+            let conn = db.conn.lock().unwrap();
+            let now = chrono::Utc::now().timestamp();
+            for i in 0..3 {
+                conn.execute(
+                    "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, latency_ms, status_code, created_at)
+                     VALUES (?1, 'a', 'claude', 'm', 10, 200, ?2)",
+                    rusqlite::params![format!("r{i}"), now],
+                )
+                .unwrap();
+            }
+        }
+
+        let router = ProviderRouter::new(db.clone());
+        let providers = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(providers[0].id, "b");
+        assert_eq!(providers[1].id, "a");
     }
 }

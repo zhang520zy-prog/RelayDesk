@@ -62,6 +62,56 @@ export interface RelaySavedLogin {
   updatedAt: number;
 }
 
+/** 单个限速窗口（如 5 小时会话、7 天周期），与 Rust QuotaTier camelCase 对齐 */
+export interface QuotaTier {
+  name: string;
+  /** 使用百分比 0–100 */
+  utilization: number;
+  /** ISO 8601 重置时间 */
+  resetsAt?: string;
+  usedValueUsd?: number;
+  maxValueUsd?: number;
+}
+
+/** 登记的订阅账号（credential 不下发到前端） */
+export interface SubscriptionAccount {
+  id: string;
+  tool: string;
+  label: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+/** 本地代理按 provider(上游 key)聚合的计费统计 */
+export interface ProviderStatsRow {
+  providerId: string;
+  providerName: string;
+  requestCount: number;
+  totalTokens: number;
+  /** USD 金额字符串 */
+  totalCost: string;
+  successRate: number;
+  avgLatencyMs: number;
+}
+
+/** 官方订阅额度查询结果（get_subscription_quota） */
+export interface SubscriptionQuota {
+  tool: string;
+  credentialStatus: "valid" | "expired" | "not_found" | "parse_error";
+  credentialMessage?: string;
+  success: boolean;
+  tiers: QuotaTier[];
+  extraUsage?: {
+    isEnabled: boolean;
+    monthlyLimit?: number;
+    usedCredits?: number;
+    utilization?: number;
+    currency?: string;
+  };
+  error?: string;
+  queriedAt?: number;
+}
+
 export interface RelayGroup {
   name: string;
   ratio?: number;
@@ -397,6 +447,52 @@ export const relayApi = {
 
   async refreshAccount(): Promise<RelayAccountInfo> {
     return await invoke("relay_refresh_account");
+  },
+
+  /** 官方订阅配额窗口(Claude/Codex/Gemini OAuth 额度)。 */
+  async getSubscriptionQuota(tool: string): Promise<SubscriptionQuota> {
+    return await invoke("get_subscription_quota", { tool });
+  },
+
+  /** 登记的订阅账号（多账号轮换基础，不含凭据） */
+  async listSubscriptionAccounts(): Promise<SubscriptionAccount[]> {
+    return await invoke("list_subscription_accounts");
+  },
+
+  async addSubscriptionAccount(account: {
+    tool: string;
+    label: string;
+    credential: string;
+  }): Promise<string> {
+    return await invoke("add_subscription_account", account);
+  },
+
+  async removeSubscriptionAccount(id: string): Promise<void> {
+    return await invoke("remove_subscription_account", { id });
+  },
+
+  async getAccountQuota(id: string): Promise<SubscriptionQuota> {
+    return await invoke("get_account_quota", { id });
+  },
+
+  /** 按上游 key/provider 计费统计（本地代理日志聚合） */
+  async getProviderStats(params: {
+    startDate?: number;
+    endDate?: number;
+    appType?: string;
+    providerName?: string;
+    model?: string;
+  }): Promise<ProviderStatsRow[]> {
+    return await invoke("get_provider_stats", params);
+  },
+
+  /** 路由组 v1 策略：order / usage / sticky */
+  async getRoutingStrategy(appType: string): Promise<string> {
+    return await invoke("get_routing_strategy", { appType });
+  },
+
+  async setRoutingStrategy(appType: string, strategy: string): Promise<void> {
+    return await invoke("set_routing_strategy", { appType, strategy });
   },
 
   async getTopupInfo(): Promise<RelayTopupInfo> {

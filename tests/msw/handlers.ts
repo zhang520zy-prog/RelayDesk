@@ -47,6 +47,15 @@ export const handlers = [
     success(null),
   ),
   http.post(`${TAURI_ENDPOINT}/list_profiles`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/list_subscription_accounts`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/get_account_quota`, () =>
+    success({
+      tool: "",
+      credentialStatus: "not_found",
+      success: false,
+      tiers: [],
+    }),
+  ),
   http.post(`${TAURI_ENDPOINT}/get_providers`, async ({ request }) => {
     const { app } = await withJson<{ app: AppId }>(request);
     return success(getProviders(app));

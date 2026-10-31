@@ -211,6 +211,33 @@ impl Database {
         Ok(())
     }
 
+    /// 各供应商当天（UTC）请求数，供 usage 路由策略排序
+    pub fn get_provider_request_counts_today(
+        &self,
+        app_type: &str,
+    ) -> Result<std::collections::HashMap<String, i64>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT provider_id, COUNT(*) FROM proxy_request_logs
+                 WHERE app_type = ?1
+                   AND created_at >= CAST(strftime('%s','now','start of day') AS INTEGER)
+                 GROUP BY provider_id",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([app_type], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (k, v) = row.map_err(|e| AppError::Database(e.to_string()))?;
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+
     /// 获取应用级代理配置
     pub async fn get_proxy_config_for_app(
         &self,

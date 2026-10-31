@@ -145,6 +145,38 @@ pub async fn remove_from_failover_queue(
         .map_err(|e| e.to_string())
 }
 
+/// 获取应用的路由策略（order/usage/sticky，默认 order）
+#[tauri::command]
+pub async fn get_routing_strategy(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<String, String> {
+    require_failover_app(&app_type)?;
+    Ok(state
+        .db
+        .get_setting(&format!("routing_strategy:{app_type}"))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "order".to_string()))
+}
+
+/// 设置应用的路由策略：order=队列顺序, usage=当天用量最少优先, sticky=会话钉住命中的供应商
+#[tauri::command]
+pub async fn set_routing_strategy(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    strategy: String,
+) -> Result<(), String> {
+    require_failover_app(&app_type)?;
+    if !matches!(strategy.as_str(), "order" | "usage" | "sticky") {
+        return Err(format!("未知路由策略: {strategy}"));
+    }
+    state
+        .db
+        .set_setting(&format!("routing_strategy:{app_type}"), &strategy)
+        .map_err(|e| e.to_string())
+}
+
 /// 获取指定应用的自动故障转移开关状态（从 proxy_config 表读取）
 #[tauri::command]
 pub async fn get_auto_failover_enabled(
