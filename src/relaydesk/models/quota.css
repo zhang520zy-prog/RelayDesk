@@ -200,8 +200,26 @@
   background: var(--rd-soft);
 }
 
+/* 路由页卡头 + 页级提示 */
+.rd-routing-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rd-routing-card-head h2 {
+  margin: 0;
+}
+
+.rd-routing-page-hint {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+  margin: 0 0 4px;
+}
+
 /* 路由实况面板：独占一行，每行一个候选 provider 的实时状态 */
-.rd-routing-panel {
+.rd-route-live {
   flex-basis: 100%;
   display: flex;
   flex-direction: column;
@@ -209,13 +227,13 @@
   padding: 4px 0 2px;
 }
 
-.rd-routing-panel__hint {
+.rd-route-live__hint {
   font-size: var(--rd-font-caption, 12px);
   color: var(--rd-warn, #b45309);
   padding-bottom: 2px;
 }
 
-.rd-routing-row {
+.rd-route-live__row {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -223,12 +241,12 @@
   color: var(--rd-text);
 }
 
-.rd-routing-row__pos {
+.rd-route-live__row-pos {
   width: 24px;
   color: var(--rd-text-dim);
 }
 
-.rd-routing-row__name {
+.rd-route-live__row-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -236,36 +254,36 @@
   white-space: nowrap;
 }
 
-.rd-routing-row__dot {
+.rd-route-live__row-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
-.rd-routing-row__dot--closed {
+.rd-route-live__row-dot--closed {
   background: var(--rd-ok, #16a34a);
 }
 
-.rd-routing-row__dot--half_open {
+.rd-route-live__row-dot--half_open {
   background: var(--rd-warn, #b45309);
 }
 
-.rd-routing-row__dot--open {
+.rd-route-live__row-dot--open {
   background: var(--rd-bad, #dc2626);
 }
 
-.rd-routing-row__dot--none {
+.rd-route-live__row-dot--none {
   background: var(--rd-line);
 }
 
-.rd-routing-row__stat {
+.rd-route-live__row-stat {
   color: var(--rd-text-dim);
   min-width: 52px;
   text-align: right;
 }
 
-.rd-routing-row__weight {
+.rd-route-live__row-weight {
   width: 52px;
   height: 26px;
   padding: 0 6px;
@@ -276,7 +294,7 @@
   font-size: inherit;
 }
 
-.rd-routing-row__weight:focus {
+.rd-route-live__row-weight:focus {
   border-color: var(--rd-teal);
   outline: none;
 }

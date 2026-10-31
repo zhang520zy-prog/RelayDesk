@@ -34,6 +34,9 @@ const ModelCenterPage = lazy(() =>
 const TargetsPage = lazy(() =>
   import("./targets/TargetsPage").then((m) => ({ default: m.TargetsPage })),
 );
+const RoutingPage = lazy(() =>
+  import("./routing/RoutingPage").then((m) => ({ default: m.RoutingPage })),
+);
 const CredentialsPage = lazy(() =>
   import("./targets/CredentialsPage").then((m) => ({
     default: m.CredentialsPage,
@@ -351,6 +354,7 @@ export default function RelayDeskApp() {
               viewWallet={() => setPage("wallet")}
             />
           )}
+          {page === "routing" && <RoutingPage />}
           {page === "targets" && (
             <TargetsPage
               focusTarget={focusTarget}

@@ -10,6 +10,7 @@ import {
   BarChart3,
   MessageSquare,
   KeyRound,
+  Route,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Brand } from "./Brand";
@@ -17,6 +18,7 @@ import { Action } from "../ui";
 export type Page =
   | "models"
   | "deployment"
+  | "routing"
   | "targets"
   | "credentials"
   | "sessions"
@@ -39,6 +41,7 @@ export function Sidebar({
   const navItems = [
     { id: "deployment" as const, Icon: Download },
     { id: "models" as const, Icon: Boxes },
+    { id: "routing" as const, Icon: Route },
     { id: "targets" as const, Icon: SlidersHorizontal },
     { id: "credentials" as const, Icon: KeyRound },
     { id: "sessions" as const, Icon: MessageSquare },

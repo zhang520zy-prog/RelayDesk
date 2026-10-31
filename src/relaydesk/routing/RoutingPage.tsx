@@ -1,0 +1,180 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { RefreshCw } from "lucide-react";
+import { relayApi, type RoutingView } from "@/lib/api/relay";
+import { targetLabels } from "../state/useRelayApply";
+import { TOOL_VENDORS } from "../environment/toolIcons";
+import { Action } from "../ui";
+
+const ROUTED_APPS = ["claude", "codex", "gemini", "grokbuild"] as const;
+
+const STRATEGIES = [
+  "order",
+  "usage",
+  "sticky",
+  "rotate",
+  "weight",
+  "fast",
+] as const;
+
+function AppRoutingCard({ app }: { app: string }) {
+  const { t } = useTranslation("relaydesk");
+  const [view, setView] = useState<RoutingView | null>(null);
+  const [error, setError] = useState(false);
+  const refresh = () => {
+    relayApi
+      .getRoutingView(app)
+      .then((v) => {
+        setView(v);
+        setError(false);
+      })
+      .catch(() => setError(true));
+  };
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [app]);
+
+  const write = async (fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } finally {
+      refresh();
+    }
+  };
+
+  return (
+    <section className="rd-setting-section">
+      <div className="rd-routing-card-head">
+        <h2>
+          {TOOL_VENDORS[app]?.name ??
+            targetLabels[app as keyof typeof targetLabels] ??
+            app}
+        </h2>
+        <Action
+          aria-label={t("refresh")}
+          disabled={!view && !error}
+          onClick={refresh}
+        >
+          <RefreshCw size={14} />
+        </Action>
+      </div>
+      {error && (
+        <p className="rd-routing-state">{t("groupRoutingLoadFailed")}</p>
+      )}
+      {view && (
+        <>
+          <div className="rd-setting-row">
+            <label htmlFor={`rd-strategy-${app}`}>{t("routingStrategy")}</label>
+            <select
+              id={`rd-strategy-${app}`}
+              className="rd-select"
+              value={view.strategy}
+              onChange={(e) =>
+                void write(() =>
+                  relayApi.setRoutingStrategy(app, e.target.value),
+                )
+              }
+              title={t("routingStrategyHint")}
+            >
+              {STRATEGIES.map((s) => (
+                <option key={s} value={s}>
+                  {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="rd-setting-row">
+            <label className="rd-sink-toggle" title={t("routingSinkHint")}>
+              <input
+                type="checkbox"
+                checked={view.sinkEnabled}
+                onChange={(e) =>
+                  void write(() =>
+                    relayApi.setRoutingSink(app, e.target.checked),
+                  )
+                }
+              />
+              {t("routingSink")}
+            </label>
+          </div>
+          {view.candidates.length === 0 ? (
+            <p className="rd-routing-state">{t("groupRoutingEmpty")}</p>
+          ) : (
+            <div className="rd-route-live" aria-label={t("routingLive")}>
+              {!view.strategyActive && (
+                <span className="rd-route-live__hint">
+                  {t("strategyInactiveHint")}
+                </span>
+              )}
+              {view.candidates.map((c, i) => (
+                <div key={c.providerId} className="rd-route-live__row">
+                  <span className="rd-route-live__row-pos">#{i + 1}</span>
+                  <span className="rd-route-live__row-name">
+                    {c.providerName}
+                    {c.isCurrent ? ` · ${t("current")}` : ""}
+                  </span>
+                  <span
+                    className={`rd-route-live__row-dot rd-route-live__row-dot--${c.circuit}`}
+                    title={t(`circuit_${c.circuit}`)}
+                  />
+                  <span className="rd-route-live__row-stat">
+                    {t("todayCount", { n: c.todayRequests })}
+                  </span>
+                  <span className="rd-route-live__row-stat">
+                    {c.avgLatencyMs != null ? `~${c.avgLatencyMs}ms` : "—"}
+                  </span>
+                  {c.sunk && (
+                    <button
+                      type="button"
+                      className="rd-sunk-badge"
+                      title={t("sunkProviderHint")}
+                      onClick={() =>
+                        void write(() => relayApi.unrestProvider(c.providerId))
+                      }
+                    >
+                      {t("unrest")}
+                    </button>
+                  )}
+                  {view.strategy === "weight" && (
+                    <input
+                      type="number"
+                      className="rd-route-live__row-weight"
+                      min={0}
+                      max={16}
+                      value={c.weight}
+                      aria-label={`${c.providerName} ${t("weightEditor")}`}
+                      onChange={(e) =>
+                        void write(() =>
+                          relayApi.setRoutingWeight(
+                            c.providerId,
+                            Math.max(
+                              0,
+                              Math.min(16, Math.floor(Number(e.target.value))),
+                            ),
+                          ),
+                        )
+                      }
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+export function RoutingPage() {
+  const { t } = useTranslation("relaydesk");
+  return (
+    <div className="rd-settings">
+      <p className="rd-routing-page-hint">{t("routingPageHint")}</p>
+      {ROUTED_APPS.map((app) => (
+        <AppRoutingCard key={app} app={app} />
+      ))}
+    </div>
+  );
+}

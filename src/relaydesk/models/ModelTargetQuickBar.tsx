@@ -193,27 +193,27 @@ export function ModelTargetQuickBar({
         </>
       )}
       {view != null && view.candidates.length > 0 && (
-        <div className="rd-routing-panel" aria-label={t("routingLive")}>
+        <div className="rd-route-live" aria-label={t("routingLive")}>
           {!view.strategyActive && (
-            <span className="rd-routing-panel__hint">
+            <span className="rd-route-live__hint">
               {t("strategyInactiveHint")}
             </span>
           )}
           {view.candidates.map((c, i) => (
-            <div key={c.providerId} className="rd-routing-row">
-              <span className="rd-routing-row__pos">#{i + 1}</span>
-              <span className="rd-routing-row__name">
+            <div key={c.providerId} className="rd-route-live__row">
+              <span className="rd-route-live__row-pos">#{i + 1}</span>
+              <span className="rd-route-live__row-name">
                 {c.providerName}
                 {c.isCurrent ? ` · ${t("current")}` : ""}
               </span>
               <span
-                className={`rd-routing-row__dot rd-routing-row__dot--${c.circuit}`}
+                className={`rd-route-live__row-dot rd-route-live__row-dot--${c.circuit}`}
                 title={t(`circuit_${c.circuit}`)}
               />
-              <span className="rd-routing-row__stat">
+              <span className="rd-route-live__row-stat">
                 {t("todayCount", { n: c.todayRequests })}
               </span>
-              <span className="rd-routing-row__stat">
+              <span className="rd-route-live__row-stat">
                 {c.avgLatencyMs != null ? `~${c.avgLatencyMs}ms` : "—"}
               </span>
               {c.sunk && (
@@ -230,7 +230,7 @@ export function ModelTargetQuickBar({
               {view.strategy === "weight" && (
                 <input
                   type="number"
-                  className="rd-routing-row__weight"
+                  className="rd-route-live__row-weight"
                   min={0}
                   max={16}
                   value={c.weight}

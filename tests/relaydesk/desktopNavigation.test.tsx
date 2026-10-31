@@ -75,7 +75,8 @@ it("keeps navigation static without a hover layer or scale animation", () => {
     </AppShell>,
   );
   expect(container.querySelector(".rd-nav-hover")).toBeNull();
-  expect(container.querySelectorAll(".rd-nav-content")).toHaveLength(9);
+  // 7 主导航 + 路由 + 2 底部项（settings/about）
+  expect(container.querySelectorAll(".rd-nav-content")).toHaveLength(10);
   expect(
     [...container.querySelectorAll<HTMLElement>(".rd-nav-content")].every(
       (element) => !element.style.transform,
