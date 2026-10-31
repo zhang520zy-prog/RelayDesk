@@ -34,9 +34,11 @@ export function ModelTargetQuickBar({
 }) {
   const { t } = useTranslation("relaydesk");
 
-  // 路由组 v1：选中支持路由策略的程序时展示策略下拉
+  // 路由策略：选中支持路由策略的程序时展示策略下拉 + 429 沉底开关
   const ROUTED_APPS = new Set(["claude", "codex", "gemini", "grokbuild"]);
   const [strategy, setStrategy] = useState<string | null>(null);
+  const [sink, setSink] = useState(false);
+  const [sunkIds, setSunkIds] = useState<string[]>([]);
   useEffect(() => {
     if (!program || !ROUTED_APPS.has(program)) {
       setStrategy(null);
@@ -51,6 +53,18 @@ export function ModelTargetQuickBar({
       .catch(() => {
         if (!cancelled) setStrategy(null);
       });
+    void relayApi
+      .getRoutingSink(program)
+      .then((v) => {
+        if (!cancelled) setSink(v);
+      })
+      .catch(() => undefined);
+    void relayApi
+      .listSunkProviders()
+      .then((ids) => {
+        if (!cancelled) setSunkIds(ids);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -66,6 +80,31 @@ export function ModelTargetQuickBar({
       void relayApi
         .getRoutingStrategy(program)
         .then(setStrategy)
+        .catch(() => undefined);
+    }
+  };
+
+  const onSink = async (enabled: boolean) => {
+    if (!program) return;
+    setSink(enabled);
+    try {
+      await relayApi.setRoutingSink(program, enabled);
+    } catch {
+      void relayApi
+        .getRoutingSink(program)
+        .then(setSink)
+        .catch(() => undefined);
+    }
+  };
+
+  const onUnrestAll = async () => {
+    try {
+      await Promise.all(sunkIds.map((id) => relayApi.unrestProvider(id)));
+      setSunkIds([]);
+    } catch {
+      void relayApi
+        .listSunkProviders()
+        .then(setSunkIds)
         .catch(() => undefined);
     }
   };
@@ -132,18 +171,43 @@ export function ModelTargetQuickBar({
         })}
       </div>
       {strategy != null && (
-        <select
-          className="rd-strategy-select"
-          value={strategy}
-          onChange={(e) => void onStrategy(e.target.value)}
-          disabled={busy}
-          aria-label={t("routingStrategy")}
-          title={t("routingStrategyHint")}
-        >
-          <option value="order">{t("strategyOrder")}</option>
-          <option value="usage">{t("strategyUsage")}</option>
-          <option value="sticky">{t("strategySticky")}</option>
-        </select>
+        <>
+          <select
+            className="rd-strategy-select"
+            value={strategy}
+            onChange={(e) => void onStrategy(e.target.value)}
+            disabled={busy}
+            aria-label={t("routingStrategy")}
+            title={t("routingStrategyHint")}
+          >
+            <option value="order">{t("strategyOrder")}</option>
+            <option value="usage">{t("strategyUsage")}</option>
+            <option value="sticky">{t("strategySticky")}</option>
+            <option value="rotate">{t("strategyRotate")}</option>
+            <option value="weight">{t("strategyWeight")}</option>
+            <option value="fast">{t("strategyFast")}</option>
+          </select>
+          <label className="rd-sink-toggle" title={t("routingSinkHint")}>
+            <input
+              type="checkbox"
+              checked={sink}
+              onChange={(e) => void onSink(e.target.checked)}
+              disabled={busy}
+            />
+            {t("routingSink")}
+          </label>
+          {sunkIds.length > 0 && (
+            <button
+              type="button"
+              className="rd-sunk-badge"
+              title={sunkIds.join(", ")}
+              onClick={() => void onUnrestAll()}
+              disabled={busy}
+            >
+              {t("sunkProviders", { count: sunkIds.length })}
+            </button>
+          )}
+        </>
       )}
       <Action onClick={() => onConfigure()} disabled={busy}>
         <Settings2 size={14} />

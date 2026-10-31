@@ -60,6 +60,11 @@ pub struct ProxyServer {
 }
 
 impl ProxyServer {
+    /// 共享的 ProviderRouter（熔断器/沉底/轮转游标状态）
+    pub fn provider_router(&self) -> Arc<ProviderRouter> {
+        self.state.provider_router.clone()
+    }
+
     pub fn new(
         config: ProxyConfig,
         db: Arc<Database>,

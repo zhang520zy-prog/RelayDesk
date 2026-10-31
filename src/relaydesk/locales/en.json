@@ -707,10 +707,13 @@
   "noModelsMatch": "No matching models",
   "quotaWindows": "Subscription quota",
   "routingStrategy": "Routing strategy",
-  "routingStrategyHint": "order=try in queue order · usage=least requests today first · sticky=pin the conversation to the provider that answered",
+  "routingStrategyHint": "order=queue order · usage=least used today · sticky=pin session · rotate=round-robin · weight=by weight · fast=lowest 24h latency",
   "strategyOrder": "Ordered",
   "strategyUsage": "Least used",
   "strategySticky": "Sticky",
+  "strategyRotate": "Round-robin",
+  "strategyWeight": "Weighted",
+  "strategyFast": "Fastest",
   "perKeyBilling": "Per-key billing",
   "providerKey": "Provider / Key",
   "successRate": "Success",
@@ -727,5 +730,8 @@
   "subscriptionNoAccounts": "No accounts registered yet",
   "subscriptionAccountRequired": "Label and access_token are required",
   "quotaUnavailable": "quota unavailable",
-  "delete": "Delete"
+  "delete": "Delete",
+  "routingSink": "Sink on 429",
+  "routingSinkHint": "Rate-limited (429) providers drop to the back of the queue for 60s",
+  "sunkProviders": "{{count}} sunk · click to restore"
 }

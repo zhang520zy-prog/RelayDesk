@@ -15,6 +15,10 @@ use tokio::sync::RwLock;
 
 /// sticky 会话钉住的保留时长
 const STICKY_TTL: Duration = Duration::from_secs(30 * 60);
+/// 429 沉底默认时长（上游未提供可用 Retry-After 时）
+const SINK_TTL: Duration = Duration::from_secs(60);
+/// weight 策略的权重上限（防止误填天文数字把展开列表撑爆）
+const MAX_WEIGHT: usize = 16;
 
 /// Codex Official requests carry the selected account's native Authorization
 /// header. Reusing that request against another account card would cross the
@@ -32,6 +36,10 @@ pub struct ProviderRouter {
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
     /// sticky 路由策略的会话钉住表：session_key -> (provider_id, 记录时间)
     sticky_sessions: Arc<RwLock<HashMap<String, (String, Instant)>>>,
+    /// rotate/weight 策略的轮转游标：app_type -> 已流转次数
+    rotate_cursors: Arc<RwLock<HashMap<String, usize>>>,
+    /// 429 沉底表：provider_id -> 解除时间（routing_sink:{app}=on 时参与排序）
+    sunk_providers: Arc<RwLock<HashMap<String, Instant>>>,
 }
 
 impl ProviderRouter {
@@ -41,6 +49,8 @@ impl ProviderRouter {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             sticky_sessions: Arc::new(RwLock::new(HashMap::new())),
+            rotate_cursors: Arc::new(RwLock::new(HashMap::new())),
+            sunk_providers: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -140,7 +150,7 @@ impl ProviderRouter {
             }
         }
 
-        // 路由组 v1 策略：在候选列表定序后再按策略重排
+        // 路由策略：在候选列表定序后再按策略重排
         let strategy = self
             .db
             .get_setting(&format!("routing_strategy:{app_type}"))
@@ -150,7 +160,16 @@ impl ProviderRouter {
         match strategy.as_str() {
             "usage" => self.apply_usage_ordering(app_type, &mut result).await,
             "sticky" => self.apply_sticky(session_key, &mut result).await,
+            "rotate" => self.apply_rotate(app_type, &mut result).await,
+            "weight" => self.apply_weight(app_type, &mut result).await,
+            "fast" => self.apply_fast_ordering(app_type, &mut result).await,
             _ => {}
+        }
+
+        // 429 沉底（routing_sink:{app}=on）：命中限流的 provider 排到队尾，
+        // 到点或手动解除后归位；与熔断器互补（熔断=硬失败，沉底=软降权）。
+        if self.read_setting(&format!("routing_sink:{app_type}")).as_deref() == Some("on") {
+            self.apply_sunk(&mut result).await;
         }
 
         Ok(result)
@@ -182,6 +201,115 @@ impl ProviderRouter {
                 providers.insert(0, provider);
             }
         }
+    }
+
+    /// rotate 策略：每次请求整体左移一位，轮转首选。
+    async fn apply_rotate(&self, app_type: &str, providers: &mut Vec<Provider>) {
+        if providers.len() < 2 {
+            return;
+        }
+        let n = self.next_rotate_cursor(app_type).await % providers.len();
+        providers.rotate_left(n);
+    }
+
+    /// weight 策略：按 `routing_weight:{provider_id}`（整数，默认 1，0 沉底，上限
+    /// `MAX_WEIGHT`）展开候选后轮转——权重越大成为首选的频率越高。
+    async fn apply_weight(&self, app_type: &str, providers: &mut Vec<Provider>) {
+        if providers.len() < 2 {
+            return;
+        }
+        let mut expanded: Vec<&Provider> = Vec::new();
+        let mut zero_weight: Vec<&Provider> = Vec::new();
+        for p in providers.iter() {
+            let w = self
+                .read_setting(&format!("routing_weight:{}", p.id))
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(1)
+                .min(MAX_WEIGHT);
+            if w == 0 {
+                zero_weight.push(p);
+            } else {
+                expanded.extend(std::iter::repeat_n(p, w));
+            }
+        }
+        if expanded.is_empty() {
+            return;
+        }
+        let n = self.next_rotate_cursor(app_type).await % expanded.len();
+        expanded.rotate_left(n);
+        let mut seen = std::collections::HashSet::new();
+        let mut ordered: Vec<Provider> = expanded
+            .into_iter()
+            .filter(|p| seen.insert(p.id.clone()))
+            .cloned()
+            .collect();
+        ordered.extend(zero_weight.into_iter().cloned());
+        *providers = ordered;
+    }
+
+    /// fast 策略：按近 24h 平均延迟升序；无样本的排最后，平票保持原序。
+    async fn apply_fast_ordering(&self, app_type: &str, providers: &mut Vec<Provider>) {
+        if providers.len() < 2 {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        let stats = self
+            .db
+            .get_provider_stats(
+                Some(now - 86_400),
+                Some(now),
+                Some(app_type),
+                None,
+                None,
+            )
+            .unwrap_or_default();
+        let latency: HashMap<String, u64> = stats
+            .into_iter()
+            .map(|s| (s.provider_id, s.avg_latency_ms))
+            .collect();
+        providers.sort_by_key(|p| latency.get(&p.id).copied().unwrap_or(u64::MAX));
+    }
+
+    /// sink：还在沉底期内的 provider 排到队尾（内部顺序不变）。
+    async fn apply_sunk(&self, providers: &mut Vec<Provider>) {
+        let map = self.sunk_providers.read().await;
+        if map.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        providers.sort_by_key(|p| {
+            u8::from(map.get(&p.id).is_some_and(|until| *until > now))
+        });
+    }
+
+    async fn next_rotate_cursor(&self, app_type: &str) -> usize {
+        let mut map = self.rotate_cursors.write().await;
+        let cursor = map.entry(app_type.to_string()).or_insert(0);
+        *cursor = cursor.wrapping_add(1);
+        *cursor - 1
+    }
+
+    /// 记录一次 429 沉底（forwarder 在可重试失败时调用）。
+    pub async fn sink_provider(&self, provider_id: &str) {
+        let mut map = self.sunk_providers.write().await;
+        map.retain(|_, until| *until > Instant::now());
+        map.insert(
+            provider_id.to_string(),
+            Instant::now() + SINK_TTL,
+        );
+    }
+
+    /// 手动解除沉底（UI "Try now"）。
+    pub async fn unrest_provider(&self, provider_id: &str) {
+        self.sunk_providers.write().await.remove(provider_id);
+    }
+
+    /// 当前仍在沉底期的 provider 列表（UI 展示用）。
+    pub async fn sunk_provider_ids(&self) -> Vec<String> {
+        let mut map = self.sunk_providers.write().await;
+        let now = Instant::now();
+        map.retain(|_, until| *until > now);
+        map.keys().cloned().collect()
     }
 
     /// 读 settings KV（供 forwarder 读 pii_mode 等轻量配置）。
@@ -780,5 +908,135 @@ mod tests {
         let providers = router.select_providers("claude", None).await.unwrap();
         assert_eq!(providers[0].id, "b");
         assert_eq!(providers[1].id, "a");
+    }
+
+    /// 三 provider 故障转移就绪的最小夹具（队列顺序 a → b → c）
+    async fn failover_app(ids: &[&str]) -> Arc<Database> {
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ids {
+            let p = Provider::with_id(
+                (*id).to_string(),
+                format!("Provider {id}"),
+                json!({}),
+                None,
+            );
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_rotate_strategy_round_robins_first_choice() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b", "c"]).await;
+        db.set_setting("routing_strategy:claude", "rotate").unwrap();
+
+        let router = ProviderRouter::new(db);
+        let firsts: Vec<String> = {
+            let mut v = Vec::new();
+            for _ in 0..4 {
+                v.push(
+                    router.select_providers("claude", None).await.unwrap()[0]
+                        .id
+                        .clone(),
+                );
+            }
+            v
+        };
+        assert_eq!(firsts, vec!["a", "b", "c", "a"]);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_weight_strategy_biases_first_choice() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        db.set_setting("routing_strategy:claude", "weight").unwrap();
+        db.set_setting("routing_weight:a", "3").unwrap();
+        db.set_setting("routing_weight:b", "1").unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let firsts: Vec<String> = {
+            let mut v = Vec::new();
+            for _ in 0..4 {
+                v.push(
+                    router.select_providers("claude", None).await.unwrap()[0]
+                        .id
+                        .clone(),
+                );
+            }
+            v
+        };
+        // 展开列表 [a,a,a,b] 轮转 → a 占 3/4
+        assert_eq!(firsts, vec!["a", "a", "a", "b"]);
+
+        // 权重 0 沉底：永不成为首选，但仍留在候选里兜底
+        db.set_setting("routing_weight:a", "0").unwrap();
+        let providers = ProviderRouter::new(db.clone())
+            .select_providers("claude", None)
+            .await
+            .unwrap();
+        assert_eq!(providers[0].id, "b");
+        assert_eq!(providers.len(), 2);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_fast_strategy_prefers_lowest_avg_latency() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        db.set_setting("routing_strategy:claude", "fast").unwrap();
+
+        // a 平均 500ms，b 平均 100ms → fast 应把 b 排前
+        {
+            let conn = db.conn.lock().unwrap();
+            let now = chrono::Utc::now().timestamp();
+            for (i, (id, lat)) in [("a", 500i64), ("a", 500), ("b", 100)].iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, latency_ms, status_code, created_at)
+                     VALUES (?1, ?2, 'claude', 'm', ?3, 200, ?4)",
+                    rusqlite::params![format!("f{i}"), id, lat, now],
+                )
+                .unwrap();
+            }
+        }
+
+        let router = ProviderRouter::new(db);
+        let providers = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(providers[0].id, "b");
+        assert_eq!(providers[1].id, "a");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_sink_pushes_rate_limited_provider_to_back() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b", "c"]).await;
+        db.set_setting("routing_sink:claude", "on").unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        router.sink_provider("a").await;
+
+        let providers = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(providers[0].id, "b");
+        assert_eq!(providers[2].id, "a");
+        assert_eq!(router.sunk_provider_ids().await, vec!["a".to_string()]);
+
+        // 手动解除后回到队首
+        router.unrest_provider("a").await;
+        let providers = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(providers[0].id, "a");
+        assert!(router.sunk_provider_ids().await.is_empty());
+
+        // 开关 off 时沉底表不影响排序
+        db.set_setting("routing_sink:claude", "off").unwrap();
+        router.sink_provider("a").await;
+        let providers = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(providers[0].id, "a");
     }
 }

@@ -486,13 +486,40 @@ export const relayApi = {
     return await invoke("get_provider_stats", params);
   },
 
-  /** 路由组 v1 策略：order / usage / sticky */
+  /** 路由策略：order / usage / sticky / rotate / weight / fast */
   async getRoutingStrategy(appType: string): Promise<string> {
     return await invoke("get_routing_strategy", { appType });
   },
 
   async setRoutingStrategy(appType: string, strategy: string): Promise<void> {
     return await invoke("set_routing_strategy", { appType, strategy });
+  },
+
+  /** provider 权重（weight 策略用，默认 1，0=沉底） */
+  async getRoutingWeight(providerId: string): Promise<number> {
+    return await invoke("get_routing_weight", { providerId });
+  },
+
+  async setRoutingWeight(providerId: string, weight: number): Promise<void> {
+    return await invoke("set_routing_weight", { providerId, weight });
+  },
+
+  /** 429 沉底开关（默认关） */
+  async getRoutingSink(appType: string): Promise<boolean> {
+    return await invoke("get_routing_sink", { appType });
+  },
+
+  async setRoutingSink(appType: string, enabled: boolean): Promise<void> {
+    return await invoke("set_routing_sink", { appType, enabled });
+  },
+
+  /** 手动解除沉底 / 当前沉底列表 */
+  async unrestProvider(providerId: string): Promise<void> {
+    return await invoke("unrest_provider", { providerId });
+  },
+
+  async listSunkProviders(): Promise<string[]> {
+    return await invoke("list_sunk_providers");
   },
 
   async getTopupInfo(): Promise<RelayTopupInfo> {

@@ -164,6 +164,42 @@
   background: var(--rd-soft);
 }
 
+/* 429 沉底开关 + 沉底徽标：与策略下拉同行，幽灵样式 */
+.rd-sink-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.rd-sink-toggle input {
+  margin: 0;
+  accent-color: var(--rd-teal);
+}
+
+.rd-sunk-badge {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--rd-warn, #b45309);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rd-warn, #b45309);
+  font-size: var(--rd-font-caption, 12px);
+  cursor: pointer;
+  transition:
+    border-color 140ms var(--rd-ease),
+    background-color 140ms var(--rd-ease);
+}
+
+.rd-sunk-badge:hover {
+  background: var(--rd-soft);
+}
+
 .rd-spin {
   animation: rd-spin 0.9s linear infinite;
 }

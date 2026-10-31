@@ -707,10 +707,13 @@
   "noModelsMatch": "无匹配模型",
   "quotaWindows": "订阅配额窗口",
   "routingStrategy": "路由策略",
-  "routingStrategyHint": "order=队列顺序依次尝试 · usage=当天用量最少优先 · sticky=会话钉住命中的供应商以保住缓存",
+  "routingStrategyHint": "order=队列顺序 · usage=当天用量最少 · sticky=钉住会话 · rotate=每请求轮转 · weight=按权重 · fast=近24h延迟最低",
   "strategyOrder": "按序",
   "strategyUsage": "均衡用量",
   "strategySticky": "会话粘性",
+  "strategyRotate": "轮转",
+  "strategyWeight": "权重",
+  "strategyFast": "最快",
   "perKeyBilling": "按 Key 计费",
   "providerKey": "供应商 / Key",
   "successRate": "成功率",
@@ -727,5 +730,8 @@
   "subscriptionNoAccounts": "还没有登记账号",
   "subscriptionAccountRequired": "备注和 access_token 必填",
   "quotaUnavailable": "额度不可用",
-  "delete": "删除"
+  "delete": "删除",
+  "routingSink": "429沉底",
+  "routingSinkHint": "命中限流(429)的供应商暂时沉到队尾，60秒后自动归位",
+  "sunkProviders": "{{count}} 沉底中 · 点击解除"
 }

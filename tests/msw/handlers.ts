@@ -48,6 +48,22 @@ export const handlers = [
   ),
   http.post(`${TAURI_ENDPOINT}/list_profiles`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/list_subscription_accounts`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/get_subscription_quota`, () =>
+    success({
+      tool: "",
+      credentialStatus: "not_found",
+      success: false,
+      tiers: [],
+    }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/get_routing_strategy`, () => success("order")),
+  http.post(`${TAURI_ENDPOINT}/set_routing_strategy`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/get_routing_sink`, () => success(false)),
+  http.post(`${TAURI_ENDPOINT}/set_routing_sink`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/list_sunk_providers`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/unrest_provider`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/get_routing_weight`, () => success(1)),
+  http.post(`${TAURI_ENDPOINT}/set_routing_weight`, () => success(null)),
   http.post(`${TAURI_ENDPOINT}/get_account_quota`, () =>
     success({
       tool: "",

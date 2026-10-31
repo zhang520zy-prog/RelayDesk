@@ -1138,6 +1138,15 @@ impl RequestForwarder {
                                 )
                                 .await;
 
+                            // 429 限流：记入沉底表（routing_sink:{app}=on 时该 provider
+                            // 会在沉底期内排到候选队尾，不再反复吃限流）
+                            if matches!(
+                                e,
+                                ProxyError::UpstreamError { status: 429, .. }
+                            ) {
+                                self.router.sink_provider(&provider.id).await;
+                            }
+
                             {
                                 let mut status = self.status.write().await;
                                 status.last_error =

@@ -6,6 +6,7 @@ use crate::app_config::AppType;
 use crate::config::{get_claude_settings_path, read_json_file, write_json_file};
 use crate::database::Database;
 use crate::provider::Provider;
+use crate::proxy::ProviderRouter;
 use crate::proxy::providers::codex_oauth_auth::{CodexLiveAuthSwitchGuard, CodexOAuthManager};
 use crate::proxy::server::ProxyServer;
 use crate::proxy::switch_lock::SwitchLockManager;
@@ -419,6 +420,15 @@ impl ProxyService {
             app_handle: Arc::new(RwLock::new(None)),
             switch_locks: SwitchLockManager::new(),
         }
+    }
+
+    /// 访问运行中代理服务的 ProviderRouter（代理未启动时返回 None）
+    pub async fn provider_router(&self) -> Option<Arc<ProviderRouter>> {
+        self.server
+            .read()
+            .await
+            .as_ref()
+            .map(|s| s.provider_router())
     }
 
     #[cfg(test)]

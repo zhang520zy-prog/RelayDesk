@@ -145,7 +145,7 @@ pub async fn remove_from_failover_queue(
         .map_err(|e| e.to_string())
 }
 
-/// 获取应用的路由策略（order/usage/sticky，默认 order）
+/// 获取应用的路由策略（order/usage/sticky/rotate/weight/fast，默认 order）
 #[tauri::command]
 pub async fn get_routing_strategy(
     state: tauri::State<'_, AppState>,
@@ -160,7 +160,9 @@ pub async fn get_routing_strategy(
         .unwrap_or_else(|| "order".to_string()))
 }
 
-/// 设置应用的路由策略：order=队列顺序, usage=当天用量最少优先, sticky=会话钉住命中的供应商
+/// 设置应用的路由策略：
+/// order=队列顺序, usage=当天用量最少优先, sticky=会话钉住命中的供应商,
+/// rotate=每请求轮转首选, weight=按 routing_weight:{id} 权重轮转, fast=近24h延迟最低优先
 #[tauri::command]
 pub async fn set_routing_strategy(
     state: tauri::State<'_, AppState>,
@@ -168,13 +170,103 @@ pub async fn set_routing_strategy(
     strategy: String,
 ) -> Result<(), String> {
     require_failover_app(&app_type)?;
-    if !matches!(strategy.as_str(), "order" | "usage" | "sticky") {
+    if !matches!(
+        strategy.as_str(),
+        "order" | "usage" | "sticky" | "rotate" | "weight" | "fast"
+    ) {
         return Err(format!("未知路由策略: {strategy}"));
     }
     state
         .db
         .set_setting(&format!("routing_strategy:{app_type}"), &strategy)
         .map_err(|e| e.to_string())
+}
+
+/// 获取 provider 的路由权重（weight 策略用，默认 1，0=沉底不参与首选）
+#[tauri::command]
+pub async fn get_routing_weight(
+    state: tauri::State<'_, AppState>,
+    provider_id: String,
+) -> Result<u32, String> {
+    Ok(state
+        .db
+        .get_setting(&format!("routing_weight:{provider_id}"))
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(1))
+}
+
+/// 设置 provider 的路由权重
+#[tauri::command]
+pub async fn set_routing_weight(
+    state: tauri::State<'_, AppState>,
+    provider_id: String,
+    weight: u32,
+) -> Result<(), String> {
+    if weight > 16 {
+        return Err(format!("路由权重上限为 16: {weight}"));
+    }
+    state
+        .db
+        .set_setting(&format!("routing_weight:{provider_id}"), &weight.to_string())
+        .map_err(|e| e.to_string())
+}
+
+/// 获取应用的 429 沉底开关（默认 off）
+#[tauri::command]
+pub async fn get_routing_sink(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<bool, String> {
+    require_failover_app(&app_type)?;
+    Ok(state
+        .db
+        .get_setting(&format!("routing_sink:{app_type}"))
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("on"))
+}
+
+/// 设置应用的 429 沉底开关：on=限流命中的 provider 沉到队尾一段时间
+#[tauri::command]
+pub async fn set_routing_sink(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    enabled: bool,
+) -> Result<(), String> {
+    require_failover_app(&app_type)?;
+    state
+        .db
+        .set_setting(
+            &format!("routing_sink:{app_type}"),
+            if enabled { "on" } else { "off" },
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// 手动解除 provider 的沉底状态（沉底期满前 "Try now"）
+#[tauri::command]
+pub async fn unrest_provider(
+    state: tauri::State<'_, AppState>,
+    provider_id: String,
+) -> Result<(), String> {
+    if let Some(router) = state.proxy_service.provider_router().await {
+        router.unrest_provider(&provider_id).await;
+    }
+    Ok(())
+}
+
+/// 当前仍在沉底期内的 provider id 列表
+#[tauri::command]
+pub async fn list_sunk_providers(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    Ok(match state.proxy_service.provider_router().await {
+        Some(router) => router.sunk_provider_ids().await,
+        None => Vec::new(),
+    })
 }
 
 /// 获取指定应用的自动故障转移开关状态（从 proxy_config 表读取）
