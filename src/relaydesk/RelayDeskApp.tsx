@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { useIsMutating } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import "./i18n";
@@ -130,6 +131,18 @@ export default function RelayDeskApp() {
       }),
     );
   }, [operation.report, t]);
+  // PII warn 模式：命中敏感信息但放行时弹提醒（payload 只含命中数，不含任何内容）。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<{ hits?: number; mode?: string }>("pii-masked", (event) => {
+      if (event.payload?.mode === "warn") {
+        toast.warning(t("piiWarned", { hits: event.payload.hits ?? 0 }));
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, [t]);
   // 未完成新手引导的账号先落到环境部署页，完成/跳过后回模型中心。
   const [page, setPage] = useState<Page>(() =>
     isOnboardingDismissed() ? "models" : "deployment",

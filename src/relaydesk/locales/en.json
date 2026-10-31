@@ -733,5 +733,17 @@
   "delete": "Delete",
   "routingSink": "Sink on 429",
   "routingSinkHint": "Rate-limited (429) providers drop to the back of the queue for 60s",
-  "sunkProviders": "{{count}} sunk · click to restore"
+  "sunkProviderHint": "Rate-limited and sunk — click to restore now",
+  "unrest": "Restore",
+  "weightEditor": "Weight",
+  "weightHint": "Higher weight = picked first more often; 0 = sink to back",
+  "piiPrivacy": "Privacy masking",
+  "piiMode": "Masking mode",
+  "piiModeOff": "Off",
+  "piiModeMask": "Mask & allow",
+  "piiModeWarn": "Allow & warn",
+  "piiModeBlock": "Block request",
+  "piiHits": "Handled this session",
+  "piiModeHint": "Detects sensitive data in outbound request bodies: mask replaces values with placeholders restored on the way back; block rejects the request; off costs nothing.",
+  "piiWarned": "PII detected: {{hits}} field(s) let through"
 }

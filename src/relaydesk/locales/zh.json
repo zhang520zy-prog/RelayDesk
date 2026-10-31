@@ -733,5 +733,17 @@
   "delete": "删除",
   "routingSink": "429沉底",
   "routingSinkHint": "命中限流(429)的供应商暂时沉到队尾，60秒后自动归位",
-  "sunkProviders": "{{count}} 沉底中 · 点击解除"
+  "sunkProviderHint": "该供应商命中限流正在沉底，点击立即解除",
+  "unrest": "解除",
+  "weightEditor": "权重",
+  "weightHint": "数值越大越常被选为首选，0=沉底兜底",
+  "piiPrivacy": "隐私脱敏",
+  "piiMode": "脱敏模式",
+  "piiModeOff": "关闭",
+  "piiModeMask": "脱敏后放行",
+  "piiModeWarn": "放行并提醒",
+  "piiModeBlock": "拦截请求",
+  "piiHits": "本次运行已处理",
+  "piiModeHint": "对发往上游的请求体做敏感信息检测：脱敏后占位符替换并在回包还原；拦截模式命中时拒绝请求；关闭时零开销。",
+  "piiWarned": "检测到 {{hits}} 处敏感信息，已放行"
 }

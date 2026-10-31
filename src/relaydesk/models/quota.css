@@ -200,6 +200,45 @@
   background: var(--rd-soft);
 }
 
+/* weight 策略编辑器：独占一行，列出队列各 provider 的权重输入 */
+.rd-weight-panel {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 6px 0 2px;
+}
+
+.rd-weight-panel__hint {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+
+.rd-weight-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text);
+}
+
+.rd-weight-row input {
+  width: 52px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--rd-line);
+  border-radius: 6px;
+  background: var(--rd-raised);
+  color: var(--rd-text);
+  font-size: inherit;
+}
+
+.rd-weight-row input:focus {
+  border-color: var(--rd-teal);
+  outline: none;
+}
+
 .rd-spin {
   animation: rd-spin 0.9s linear infinite;
 }

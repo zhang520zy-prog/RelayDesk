@@ -2360,13 +2360,12 @@ impl RequestForwarder {
                     )));
                 }
                 log::info!("[PII] mode={} 本次请求脱敏 {hits} 处", pii_mode.as_str());
-                if pii_mode == PiiMode::Warn {
-                    if let Some(handle) = &self.app_handle {
-                        let _ = handle.emit(
-                            "pii-masked",
-                            serde_json::json!({ "hits": hits }),
-                        );
-                    }
+                // mask/warn 均发事件：前端命中数实时更新；warn 语义由前端决定展示强度。
+                if let Some(handle) = &self.app_handle {
+                    let _ = handle.emit(
+                        "pii-masked",
+                        serde_json::json!({ "hits": hits, "mode": pii_mode.as_str() }),
+                    );
                 }
             }
         }

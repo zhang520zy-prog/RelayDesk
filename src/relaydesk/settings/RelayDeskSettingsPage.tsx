@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -32,6 +33,40 @@ export function RelayDeskSettingsPage({
   const { theme, setTheme } = useTheme();
   const [exporting, setExporting] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  // PII 脱敏：模式 + 本次运行累计命中数（pii-masked 事件实时刷新）
+  const [piiMode, setPiiMode] = useState("off");
+  const [piiHits, setPiiHits] = useState(0);
+  useEffect(() => {
+    void relayApi
+      .getPiiMode()
+      .then(setPiiMode)
+      .catch(() => undefined);
+    void relayApi
+      .getPiiStats()
+      .then((s) => setPiiHits(s.totalMasked))
+      .catch(() => undefined);
+    let unlisten: (() => void) | undefined;
+    void listen("pii-masked", () => {
+      void relayApi
+        .getPiiStats()
+        .then((s) => setPiiHits(s.totalMasked))
+        .catch(() => undefined);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, []);
+  async function onPiiMode(mode: string) {
+    setPiiMode(mode);
+    try {
+      await relayApi.setPiiMode(mode);
+    } catch {
+      void relayApi
+        .getPiiMode()
+        .then(setPiiMode)
+        .catch(() => undefined);
+    }
+  }
   const path = useQuery({
     queryKey: ["relaydesk", "dataPath"],
     queryFn: settingsApi.getAppConfigPath,
@@ -131,6 +166,28 @@ export function RelayDeskSettingsPage({
           <span>{t("onboardingTitle")}</span>
           <Action onClick={resetOnboarding}>{t("onboardingReopen")}</Action>
         </div>
+      </section>
+      <section className="rd-setting-section">
+        <h2>{t("piiPrivacy")}</h2>
+        <div className="rd-setting-row">
+          <label htmlFor="rd-pii-mode">{t("piiMode")}</label>
+          <select
+            id="rd-pii-mode"
+            className="rd-select"
+            value={piiMode}
+            onChange={(e) => void onPiiMode(e.target.value)}
+          >
+            <option value="off">{t("piiModeOff")}</option>
+            <option value="mask">{t("piiModeMask")}</option>
+            <option value="warn">{t("piiModeWarn")}</option>
+            <option value="block">{t("piiModeBlock")}</option>
+          </select>
+        </div>
+        <div className="rd-setting-row">
+          <span>{t("piiHits")}</span>
+          <strong>{piiHits}</strong>
+        </div>
+        <p className="rd-diagnostics">{t("piiModeHint")}</p>
       </section>
       <section className="rd-setting-section">
         <h2>{t("dataDiagnostics")}</h2>

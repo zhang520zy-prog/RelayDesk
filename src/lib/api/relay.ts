@@ -522,6 +522,26 @@ export const relayApi = {
     return await invoke("list_sunk_providers");
   },
 
+  /** 故障转移队列（weight 编辑器 / 沉底名单映射名字用） */
+  async getFailoverQueue(
+    appType: string,
+  ): Promise<{ provider_id: string; provider_name: string }[]> {
+    return await invoke("get_failover_queue", { appType });
+  },
+
+  /** PII 脱敏：off(默认) / mask / warn / block */
+  async getPiiMode(): Promise<string> {
+    return await invoke("get_pii_mode");
+  },
+
+  async setPiiMode(mode: string): Promise<void> {
+    return await invoke("set_pii_mode", { mode });
+  },
+
+  async getPiiStats(): Promise<{ mode: string; totalMasked: number }> {
+    return await invoke("get_pii_stats");
+  },
+
   async getTopupInfo(): Promise<RelayTopupInfo> {
     return await invoke("relay_get_topup_info");
   },

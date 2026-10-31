@@ -39,9 +39,14 @@ export function ModelTargetQuickBar({
   const [strategy, setStrategy] = useState<string | null>(null);
   const [sink, setSink] = useState(false);
   const [sunkIds, setSunkIds] = useState<string[]>([]);
+  const [queue, setQueue] = useState<
+    { provider_id: string; provider_name: string }[]
+  >([]);
+  const [weights, setWeights] = useState<Record<string, number>>({});
   useEffect(() => {
     if (!program || !ROUTED_APPS.has(program)) {
       setStrategy(null);
+      setQueue([]);
       return;
     }
     let cancelled = false;
@@ -65,11 +70,38 @@ export function ModelTargetQuickBar({
         if (!cancelled) setSunkIds(ids);
       })
       .catch(() => undefined);
+    void relayApi
+      .getFailoverQueue(program)
+      .then((items) => {
+        if (!cancelled) setQueue(items);
+      })
+      .catch(() => {
+        if (!cancelled) setQueue([]);
+      });
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [program]);
+
+  // weight 策略：载入各 provider 权重（默认 1）
+  useEffect(() => {
+    if (strategy !== "weight" || queue.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      queue.map((p) =>
+        relayApi
+          .getRoutingWeight(p.provider_id)
+          .then((w) => [p.provider_id, w] as const)
+          .catch(() => [p.provider_id, 1] as const),
+      ),
+    ).then((entries) => {
+      if (!cancelled) setWeights(Object.fromEntries(entries));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [strategy, queue]);
 
   const onStrategy = async (value: string) => {
     if (!program) return;
@@ -97,14 +129,27 @@ export function ModelTargetQuickBar({
     }
   };
 
-  const onUnrestAll = async () => {
+  const onUnrest = async (providerId: string) => {
     try {
-      await Promise.all(sunkIds.map((id) => relayApi.unrestProvider(id)));
-      setSunkIds([]);
+      await relayApi.unrestProvider(providerId);
+      setSunkIds((ids) => ids.filter((id) => id !== providerId));
     } catch {
       void relayApi
         .listSunkProviders()
         .then(setSunkIds)
+        .catch(() => undefined);
+    }
+  };
+
+  const onWeight = async (providerId: string, weight: number) => {
+    const w = Math.max(0, Math.min(16, Math.floor(weight) || 0));
+    setWeights((prev) => ({ ...prev, [providerId]: w }));
+    try {
+      await relayApi.setRoutingWeight(providerId, w);
+    } catch {
+      void relayApi
+        .getRoutingWeight(providerId)
+        .then((v) => setWeights((prev) => ({ ...prev, [providerId]: v })))
         .catch(() => undefined);
     }
   };
@@ -196,18 +241,44 @@ export function ModelTargetQuickBar({
             />
             {t("routingSink")}
           </label>
-          {sunkIds.length > 0 && (
-            <button
-              type="button"
-              className="rd-sunk-badge"
-              title={sunkIds.join(", ")}
-              onClick={() => void onUnrestAll()}
-              disabled={busy}
-            >
-              {t("sunkProviders", { count: sunkIds.length })}
-            </button>
-          )}
+          {sunkIds.map((id) => {
+            const name =
+              queue.find((p) => p.provider_id === id)?.provider_name ?? id;
+            return (
+              <button
+                key={id}
+                type="button"
+                className="rd-sunk-badge"
+                title={t("sunkProviderHint")}
+                onClick={() => void onUnrest(id)}
+                disabled={busy}
+              >
+                {name} · {t("unrest")}
+              </button>
+            );
+          })}
         </>
+      )}
+      {strategy === "weight" && queue.length > 0 && (
+        <div className="rd-weight-panel" aria-label={t("weightEditor")}>
+          <span className="rd-weight-panel__hint">{t("weightHint")}</span>
+          {queue.map((p) => (
+            <label key={p.provider_id} className="rd-weight-row">
+              <span className="rd-weight-row__name">{p.provider_name}</span>
+              <input
+                type="number"
+                min={0}
+                max={16}
+                value={weights[p.provider_id] ?? 1}
+                disabled={busy}
+                aria-label={`${p.provider_name} ${t("weightEditor")}`}
+                onChange={(e) =>
+                  void onWeight(p.provider_id, Number(e.target.value))
+                }
+              />
+            </label>
+          ))}
+        </div>
       )}
       <Action onClick={() => onConfigure()} disabled={busy}>
         <Settings2 size={14} />
