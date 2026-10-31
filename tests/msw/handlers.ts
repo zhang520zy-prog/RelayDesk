@@ -401,6 +401,10 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/get_auto_failover_enabled`, () =>
     success(false),
   ),
+  http.post(`${TAURI_ENDPOINT}/set_auto_failover_enabled`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/update_providers_sort_order`, () =>
+    success(true),
+  ),
   http.post(`${TAURI_ENDPOINT}/get_failover_queue`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_available_providers_for_failover`, () =>
     success([]),

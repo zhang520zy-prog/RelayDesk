@@ -755,6 +755,13 @@
   "routing": "Routing",
   "routingPageHint": "Request-level routing: per-tool strategy, candidate order and live state. Strategies apply only when failover is enabled with ≥2 queued providers.",
   "routeLiveEmpty": "No provider candidates in this app's failover queue. Add providers for this app in provider settings.",
+  "failoverToggle": "Failover",
+  "failoverToggleHint": "When enabled, requests move through the provider queue in order; requires proxy takeover enabled for this app",
+  "queueAdd": "+ Add to queue",
+  "queueRemove": "Remove from queue",
+  "queueRemoveHint": "Remove from failover queue (provider is kept)",
+  "moveUp": "Move up",
+  "moveDown": "Move down",
   "groupAssign": "+ Assign",
   "groupAutoBucket": "Follow all enabled",
   "groupResetToAuto": "Back to auto suggestion"

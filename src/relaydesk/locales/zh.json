@@ -755,6 +755,13 @@
   "routing": "路由",
   "routingPageHint": "请求级路由：每个工具的策略、候选顺序与实时状态。策略仅在故障转移开启且队列 ≥2 家时生效。",
   "routeLiveEmpty": "该应用的故障转移队列暂无供应商候选。请在供应商设置中为该应用添加供应商。",
+  "failoverToggle": "故障转移",
+  "failoverToggleHint": "开启后请求会按队列顺序在多家供应商间转移；需先启用该应用的代理接管",
+  "queueAdd": "＋ 加入队列",
+  "queueRemove": "移出队列",
+  "queueRemoveHint": "从故障转移队列移除（不删除供应商）",
+  "moveUp": "上移",
+  "moveDown": "下移",
   "groupAssign": "＋指派",
   "groupAutoBucket": "跟随全部已启用",
   "groupResetToAuto": "恢复为自动建议"

@@ -1,0 +1,187 @@
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+import { http, HttpResponse } from "msw";
+import i18n from "i18next";
+import { server } from "../msw/server";
+import { installRelayTranslations } from "@/relaydesk/i18n";
+import { RoutingPage } from "@/relaydesk/routing/RoutingPage";
+import type { RoutingView } from "@/lib/api/relay";
+
+const post = (cmd: string, fn: Parameters<typeof http.post>[1]) =>
+  http.post(`http://tauri.local/${cmd}`, fn);
+
+function wrapper({ children }: { children: ReactNode }) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+const claudeView: RoutingView = {
+  strategy: "order",
+  sinkEnabled: false,
+  failoverEnabled: true,
+  strategyActive: true,
+  candidates: [
+    {
+      providerId: "p1",
+      providerName: "P-One",
+      circuit: "closed",
+      sunk: false,
+      todayRequests: 3,
+      avgLatencyMs: 120,
+      weight: 1,
+      isCurrent: true,
+    },
+    {
+      providerId: "p2",
+      providerName: "P-Two",
+      circuit: "closed",
+      sunk: false,
+      todayRequests: 0,
+      avgLatencyMs: null,
+      weight: 1,
+      isCurrent: false,
+    },
+  ],
+};
+
+const emptyView: RoutingView = {
+  strategy: "order",
+  sinkEnabled: false,
+  failoverEnabled: false,
+  strategyActive: false,
+  candidates: [],
+};
+
+let calls: { cmd: string; body: unknown }[];
+
+beforeEach(async () => {
+  installRelayTranslations();
+  await i18n.changeLanguage("zh");
+  calls = [];
+  server.use(
+    post("get_routing_view", async ({ request }) => {
+      const { appType } = (await request.json()) as { appType: string };
+      return HttpResponse.json(appType === "claude" ? claudeView : emptyView);
+    }),
+    post("get_available_providers_for_failover", async ({ request }) => {
+      const { appType } = (await request.json()) as { appType: string };
+      return HttpResponse.json(
+        appType === "claude" ? [{ id: "p3", name: "P-Three" }] : [],
+      );
+    }),
+    post("set_auto_failover_enabled", async ({ request }) => {
+      calls.push({
+        cmd: "set_auto_failover_enabled",
+        body: await request.json(),
+      });
+      return HttpResponse.json(null);
+    }),
+    post("add_to_failover_queue", async ({ request }) => {
+      calls.push({ cmd: "add_to_failover_queue", body: await request.json() });
+      return HttpResponse.json(true);
+    }),
+    post("remove_from_failover_queue", async ({ request }) => {
+      calls.push({
+        cmd: "remove_from_failover_queue",
+        body: await request.json(),
+      });
+      return HttpResponse.json(true);
+    }),
+    post("update_providers_sort_order", async ({ request }) => {
+      calls.push({
+        cmd: "update_providers_sort_order",
+        body: await request.json(),
+      });
+      return HttpResponse.json(true);
+    }),
+  );
+});
+
+describe("RoutingPage queue management", () => {
+  it("toggles failover via set_auto_failover_enabled", async () => {
+    const user = userEvent.setup();
+    render(<RoutingPage />, { wrapper });
+    const toggles = await screen.findAllByRole("checkbox", {
+      name: "故障转移",
+    });
+    const toggle = toggles[0];
+    // claude 卡故障转移已开；找到该卡内的开关先关再开
+    await user.click(toggle);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({
+      appType: "claude",
+      enabled: false,
+    });
+  });
+
+  it("adds an available provider to the queue", async () => {
+    const user = userEvent.setup();
+    render(<RoutingPage />, { wrapper });
+    const add = await screen.findByRole("combobox", { name: "＋ 加入队列" });
+    await user.selectOptions(add, "p3");
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({
+      appType: "claude",
+      providerId: "p3",
+    });
+  });
+
+  it("removes a queued provider and reorders via sort order updates", async () => {
+    const user = userEvent.setup();
+    render(<RoutingPage />, { wrapper });
+    await user.click(
+      await screen.findByRole("button", { name: "P-Two 移出队列" }),
+    );
+    await user.click(await screen.findByRole("button", { name: "P-One 下移" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0].body).toMatchObject({
+      appType: "claude",
+      providerId: "p2",
+    });
+    expect(calls[1].body).toMatchObject({ app: "claude" });
+    expect(
+      (calls[1].body as { updates: { id: string; sortIndex: number }[] })
+        .updates,
+    ).toEqual([
+      { id: "p2", sortIndex: 1 },
+      { id: "p1", sortIndex: 2 },
+    ]);
+  });
+
+  it("shows the backend error when failover toggle is rejected", async () => {
+    server.use(
+      post("set_auto_failover_enabled", () =>
+        HttpResponse.json("需要先启用该应用的代理接管，再开启故障转移", {
+          status: 500,
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<RoutingPage />, { wrapper });
+    const toggles = await screen.findAllByRole("checkbox", {
+      name: "故障转移",
+    });
+    const toggle = toggles[0];
+    await user.click(toggle);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "需要先启用该应用的代理接管",
+    );
+  });
+
+  it("hides queue management when failover is off", async () => {
+    server.use(post("get_routing_view", () => HttpResponse.json(emptyView)));
+    render(<RoutingPage />, { wrapper });
+    await screen.findAllByText(/暂无供应商候选/);
+    expect(
+      screen.queryByRole("combobox", { name: "＋ 加入队列" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /移出队列/ }),
+    ).not.toBeInTheDocument();
+  });
+});

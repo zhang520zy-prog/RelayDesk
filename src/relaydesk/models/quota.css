@@ -299,6 +299,40 @@
   outline: none;
 }
 
+.rd-route-live__row-mgmt {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.rd-route-live__row-mgmt button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--rd-line);
+  border-radius: 5px;
+  background: var(--rd-raised);
+  color: var(--rd-text-dim);
+  cursor: pointer;
+}
+
+.rd-route-live__row-mgmt button:hover:not(:disabled) {
+  color: var(--rd-text);
+  border-color: var(--rd-teal);
+}
+
+.rd-route-live__row-mgmt button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.rd-route-live__add {
+  margin-top: 6px;
+  max-width: 240px;
+}
+
 .rd-spin {
   animation: rd-spin 0.9s linear infinite;
 }

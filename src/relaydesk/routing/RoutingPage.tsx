@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronUp, RefreshCw, X } from "lucide-react";
 import { relayApi, type RoutingView } from "@/lib/api/relay";
 import { targetLabels } from "../state/useRelayApply";
 import { TOOL_VENDORS } from "../environment/toolIcons";
@@ -21,13 +21,21 @@ function AppRoutingCard({ app }: { app: string }) {
   const { t } = useTranslation("relaydesk");
   const [view, setView] = useState<RoutingView | null>(null);
   const [error, setError] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [available, setAvailable] = useState<{ id: string; name: string }[]>(
+    [],
+  );
   const refresh = () => {
     relayApi
       .getRoutingView(app)
       .then((v) => {
         setView(v);
         setError(false);
+        return v.failoverEnabled
+          ? relayApi.getAvailableProvidersForFailover(app)
+          : [];
       })
+      .then(setAvailable)
       .catch(() => setError(true));
   };
   useEffect(() => {
@@ -37,10 +45,27 @@ function AppRoutingCard({ app }: { app: string }) {
 
   const write = async (fn: () => Promise<unknown>) => {
     try {
+      setActionError(null);
       await fn();
+    } catch (e) {
+      setActionError(typeof e === "string" ? e : String(e));
     } finally {
       refresh();
     }
+  };
+
+  const move = (from: number, delta: number) => {
+    if (!view) return;
+    const ids = view.candidates.map((c) => c.providerId);
+    const to = from + delta;
+    if (to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    void write(() =>
+      relayApi.updateProvidersSortOrder(
+        app,
+        ids.map((id, i) => ({ id, sortIndex: i + 1 })),
+      ),
+    );
   };
 
   return (
@@ -64,6 +89,25 @@ function AppRoutingCard({ app }: { app: string }) {
       )}
       {view && (
         <>
+          <div className="rd-setting-row">
+            <label className="rd-sink-toggle" title={t("failoverToggleHint")}>
+              <input
+                type="checkbox"
+                checked={view.failoverEnabled}
+                onChange={(e) =>
+                  void write(() =>
+                    relayApi.setAutoFailoverEnabled(app, e.target.checked),
+                  )
+                }
+              />
+              {t("failoverToggle")}
+            </label>
+          </div>
+          {actionError && (
+            <p className="rd-routing-error" role="alert">
+              {actionError}
+            </p>
+          )}
           <div className="rd-setting-row">
             <label htmlFor={`rd-strategy-${app}`}>{t("routingStrategy")}</label>
             <select
@@ -157,9 +201,60 @@ function AppRoutingCard({ app }: { app: string }) {
                       }
                     />
                   )}
+                  {view.failoverEnabled && (
+                    <span className="rd-route-live__row-mgmt">
+                      <button
+                        type="button"
+                        aria-label={`${c.providerName} ${t("moveUp")}`}
+                        disabled={i === 0}
+                        onClick={() => move(i, -1)}
+                      >
+                        <ChevronUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${c.providerName} ${t("moveDown")}`}
+                        disabled={i === view.candidates.length - 1}
+                        onClick={() => move(i, 1)}
+                      >
+                        <ChevronDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${c.providerName} ${t("queueRemove")}`}
+                        title={t("queueRemoveHint")}
+                        onClick={() =>
+                          void write(() =>
+                            relayApi.removeFromFailoverQueue(app, c.providerId),
+                          )
+                        }
+                      >
+                        <X size={13} />
+                      </button>
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
+          )}
+          {view.failoverEnabled && available.length > 0 && (
+            <select
+              className="rd-select rd-route-live__add"
+              value=""
+              aria-label={t("queueAdd")}
+              onChange={(e) => {
+                const id = e.target.value;
+                if (id) void write(() => relayApi.addToFailoverQueue(app, id));
+                e.target.value = "";
+              }}
+            >
+              <option value="">{t("queueAdd")}</option>
+              {available.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
           )}
         </>
       )}

@@ -534,6 +534,42 @@ export const relayApi = {
     return await invoke("get_routing_view", { appType });
   },
 
+  /** 故障转移开关与队列管理（路由页） */
+  async getAutoFailoverEnabled(appType: string): Promise<boolean> {
+    return await invoke("get_auto_failover_enabled", { appType });
+  },
+
+  async setAutoFailoverEnabled(
+    appType: string,
+    enabled: boolean,
+  ): Promise<void> {
+    return await invoke("set_auto_failover_enabled", { appType, enabled });
+  },
+
+  async getAvailableProvidersForFailover(
+    appType: string,
+  ): Promise<{ id: string; name: string }[]> {
+    return await invoke("get_available_providers_for_failover", { appType });
+  },
+
+  async addToFailoverQueue(appType: string, providerId: string): Promise<void> {
+    return await invoke("add_to_failover_queue", { appType, providerId });
+  },
+
+  async removeFromFailoverQueue(
+    appType: string,
+    providerId: string,
+  ): Promise<void> {
+    return await invoke("remove_from_failover_queue", { appType, providerId });
+  },
+
+  async updateProvidersSortOrder(
+    app: string,
+    updates: { id: string; sortIndex: number }[],
+  ): Promise<boolean> {
+    return await invoke("update_providers_sort_order", { app, updates });
+  },
+
   /** PII 脱敏：off(默认) / mask / warn / block */
   async getPiiMode(): Promise<string> {
     return await invoke("get_pii_mode");
