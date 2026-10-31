@@ -71,14 +71,6 @@ function Harness() {
     />
   );
 }
-async function mountReady() {
-  render(<Harness />, { wrapper });
-  const select = await screen.findByRole("combobox", {
-    name: "standard · 目标工具",
-  });
-  await waitFor(() => expect(select).toBeEnabled());
-  return select;
-}
 beforeEach(async () => {
   installRelayTranslations();
   await i18n.changeLanguage("zh");

@@ -99,7 +99,7 @@ function AppRoutingCard({ app }: { app: string }) {
             </label>
           </div>
           {view.candidates.length === 0 ? (
-            <p className="rd-routing-state">{t("groupRoutingEmpty")}</p>
+            <p className="rd-routing-state">{t("routeLiveEmpty")}</p>
           ) : (
             <div className="rd-route-live" aria-label={t("routingLive")}>
               {!view.strategyActive && (

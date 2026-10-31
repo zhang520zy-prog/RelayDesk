@@ -754,6 +754,7 @@
   "piiWarned": "PII detected: {{hits}} field(s) let through",
   "routing": "Routing",
   "routingPageHint": "Request-level routing: per-tool strategy, candidate order and live state. Strategies apply only when failover is enabled with ≥2 queued providers.",
+  "routeLiveEmpty": "No provider candidates in this app's failover queue. Add providers for this app in provider settings.",
   "groupAssign": "+ Assign",
   "groupAutoBucket": "Follow all enabled",
   "groupResetToAuto": "Back to auto suggestion"

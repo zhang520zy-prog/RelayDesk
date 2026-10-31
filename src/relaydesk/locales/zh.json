@@ -754,6 +754,7 @@
   "piiWarned": "检测到 {{hits}} 处敏感信息，已放行",
   "routing": "路由",
   "routingPageHint": "请求级路由：每个工具的策略、候选顺序与实时状态。策略仅在故障转移开启且队列 ≥2 家时生效。",
+  "routeLiveEmpty": "该应用的故障转移队列暂无供应商候选。请在供应商设置中为该应用添加供应商。",
   "groupAssign": "＋指派",
   "groupAutoBucket": "跟随全部已启用",
   "groupResetToAuto": "恢复为自动建议"
