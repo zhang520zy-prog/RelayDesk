@@ -62,6 +62,15 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/set_routing_sink`, () => success(null)),
   http.post(`${TAURI_ENDPOINT}/list_sunk_providers`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/unrest_provider`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/get_routing_view`, () =>
+    success({
+      strategy: "order",
+      sinkEnabled: false,
+      failoverEnabled: false,
+      strategyActive: false,
+      candidates: [],
+    }),
+  ),
   http.post(`${TAURI_ENDPOINT}/get_failover_queue`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_pii_mode`, () => success("off")),
   http.post(`${TAURI_ENDPOINT}/set_pii_mode`, () => success(null)),

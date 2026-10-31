@@ -1632,6 +1632,7 @@ pub fn run() {
             commands::set_routing_sink,
             commands::unrest_provider,
             commands::list_sunk_providers,
+            commands::get_routing_view,
             commands::get_pii_mode,
             commands::set_pii_mode,
             commands::get_pii_stats,

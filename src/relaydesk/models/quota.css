@@ -200,30 +200,72 @@
   background: var(--rd-soft);
 }
 
-/* weight 策略编辑器：独占一行，列出队列各 provider 的权重输入 */
-.rd-weight-panel {
+/* 路由实况面板：独占一行，每行一个候选 provider 的实时状态 */
+.rd-routing-panel {
   flex-basis: 100%;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-  padding: 6px 0 2px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0 2px;
 }
 
-.rd-weight-panel__hint {
+.rd-routing-panel__hint {
   font-size: var(--rd-font-caption, 12px);
-  color: var(--rd-text-dim);
+  color: var(--rd-warn, #b45309);
+  padding-bottom: 2px;
 }
 
-.rd-weight-row {
-  display: inline-flex;
+.rd-routing-row {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   font-size: var(--rd-font-caption, 12px);
   color: var(--rd-text);
 }
 
-.rd-weight-row input {
+.rd-routing-row__pos {
+  width: 24px;
+  color: var(--rd-text-dim);
+}
+
+.rd-routing-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rd-routing-row__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.rd-routing-row__dot--closed {
+  background: var(--rd-ok, #16a34a);
+}
+
+.rd-routing-row__dot--half_open {
+  background: var(--rd-warn, #b45309);
+}
+
+.rd-routing-row__dot--open {
+  background: var(--rd-bad, #dc2626);
+}
+
+.rd-routing-row__dot--none {
+  background: var(--rd-line);
+}
+
+.rd-routing-row__stat {
+  color: var(--rd-text-dim);
+  min-width: 52px;
+  text-align: right;
+}
+
+.rd-routing-row__weight {
   width: 52px;
   height: 26px;
   padding: 0 6px;
@@ -234,7 +276,7 @@
   font-size: inherit;
 }
 
-.rd-weight-row input:focus {
+.rd-routing-row__weight:focus {
   border-color: var(--rd-teal);
   outline: none;
 }

@@ -434,8 +434,7 @@ impl ProviderRouter {
         }
     }
 
-    /// 获取熔断器状态
-    #[allow(dead_code)]
+    /// 获取熔断器状态（路由实况视图使用）
     pub async fn get_circuit_breaker_stats(
         &self,
         provider_id: &str,

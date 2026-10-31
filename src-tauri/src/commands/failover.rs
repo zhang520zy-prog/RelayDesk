@@ -269,6 +269,152 @@ pub async fn list_sunk_providers(
     })
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingViewRow {
+    pub provider_id: String,
+    pub provider_name: String,
+    /// closed / half_open / open；代理未运行时为 none
+    pub circuit: String,
+    pub sunk: bool,
+    pub today_requests: i64,
+    pub avg_latency_ms: Option<u64>,
+    pub weight: u32,
+    pub is_current: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingView {
+    pub strategy: String,
+    pub sink_enabled: bool,
+    pub failover_enabled: bool,
+    /// 路由策略实际生效：故障转移开启且队列 ≥2 家
+    pub strategy_active: bool,
+    pub candidates: Vec<RoutingViewRow>,
+}
+
+/// 路由实况视图：候选顺序 + 每行熔断/沉底/用量/延迟/权重。
+/// 顺序取 DAO 队列（配置事实），不调 select_providers——避免推进 rotate 游标。
+#[tauri::command]
+pub async fn get_routing_view(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<RoutingView, String> {
+    require_failover_app(&app_type)?;
+
+    let failover_enabled = state
+        .db
+        .get_proxy_config_for_app(&app_type)
+        .await
+        .map(|c| c.auto_failover_enabled)
+        .unwrap_or(false);
+    let strategy = state
+        .db
+        .get_setting(&format!("routing_strategy:{app_type}"))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "order".to_string());
+    let sink_enabled = state
+        .db
+        .get_setting(&format!("routing_sink:{app_type}"))
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("on");
+
+    let current_id = crate::app_config::AppType::from_str(&app_type)
+        .ok()
+        .and_then(|app| {
+            crate::settings::get_effective_current_provider(&state.db, &app)
+                .ok()
+                .flatten()
+        })
+        .or_else(|| state.db.get_current_provider(&app_type).ok().flatten());
+
+    // 候选：故障转移开=队列顺序；关=仅当前 provider
+    let rows: Vec<(String, String)> = if failover_enabled {
+        state
+            .db
+            .get_failover_queue(&app_type)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|item| (item.provider_id, item.provider_name))
+            .collect()
+    } else {
+        match current_id
+            .as_deref()
+            .map(|id| state.db.get_provider_by_id(id, &app_type))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
+            Some(p) => vec![(p.id, p.name)],
+            None => Vec::new(),
+        }
+    };
+
+    let counts = state
+        .db
+        .get_provider_request_counts_today(&app_type)
+        .unwrap_or_default();
+    let now = chrono::Utc::now().timestamp();
+    let latency: std::collections::HashMap<String, u64> = state
+        .db
+        .get_provider_stats(Some(now - 86_400), Some(now), Some(&app_type), None, None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| (s.provider_id, s.avg_latency_ms))
+        .collect();
+
+    let router = state.proxy_service.provider_router().await;
+    let sunk: std::collections::HashSet<String> = match &router {
+        Some(r) => r.sunk_provider_ids().await.into_iter().collect(),
+        None => Default::default(),
+    };
+
+    let mut candidates = Vec::with_capacity(rows.len());
+    for (pid, name) in rows {
+        let circuit = match &router {
+            Some(r) => match r
+                .get_circuit_breaker_stats(&pid, &app_type)
+                .await
+                .map(|s| s.state)
+            {
+                Some(crate::proxy::circuit_breaker::CircuitState::Open) => "open",
+                Some(crate::proxy::circuit_breaker::CircuitState::HalfOpen) => "half_open",
+                _ => "closed",
+            },
+            None => "none",
+        };
+        let weight = state
+            .db
+            .get_setting(&format!("routing_weight:{pid}"))
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(1);
+        candidates.push(RoutingViewRow {
+            is_current: current_id.as_deref() == Some(pid.as_str()),
+            circuit: circuit.to_string(),
+            sunk: sunk.contains(&pid),
+            today_requests: counts.get(&pid).copied().unwrap_or(0),
+            avg_latency_ms: latency.get(&pid).copied(),
+            weight,
+            provider_id: pid,
+            provider_name: name,
+        });
+    }
+
+    Ok(RoutingView {
+        strategy,
+        sink_enabled,
+        failover_enabled,
+        strategy_active: failover_enabled && candidates.len() >= 2,
+        candidates,
+    })
+}
+
 /// 获取指定应用的自动故障转移开关状态（从 proxy_config 表读取）
 #[tauri::command]
 pub async fn get_auto_failover_enabled(

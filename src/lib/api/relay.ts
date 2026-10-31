@@ -529,6 +529,11 @@ export const relayApi = {
     return await invoke("get_failover_queue", { appType });
   },
 
+  /** 路由实况视图：候选 + 熔断/沉底/用量/延迟/权重 */
+  async getRoutingView(appType: string): Promise<RoutingView> {
+    return await invoke("get_routing_view", { appType });
+  },
+
   /** PII 脱敏：off(默认) / mask / warn / block */
   async getPiiMode(): Promise<string> {
     return await invoke("get_pii_mode");
@@ -726,6 +731,25 @@ export interface UniversalProviderApps {
   gemini: boolean;
   grok: boolean;
 }
+export interface RoutingViewRow {
+  providerId: string;
+  providerName: string;
+  circuit: "closed" | "half_open" | "open" | "none";
+  sunk: boolean;
+  todayRequests: number;
+  avgLatencyMs: number | null;
+  weight: number;
+  isCurrent: boolean;
+}
+
+export interface RoutingView {
+  strategy: string;
+  sinkEnabled: boolean;
+  failoverEnabled: boolean;
+  strategyActive: boolean;
+  candidates: RoutingViewRow[];
+}
+
 export interface UniversalProvider {
   id: string;
   name: string;

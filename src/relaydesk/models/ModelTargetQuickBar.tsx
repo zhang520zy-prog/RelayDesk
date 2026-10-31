@@ -5,6 +5,7 @@ import {
   relayApi,
   type RelayApplyApps,
   type RelayTarget,
+  type RoutingView,
 } from "@/lib/api/relay";
 import {
   deployOnlyIds,
@@ -34,49 +35,30 @@ export function ModelTargetQuickBar({
 }) {
   const { t } = useTranslation("relaydesk");
 
-  // 路由策略：选中支持路由策略的程序时展示策略下拉 + 429 沉底开关
+  // 路由实况：选中支持路由策略的程序时载入视图（策略/沉底/候选状态一处取齐）
   const ROUTED_APPS = new Set(["claude", "codex", "gemini", "grokbuild"]);
-  const [strategy, setStrategy] = useState<string | null>(null);
-  const [sink, setSink] = useState(false);
-  const [sunkIds, setSunkIds] = useState<string[]>([]);
-  const [queue, setQueue] = useState<
-    { provider_id: string; provider_name: string }[]
-  >([]);
-  const [weights, setWeights] = useState<Record<string, number>>({});
+  const [view, setView] = useState<RoutingView | null>(null);
+  const strategy = view?.strategy ?? null;
+  const sink = view?.sinkEnabled ?? false;
+  const refreshView = (app: string) => {
+    void relayApi
+      .getRoutingView(app)
+      .then(setView)
+      .catch(() => undefined);
+  };
   useEffect(() => {
     if (!program || !ROUTED_APPS.has(program)) {
-      setStrategy(null);
-      setQueue([]);
+      setView(null);
       return;
     }
     let cancelled = false;
     void relayApi
-      .getRoutingStrategy(program)
-      .then((s) => {
-        if (!cancelled) setStrategy(s);
-      })
-      .catch(() => {
-        if (!cancelled) setStrategy(null);
-      });
-    void relayApi
-      .getRoutingSink(program)
+      .getRoutingView(program)
       .then((v) => {
-        if (!cancelled) setSink(v);
-      })
-      .catch(() => undefined);
-    void relayApi
-      .listSunkProviders()
-      .then((ids) => {
-        if (!cancelled) setSunkIds(ids);
-      })
-      .catch(() => undefined);
-    void relayApi
-      .getFailoverQueue(program)
-      .then((items) => {
-        if (!cancelled) setQueue(items);
+        if (!cancelled) setView(v);
       })
       .catch(() => {
-        if (!cancelled) setQueue([]);
+        if (!cancelled) setView(null);
       });
     return () => {
       cancelled = true;
@@ -84,73 +66,40 @@ export function ModelTargetQuickBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [program]);
 
-  // weight 策略：载入各 provider 权重（默认 1）
-  useEffect(() => {
-    if (strategy !== "weight" || queue.length === 0) return;
-    let cancelled = false;
-    void Promise.all(
-      queue.map((p) =>
-        relayApi
-          .getRoutingWeight(p.provider_id)
-          .then((w) => [p.provider_id, w] as const)
-          .catch(() => [p.provider_id, 1] as const),
-      ),
-    ).then((entries) => {
-      if (!cancelled) setWeights(Object.fromEntries(entries));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [strategy, queue]);
-
   const onStrategy = async (value: string) => {
     if (!program) return;
-    setStrategy(value);
     try {
       await relayApi.setRoutingStrategy(program, value);
-    } catch {
-      void relayApi
-        .getRoutingStrategy(program)
-        .then(setStrategy)
-        .catch(() => undefined);
+    } finally {
+      refreshView(program);
     }
   };
 
   const onSink = async (enabled: boolean) => {
     if (!program) return;
-    setSink(enabled);
     try {
       await relayApi.setRoutingSink(program, enabled);
-    } catch {
-      void relayApi
-        .getRoutingSink(program)
-        .then(setSink)
-        .catch(() => undefined);
+    } finally {
+      refreshView(program);
     }
   };
 
   const onUnrest = async (providerId: string) => {
+    if (!program) return;
     try {
       await relayApi.unrestProvider(providerId);
-      setSunkIds((ids) => ids.filter((id) => id !== providerId));
-    } catch {
-      void relayApi
-        .listSunkProviders()
-        .then(setSunkIds)
-        .catch(() => undefined);
+    } finally {
+      refreshView(program);
     }
   };
 
   const onWeight = async (providerId: string, weight: number) => {
+    if (!program) return;
     const w = Math.max(0, Math.min(16, Math.floor(weight) || 0));
-    setWeights((prev) => ({ ...prev, [providerId]: w }));
     try {
       await relayApi.setRoutingWeight(providerId, w);
-    } catch {
-      void relayApi
-        .getRoutingWeight(providerId)
-        .then((v) => setWeights((prev) => ({ ...prev, [providerId]: v })))
-        .catch(() => undefined);
+    } finally {
+      refreshView(program);
     }
   };
 
@@ -241,42 +190,58 @@ export function ModelTargetQuickBar({
             />
             {t("routingSink")}
           </label>
-          {sunkIds.map((id) => {
-            const name =
-              queue.find((p) => p.provider_id === id)?.provider_name ?? id;
-            return (
-              <button
-                key={id}
-                type="button"
-                className="rd-sunk-badge"
-                title={t("sunkProviderHint")}
-                onClick={() => void onUnrest(id)}
-                disabled={busy}
-              >
-                {name} · {t("unrest")}
-              </button>
-            );
-          })}
         </>
       )}
-      {strategy === "weight" && queue.length > 0 && (
-        <div className="rd-weight-panel" aria-label={t("weightEditor")}>
-          <span className="rd-weight-panel__hint">{t("weightHint")}</span>
-          {queue.map((p) => (
-            <label key={p.provider_id} className="rd-weight-row">
-              <span className="rd-weight-row__name">{p.provider_name}</span>
-              <input
-                type="number"
-                min={0}
-                max={16}
-                value={weights[p.provider_id] ?? 1}
-                disabled={busy}
-                aria-label={`${p.provider_name} ${t("weightEditor")}`}
-                onChange={(e) =>
-                  void onWeight(p.provider_id, Number(e.target.value))
-                }
+      {view != null && view.candidates.length > 0 && (
+        <div className="rd-routing-panel" aria-label={t("routingLive")}>
+          {!view.strategyActive && (
+            <span className="rd-routing-panel__hint">
+              {t("strategyInactiveHint")}
+            </span>
+          )}
+          {view.candidates.map((c, i) => (
+            <div key={c.providerId} className="rd-routing-row">
+              <span className="rd-routing-row__pos">#{i + 1}</span>
+              <span className="rd-routing-row__name">
+                {c.providerName}
+                {c.isCurrent ? ` · ${t("current")}` : ""}
+              </span>
+              <span
+                className={`rd-routing-row__dot rd-routing-row__dot--${c.circuit}`}
+                title={t(`circuit_${c.circuit}`)}
               />
-            </label>
+              <span className="rd-routing-row__stat">
+                {t("todayCount", { n: c.todayRequests })}
+              </span>
+              <span className="rd-routing-row__stat">
+                {c.avgLatencyMs != null ? `~${c.avgLatencyMs}ms` : "—"}
+              </span>
+              {c.sunk && (
+                <button
+                  type="button"
+                  className="rd-sunk-badge"
+                  title={t("sunkProviderHint")}
+                  onClick={() => void onUnrest(c.providerId)}
+                  disabled={busy}
+                >
+                  {t("unrest")}
+                </button>
+              )}
+              {view.strategy === "weight" && (
+                <input
+                  type="number"
+                  className="rd-routing-row__weight"
+                  min={0}
+                  max={16}
+                  value={c.weight}
+                  disabled={busy}
+                  aria-label={`${c.providerName} ${t("weightEditor")}`}
+                  onChange={(e) =>
+                    void onWeight(c.providerId, Number(e.target.value))
+                  }
+                />
+              )}
+            </div>
           ))}
         </div>
       )}
