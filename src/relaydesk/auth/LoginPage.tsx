@@ -35,6 +35,7 @@ export function LoginPage({
   busy,
   error,
   login,
+  loginToken,
   savedLogins = [],
   savedLoginsLoading = false,
   loginSaved,
@@ -49,6 +50,7 @@ export function LoginPage({
     password: string,
     remember: boolean,
   ) => Promise<void>;
+  loginToken?: (url: string, token: string, remember: boolean) => Promise<void>;
   savedLogins?: RelaySavedLogin[];
   savedLoginsLoading?: boolean;
   loginSaved?: (savedId: string) => Promise<void>;
@@ -59,6 +61,8 @@ export function LoginPage({
   const { theme, setTheme } = useTheme();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [token, setToken] = useState("");
+  const [tokenMode, setTokenMode] = useState(false);
   const [visible, setVisible] = useState(false);
   const [remember, setRemember] = useState(false);
   const [selectedSavedId, setSelectedSavedId] = useState<string | null>(null);
@@ -73,8 +77,13 @@ export function LoginPage({
     event.preventDefault();
     if (busy) return;
     const doLogin = async () => {
-      await login(RELAY_BASE_URL, username.trim(), password, remember);
-      setPassword("");
+      if (tokenMode && loginToken) {
+        await loginToken(RELAY_BASE_URL, token.trim(), remember);
+        setToken("");
+      } else {
+        await login(RELAY_BASE_URL, username.trim(), password, remember);
+        setPassword("");
+      }
       setVisible(false);
     };
     if (!isDeclarationAccepted()) {
@@ -247,45 +256,77 @@ export function LoginPage({
           {(showPasswordForm || !hasSavedLogins) && (
             <form onSubmit={submit} aria-busy={busy}>
               <fieldset disabled={busy}>
-                <label htmlFor="rd-username">{t("username")}</label>
-                <Field
-                  id="rd-username"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  placeholder={t("usernamePlaceholder")}
-                  aria-describedby={error ? "rd-login-error" : undefined}
-                  autoComplete="username"
-                  required
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                />
-                <label htmlFor="rd-password">{t("password")}</label>
-                <div className="rd-password">
-                  <Field
-                    id="rd-password"
-                    aria-describedby={error ? "rd-login-error" : undefined}
-                    type={visible ? "text" : "password"}
-                    autoComplete="current-password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                  <Action
-                    type="button"
-                    className="rd-eye"
-                    aria-pressed={visible}
-                    aria-controls="rd-password"
-                    aria-label={t(visible ? "hidePassword" : "showPassword")}
-                    onClick={() => setVisible(!visible)}
-                  >
-                    {visible ? <EyeOff size={17} /> : <Eye size={17} />}
-                  </Action>
-                </div>
+                {tokenMode ? (
+                  <>
+                    <label htmlFor="rd-access-token">{t("accessToken")}</label>
+                    <Field
+                      id="rd-access-token"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      placeholder={t("accessTokenPlaceholder")}
+                      aria-describedby={
+                        error ? "rd-login-error" : "rd-access-token-hint"
+                      }
+                      autoComplete="off"
+                      required
+                      value={token}
+                      onChange={(e) => setToken(e.target.value)}
+                    />
+                    <small
+                      id="rd-access-token-hint"
+                      className="rd-login-form-hint"
+                    >
+                      {t("accessTokenHint")}
+                    </small>
+                  </>
+                ) : (
+                  <>
+                    <label htmlFor="rd-username">{t("username")}</label>
+                    <Field
+                      id="rd-username"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      placeholder={t("usernamePlaceholder")}
+                      aria-describedby={error ? "rd-login-error" : undefined}
+                      autoComplete="username"
+                      required
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                    />
+                    <label htmlFor="rd-password">{t("password")}</label>
+                    <div className="rd-password">
+                      <Field
+                        id="rd-password"
+                        aria-describedby={error ? "rd-login-error" : undefined}
+                        type={visible ? "text" : "password"}
+                        autoComplete="current-password"
+                        required
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                      />
+                      <Action
+                        type="button"
+                        className="rd-eye"
+                        aria-pressed={visible}
+                        aria-controls="rd-password"
+                        aria-label={t(
+                          visible ? "hidePassword" : "showPassword",
+                        )}
+                        onClick={() => setVisible(!visible)}
+                      >
+                        {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+                      </Action>
+                    </div>
+                  </>
+                )}
                 <Action
                   primary
                   type="submit"
                   className="rd-login-submit"
-                  disabled={busy || !username.trim() || !password}
+                  disabled={
+                    busy ||
+                    (tokenMode ? !token.trim() : !username.trim() || !password)
+                  }
                 >
                   {busy ? (
                     <>
@@ -316,6 +357,15 @@ export function LoginPage({
                   <span>{t("rememberLogin")}</span>
                 </label>
                 <div className="rd-login-options">
+                  {loginToken && (
+                    <button
+                      type="button"
+                      className="rd-text-button"
+                      onClick={() => setTokenMode((v) => !v)}
+                    >
+                      {t(tokenMode ? "backToPasswordLogin" : "useTokenLogin")}
+                    </button>
+                  )}
                   <div className="rd-login-links">
                     <a
                       href={RELAY_SIGN_UP_URL}

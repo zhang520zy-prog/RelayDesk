@@ -173,6 +173,32 @@ export function useRelaySession() {
       if (remember && next.remembered === false) setError("rememberNotSaved");
     });
   }
+  async function loginToken(
+    baseUrl: string,
+    accessToken: string,
+    remember = false,
+  ) {
+    await run(async () => {
+      const epoch = generation.current;
+      const next = await relayApi.loginWithToken(
+        baseUrl,
+        accessToken,
+        remember,
+      );
+      if (epoch !== generation.current) return;
+      generation.current++;
+      await client.cancelQueries({ queryKey: ["relay"] });
+      await client.cancelQueries({ queryKey: ["relaydesk"] });
+      client.removeQueries({ queryKey: ["relaydesk"] });
+      client.removeQueries({ queryKey: ["relay", "models"] });
+      client.removeQueries({ queryKey: ["relay", "groups"] });
+      client.removeQueries({ queryKey: ["relay", "saved-logins"] });
+      refreshedIdentity.current = `${next.baseUrl}:${next.userId ?? next.username}`;
+      client.setQueryData(accountKey, next);
+      setExpired(false);
+      if (remember && next.remembered === false) setError("rememberNotSaved");
+    });
+  }
   async function loginSaved(savedId: string) {
     await run(async () => {
       const epoch = generation.current;
@@ -304,6 +330,7 @@ export function useRelaySession() {
     error,
     expired,
     login,
+    loginToken,
     savedLoginQuery,
     loginSaved,
     forgetSavedLogin,

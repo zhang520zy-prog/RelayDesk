@@ -432,6 +432,18 @@ export const relayApi = {
     });
   },
 
+  async loginWithToken(
+    baseUrl: string,
+    accessToken: string,
+    remember = false,
+  ): Promise<RelayAccountInfo> {
+    return await invoke("relay_login_token", {
+      baseUrl,
+      accessToken,
+      remember,
+    });
+  },
+
   async listSavedLogins(): Promise<RelaySavedLogin[]> {
     return invoke("relay_list_saved_logins");
   },

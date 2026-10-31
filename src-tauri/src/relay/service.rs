@@ -219,15 +219,18 @@ impl RelayService {
 
         let client = RelayClient::new(base_url, &access_token)
             .with_session_cookie(login.session_cookie.as_deref());
-        let self_user = client.user_self().await.unwrap_or_else(|_| {
+        let (self_user, set_cookies) = client.user_self_full().await.unwrap_or_else(|_| {
             log::warn!("登录后获取用户信息失败");
-            json!({})
+            (json!({}), Vec::new())
         });
 
-        let mut account = RelayAccount {
+        let account = RelayAccount {
             base_url: client.base_url().to_string(),
             access_token,
-            session_cookie: login.session_cookie.clone().unwrap_or_default(),
+            session_cookie: RelayClient::merge_cookie_header(
+                &login.session_cookie.clone().unwrap_or_default(),
+                &set_cookies,
+            ),
             remembered: remember,
             user_id: extract_i64(&self_user, "id"),
             username: extract_str(&self_user, "username").unwrap_or_else(|| username.to_string()),
@@ -241,10 +244,68 @@ impl RelayService {
             last_applied: None,
             updated_at: now_ts(),
         };
+        Self::commit_login(state, account)
+    }
+
+    /// 访问令牌登录：凭据来自站点"访问令牌"页签发的长效令牌——
+    /// 与密码登录同权（令牌只进内存会话与加密 vault），且不受
+    /// 站点 session 寿命影响。这是站点禁用 /api/user/token 时
+    /// 唯一可获得长效凭据的路径。
+    pub async fn login_with_token(
+        state: &AppState,
+        base_url: &str,
+        access_token: &str,
+        remember: bool,
+    ) -> Result<RelayAccountInfo, AppError> {
+        let _permit = state
+            .relay_auth_gate
+            .try_lock()
+            .map_err(|_| AppError::Message("relay.busy".into()))?;
+        let access_token = access_token.trim();
+        if access_token.is_empty() {
+            return Err(AppError::Message("relay.login_failed".to_string()));
+        }
+        let probe = RelayClient::new(base_url, access_token);
+        let (self_user, set_cookies) = probe.user_self_full().await?;
+        let session_cookie = RelayClient::session_cookie_header(&set_cookies);
+        // 若站点仍支持系统令牌端点则升级；403/不可用时保留所给令牌本体。
+        let upgraded = RelayClient::new(base_url, access_token)
+            .with_session_cookie(session_cookie.as_deref())
+            .system_token()
+            .await
+            .unwrap_or_else(|_| access_token.to_string());
+        let client = RelayClient::new(base_url, &upgraded)
+            .with_session_cookie(session_cookie.as_deref());
+        let account = RelayAccount {
+            base_url: client.base_url().to_string(),
+            access_token: upgraded,
+            session_cookie: session_cookie.unwrap_or_default(),
+            remembered: remember,
+            user_id: extract_i64(&self_user, "id"),
+            username: extract_str(&self_user, "username").unwrap_or_default(),
+            quota: extract_i64(&self_user, "quota").unwrap_or(0),
+            used_quota: extract_i64(&self_user, "used_quota").unwrap_or(0),
+            currency: client.currency_config().await.unwrap_or_default(),
+            group: extract_str(&self_user, "group").unwrap_or_default(),
+            apply_apps: RelayApplyApps::default(),
+            group_targets: Default::default(),
+            group_tokens: Default::default(),
+            last_applied: None,
+            updated_at: now_ts(),
+        };
+        Self::commit_login(state, account)
+    }
+
+    /// 登录收尾：保存记住登录（若勾选）→ 持久化本地偏好 → 建立内存会话。
+    /// 密码与令牌两条登录路径共用，防止行为漂移。
+    fn commit_login(
+        state: &AppState,
+        mut account: RelayAccount,
+    ) -> Result<RelayAccountInfo, AppError> {
         // The password never leaves this call. When requested, retain only the
         // encrypted long-lived token in the app-local vault; a vault failure
         // must not turn a valid one-session login into a failed login.
-        if remember && Self::save_remembered(state, &account).is_err() {
+        if account.remembered && Self::save_remembered(state, &account).is_err() {
             log::warn!("无法保存中转站记住登录信息");
             account.remembered = false;
         }
@@ -263,6 +324,33 @@ impl RelayService {
         state.db.set_setting("relay_signed_out", "false")?;
         Self::set_session(state, Some(active.clone()))?;
         Ok(active.to_info())
+    }
+
+    /// 把响应里的轮换 Set-Cookie 合并进当前会话与 vault 凭据。
+    /// 站点随时可能重发 session cookie——不回写会让 vault 快照在服务端
+    /// 轮换后变 stale（表现为"保存的登录凭据被站点拒绝"）。
+    fn refresh_session_cookie(state: &AppState, set_cookies: &[String]) {
+        if set_cookies.is_empty() {
+            return;
+        }
+        let updated = {
+            let Ok(mut session) = state.relay_session.write() else {
+                return;
+            };
+            let Some(account) = session.as_mut() else {
+                return;
+            };
+            let merged = RelayClient::merge_cookie_header(&account.session_cookie, set_cookies);
+            if merged == account.session_cookie {
+                return;
+            }
+            account.session_cookie = merged;
+            account.clone()
+        };
+        let _ = Self::persist_snapshot(state, &updated);
+        if updated.remembered {
+            let _ = Self::save_remembered(state, &updated);
+        }
     }
 
     fn save_remembered(state: &AppState, account: &RelayAccount) -> Result<(), AppError> {
@@ -307,7 +395,7 @@ impl RelayService {
     ) -> Result<RelayAccountInfo, AppError> {
         let client = RelayClient::new(base_url, access_token)
             .with_session_cookie(Some(saved.session_cookie.as_str()));
-        let self_user = client.user_self().await?;
+        let (self_user, set_cookies) = client.user_self_full().await?;
         if saved.user_id.is_some() && extract_i64(&self_user, "id") != saved.user_id {
             return Err(session_expired_error());
         }
@@ -329,7 +417,8 @@ impl RelayService {
         let mut account = RelayAccount {
             base_url: client.base_url().to_string(),
             access_token,
-            session_cookie: saved.session_cookie.clone(),
+            // 站点在恢复时可能已轮换 session——存合并后的新快照而非登录时旧值
+            session_cookie: RelayClient::merge_cookie_header(&saved.session_cookie, &set_cookies),
             remembered,
             user_id: extract_i64(&self_user, "id"),
             username: extract_str(&self_user, "username")
@@ -413,10 +502,11 @@ impl RelayService {
     pub async fn refresh_account(state: &AppState) -> Result<RelayAccountInfo, AppError> {
         let expected = require_account(state)?;
         let client = RelayClient::for_account(&expected);
-        let self_user = client
-            .user_self()
+        let (self_user, set_cookies) = client
+            .user_self_full()
             .await
             .map_err(|error| authenticated_error(state, &expected, error))?;
+        Self::refresh_session_cookie(state, &set_cookies);
         let refreshed_user_id = extract_i64(&self_user, "id");
         let refreshed_username = extract_str(&self_user, "username");
         let refreshed_quota = extract_i64(&self_user, "quota");
@@ -2313,6 +2403,85 @@ mod tests {
             1,
             "remember=false must not delete the existing saved record"
         );
+        server.abort();
+    }
+
+    /// mock：user_self 同时签发新 session cookie（模拟站点轮换）；
+    /// /api/user/token 403（站点禁用长效令牌端点）。
+    async fn rotating_cookie_fixture() -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route("/api/user/login", post(|| async {
+                Json(json!({"success":true,"data":{"access_token":"synthetic-session"}}))
+            }))
+            .route("/api/user/token", get(|| async {
+                (
+                    axum::http::StatusCode::FORBIDDEN,
+                    Json(json!({"success":false,"message":"insufficient privileges"})),
+                )
+            }))
+            .route("/api/user/self", get(|| async {
+                (
+                    axum::http::StatusCode::OK,
+                    [("set-cookie", "session=rotated-id; Path=/; HttpOnly")],
+                    Json(json!({"success":true,"data":{"id":7,"username":"tester","quota":42,"used_quota":3}})),
+                )
+            }))
+            .route("/api/status", get(|| async { Json(json!({"success":true,"data":{"quota_per_unit":500000}})) }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (base, server)
+    }
+
+    #[tokio::test]
+    async fn token_login_stores_durable_credential_and_site_issued_cookie() {
+        let (base, server) = rotating_cookie_fixture().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(Arc::new(Database::memory().unwrap()));
+        state.relay_vault = Arc::new(std::sync::Mutex::new(
+            super::super::credentials::VaultStore::new(dir.path()),
+        ));
+        let account = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            RelayService::login_with_token(&state, &base, "  synthetic-site-token  ", true),
+        )
+        .await
+        .expect("login_with_token timed out")
+        .unwrap();
+        assert_eq!(account.username, "tester");
+        assert!(account.remembered);
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
+        // 站点 403 时保留粘贴的令牌本体；同时捕获站点签发的会话 cookie
+        assert_eq!(saved.access_token, "synthetic-site-token");
+        assert!(saved.session_cookie.contains("session=rotated-id"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn restored_session_writes_back_rotated_cookie() {
+        let (base, server) = rotating_cookie_fixture().await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.access_token = "synthetic-site-token".into();
+        account.session_cookie = "session=stale-id; other=keep".into();
+        account.remembered = true;
+        RelayService::save_remembered(&state, &account).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let restored = RelayService::restore_saved(&state, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.username, "tester");
+        let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
+        // 轮换后的 cookie 已回写 vault：session 更新、其余名保留
+        assert!(saved.session_cookie.contains("session=rotated-id"));
+        assert!(saved.session_cookie.contains("other=keep"));
         server.abort();
     }
 

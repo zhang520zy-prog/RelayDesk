@@ -222,6 +222,11 @@ export default function RelayDeskApp() {
             setPage("models");
             setShowEnvironmentIntro(true);
           }}
+          loginToken={async (...args) => {
+            await session.loginToken(...args);
+            setPage("models");
+            setShowEnvironmentIntro(true);
+          }}
         />
       );
     }
@@ -265,6 +270,11 @@ export default function RelayDeskApp() {
         openEnvironment={() => setGuestEnvironment(true)}
         login={async (...args) => {
           await session.login(...args);
+          setPage("models");
+          setShowEnvironmentIntro(true);
+        }}
+        loginToken={async (...args) => {
+          await session.loginToken(...args);
           setPage("models");
           setShowEnvironmentIntro(true);
         }}

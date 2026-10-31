@@ -33,6 +33,25 @@ pub async fn relay_login(
     .map_err(|e| safe_relay_error(&e, true))
 }
 
+/// 访问令牌登录：站点"访问令牌"页签发的长效凭据（站点禁用
+/// /api/user/token 或频繁轮换 session 时唯一的免登路径）。
+#[tauri::command]
+pub async fn relay_login_token(
+    state: State<'_, AppState>,
+    base_url: String,
+    access_token: String,
+    remember: Option<bool>,
+) -> Result<RelayAccountInfo, String> {
+    RelayService::login_with_token(
+        state.inner(),
+        &base_url,
+        &access_token,
+        remember.unwrap_or(false),
+    )
+    .await
+    .map_err(|e| safe_relay_error(&e, true))
+}
+
 /// 返回当前进程会话；记住的账号必须由用户选择后显式恢复。
 #[tauri::command]
 pub async fn relay_get_account(

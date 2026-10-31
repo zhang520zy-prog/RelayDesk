@@ -183,6 +183,11 @@ beforeEach(async () => {
       account = structuredClone(initial);
       return HttpResponse.json(account);
     }),
+    post("relay_login_token", async ({ request }) => {
+      loginCalls.push((await request.json()) as Record<string, unknown>);
+      account = structuredClone(initial);
+      return HttpResponse.json(account);
+    }),
     post("relay_logout", () => {
       account = null;
       return HttpResponse.json(true);
@@ -715,6 +720,28 @@ describe("RelayDesk user flows", () => {
       screen.queryByRole("button", { name: "使用已保存信息登录" }),
     ).not.toBeInTheDocument();
     expect(savedCalls).toBe(0);
+  });
+
+  it("signs in with a relay access token instead of a password", async () => {
+    account = null;
+    mount();
+    const user = userEvent.setup();
+    await screen.findByLabelText("邮箱或用户名");
+    await user.click(screen.getByRole("button", { name: "使用访问令牌登录" }));
+    const field = await screen.findByLabelText("访问令牌");
+    expect(
+      screen.queryByLabelText("密码", { exact: true }),
+    ).not.toBeInTheDocument();
+    await user.type(field, "synthetic-site-token{Enter}");
+    expect(
+      await screen.findByRole("heading", { name: "模型中心", level: 1 }),
+    ).toBeInTheDocument();
+    expect(loginCalls).toEqual([
+      expect.objectContaining({
+        accessToken: "synthetic-site-token",
+        remember: false,
+      }),
+    ]);
   });
 
   it("shows remembered accounts after remount and restores only the selected account without a password", async () => {

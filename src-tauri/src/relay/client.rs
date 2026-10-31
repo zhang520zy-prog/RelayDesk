@@ -224,7 +224,7 @@ impl RelayClient {
 
     /// 把 `Set-Cookie` 头列表压成可回放的 `Cookie` 头值：
     /// 每条取首个 `;` 前的 `name=value`，全部拼接。永不写日志。
-    fn session_cookie_header(set_cookies: &[String]) -> Option<String> {
+    pub(crate) fn session_cookie_header(set_cookies: &[String]) -> Option<String> {
         let pairs: Vec<&str> = set_cookies
             .iter()
             .filter_map(|raw| raw.split(';').next().map(str::trim))
@@ -235,6 +235,40 @@ impl RelayClient {
         } else {
             Some(pairs.join("; "))
         }
+    }
+
+    /// 把响应 `Set-Cookie` 合并进既有 `Cookie` 头：同名覆盖、新名追加、其余保留。
+    /// 站点轮换 session cookie 时，凭据必须跟着走，否则 vault 里的快照变 stale。
+    pub(crate) fn merge_cookie_header(existing: &str, set_cookies: &[String]) -> String {
+        let mut pairs: Vec<(String, String)> = existing
+            .split(';')
+            .filter_map(|pair| {
+                let pair = pair.trim();
+                let (name, value) = pair.split_once('=')?;
+                (!name.is_empty()).then(|| (name.to_string(), value.to_string()))
+            })
+            .collect();
+        for raw in set_cookies {
+            let Some(pair) = raw.split(';').next().map(str::trim) else {
+                continue;
+            };
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            match pairs.iter_mut().find(|(n, _)| n == name) {
+                Some((_, v)) => *v = value.to_string(),
+                None => pairs.push((name.to_string(), value.to_string())),
+            }
+        }
+        pairs
+            .iter()
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     fn json_shape_name(v: &Value) -> &'static str {
@@ -298,8 +332,17 @@ impl RelayClient {
     }
 
     /// `GET /api/user/self` → {id, username, quota, used_quota, group, ...}
-    pub async fn user_self(&self) -> Result<Value, AppError> {
-        self.get("/api/user/self").await
+    /// 带回响应的 `Set-Cookie`，供调用方回写会话凭据。
+    pub async fn user_self_full(&self) -> Result<(Value, Vec<String>), AppError> {
+        let (body, cookies) = self
+            .request_full_resp(reqwest::Method::GET, "/api/user/self", None)
+            .await?;
+        if let Some(obj) = body.as_object() {
+            if obj.contains_key("success") {
+                return Ok((body.get("data").cloned().unwrap_or(Value::Null), cookies));
+            }
+        }
+        Ok((body, cookies))
     }
 
     /// 公共站点状态，用于读取服务端货币和 quota 显示口径。
@@ -1055,5 +1098,27 @@ mod tests {
             page_size: Some(50),
         };
         assert_eq!(usage_path(&query).unwrap(), "/api/data/self?start_timestamp=1788220800&end_timestamp=1788307200&time_granularity=hour");
+    }
+
+    #[test]
+    fn merge_cookie_header_rotates_named_cookies_and_keeps_the_rest() {
+        let set = vec![
+            "session=rotated-id; Path=/; HttpOnly; Max-Age=2592000".to_string(),
+            "csrf=fresh; Path=/".to_string(),
+        ];
+        let merged = RelayClient::merge_cookie_header(
+            "session=stale-id; other=keep-me",
+            &set,
+        );
+        assert_eq!(merged, "session=rotated-id; other=keep-me; csrf=fresh");
+        // 无 Set-Cookie / 空存量时的边界：前者原样返回，后者纯新增
+        assert_eq!(
+            RelayClient::merge_cookie_header("session=stale-id", &[]),
+            "session=stale-id"
+        );
+        assert_eq!(
+            RelayClient::merge_cookie_header("", &set),
+            "session=rotated-id; csrf=fresh"
+        );
     }
 }

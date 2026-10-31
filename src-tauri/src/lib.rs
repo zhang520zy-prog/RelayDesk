@@ -1680,6 +1680,7 @@ pub fn run() {
             commands::sync_universal_provider,
             // Relay (new-api 中转站) integration
             commands::relay_login,
+            commands::relay_login_token,
             commands::relay_get_account,
             commands::relay_list_saved_logins,
             commands::relay_login_saved,
