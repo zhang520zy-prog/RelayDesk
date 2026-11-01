@@ -399,6 +399,39 @@ describe("RelayDesk user flows", () => {
     expect(screen.queryByText(/private-wallet-detail/)).not.toBeInTheDocument();
   });
 
+  it("reveals the password form prefilled when a saved login is rejected", async () => {
+    account = null;
+    server.use(
+      post("relay_list_saved_logins", () =>
+        HttpResponse.json([
+          {
+            id: "saved-demo",
+            baseUrl: "https://relay.example.test",
+            username: "saved-demo",
+            userId: 17,
+            updatedAt: 2,
+          },
+        ]),
+      ),
+      post(
+        "relay_login_saved",
+        () =>
+          new HttpResponse("relay.saved_login_expired site-detail", {
+            status: 401,
+          }),
+      ),
+    );
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByText("saved-demo"));
+    // 表单自动展开，用户名预填——用户只需补密码
+    const usernameField = await screen.findByLabelText("邮箱或用户名");
+    expect(usernameField).toHaveValue("saved-demo");
+    expect(
+      await screen.findByLabelText("密码", { exact: true }),
+    ).toBeInTheDocument();
+  });
+
   it.each(["relay.session_expired", "relay.network"])(
     "handles checkout failure %s without exposing raw errors",
     async (error) => {

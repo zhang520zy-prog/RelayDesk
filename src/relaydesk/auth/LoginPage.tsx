@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowRight,
   Eye,
@@ -72,6 +72,16 @@ export function LoginPage({
     (() => Promise<void>) | null
   >(null);
   const hasSavedLogins = savedLogins.length > 0;
+  // 最近一次尝试恢复的已存账号：恢复被站点拒绝时（savedLoginExpired），
+  // 自动展开密码表单并预填用户名——否则"请重新输入密码"无处可输。
+  const lastSavedAttempt = useRef<RelaySavedLogin | null>(null);
+  useEffect(() => {
+    if (error === "savedLoginExpired" && lastSavedAttempt.current) {
+      setUsername(lastSavedAttempt.current.username);
+      setShowPasswordForm(true);
+      lastSavedAttempt.current = null;
+    }
+  }, [error]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -188,6 +198,7 @@ export function LoginPage({
                         if (!loginSaved || busy) return;
                         const connect = async () => {
                           setSelectedSavedId(saved.id);
+                          lastSavedAttempt.current = saved;
                           try {
                             await loginSaved(saved.id);
                           } finally {
