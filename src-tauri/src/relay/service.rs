@@ -1265,11 +1265,19 @@ fn apply_model_blocking(
                 return Err(AppError::Message("relay.session_expired".to_string()));
             }
             resolve_apply_targets(&latest.apply_apps, Some(std::slice::from_ref(&app)))?;
+            let app_str = app_type.as_str().to_string();
             let child_id =
                 ProviderService::sync_universal_to_app(state, &universal_id, app_type.clone())?;
             let current = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
             if current.as_deref() != Some(child_id.as_str()) {
                 ProviderService::switch(state, app_type, &child_id)?;
+            }
+            // 故障转移已开时把本次 apply 的分组 provider 置顶入队——
+            // 队列非空时代理请求只走队首，不入队的切组对接管流量不生效。
+            if state.db.get_proxy_flags_sync(&app_str).1 {
+                if let Err(e) = state.db.promote_failover_queue_front(&app_str, &child_id) {
+                    log::warn!("[Relay] apply enqueue {child_id} to failover front failed: {e}");
+                }
             }
             Ok::<String, AppError>(child_id)
         })();

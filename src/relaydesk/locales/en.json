@@ -768,6 +768,8 @@
   "queueRemoveHint": "Remove from failover queue (provider is kept)",
   "moveUp": "Move up",
   "moveDown": "Move down",
+  "routingGroupLane": "group·{{group}}",
+  "routingGroupLaneHint": "A lane created by applying a relay group; it competes with other candidates under the strategy",
   "groupAssign": "+ Assign",
   "groupAutoBucket": "Follow all enabled",
   "groupResetToAuto": "Back to auto suggestion"

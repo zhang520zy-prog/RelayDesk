@@ -254,6 +254,15 @@
   white-space: nowrap;
 }
 
+.rd-route-live__row-group {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--rd-line);
+  border-radius: 999px;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+
 .rd-route-live__row-dot {
   width: 8px;
   height: 8px;

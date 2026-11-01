@@ -94,6 +94,54 @@ impl Database {
         Ok(())
     }
 
+    /// 把供应商置顶到队列首位（apply 语义：用户明确选了这条线，P1 就该是它；
+    /// 否则代理接管 + 队列非空时请求永远走队首，切组不生效）。
+    /// 未入队的先标记入队，再与既有成员一起按新顺序重写 sort_index，单事务完成。
+    pub fn promote_failover_queue_front(
+        &self,
+        app_type: &str,
+        provider_id: &str,
+    ) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        tx.execute(
+            "UPDATE providers SET in_failover_queue = 1 WHERE id = ?1 AND app_type = ?2",
+            rusqlite::params![provider_id, app_type],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        let mut order: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM providers WHERE app_type = ?1 AND in_failover_queue = 1 AND id != ?2
+                     ORDER BY sort_index ASC, id ASC",
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map(rusqlite::params![app_type, provider_id], |row| row.get(0))
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(row.map_err(|e| AppError::Database(e.to_string()))?);
+            }
+            ids
+        };
+        order.insert(0, provider_id.to_string());
+
+        for (i, id) in order.iter().enumerate() {
+            tx.execute(
+                "UPDATE providers SET sort_index = ?3 WHERE id = ?1 AND app_type = ?2",
+                rusqlite::params![id, app_type, i as i64],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     /// 从故障转移队列中移除供应商
     pub fn remove_from_failover_queue(
         &self,

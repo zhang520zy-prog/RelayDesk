@@ -168,6 +168,56 @@ mod tests {
         assert!(seeded.is_empty());
         assert!(!db.is_in_failover_queue("claude", "a").unwrap());
     }
+
+    #[test]
+    fn promote_enqueues_new_provider_at_front() {
+        let db = Database::memory().expect("memory db");
+        db.save_provider("claude", &basic_provider("a", 0))
+            .expect("save a");
+        db.save_provider("claude", &basic_provider("b", 1))
+            .expect("save b");
+        db.add_to_failover_queue("claude", "a").expect("enqueue a");
+        db.reorder_failover_queue("claude", &["a".to_string()])
+            .expect("order");
+        db.save_provider("claude", &basic_provider("relay-standard", 2))
+            .expect("save relay-standard");
+
+        db.promote_failover_queue_front("claude", "relay-standard")
+            .expect("promote");
+
+        let order: Vec<String> = db
+            .get_failover_queue("claude")
+            .expect("queue")
+            .iter()
+            .map(|i| i.provider_id.clone())
+            .collect();
+        assert_eq!(order, vec!["relay-standard", "a"]);
+        assert!(!db.is_in_failover_queue("claude", "b").unwrap());
+    }
+
+    #[test]
+    fn promote_moves_existing_member_to_front() {
+        let db = Database::memory().expect("memory db");
+        db.save_provider("claude", &basic_provider("a", 0))
+            .expect("save a");
+        db.save_provider("claude", &basic_provider("b", 1))
+            .expect("save b");
+        db.add_to_failover_queue("claude", "a").expect("enqueue a");
+        db.add_to_failover_queue("claude", "b").expect("enqueue b");
+        db.reorder_failover_queue("claude", &["a".to_string(), "b".to_string()])
+            .expect("order");
+
+        db.promote_failover_queue_front("claude", "b")
+            .expect("promote");
+
+        let order: Vec<String> = db
+            .get_failover_queue("claude")
+            .expect("queue")
+            .iter()
+            .map(|i| i.provider_id.clone())
+            .collect();
+        assert_eq!(order, vec!["b", "a"]);
+    }
 }
 
 /// 获取故障转移队列

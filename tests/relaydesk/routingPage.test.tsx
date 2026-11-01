@@ -173,6 +173,29 @@ describe("RoutingPage queue management", () => {
     );
   });
 
+  it("labels relay-group lanes with a group badge", async () => {
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        if (appType !== "claude") return HttpResponse.json(emptyView);
+        return HttpResponse.json({
+          ...claudeView,
+          candidates: [
+            {
+              ...claudeView.candidates[0],
+              providerId: "universal-claude-relay-standard",
+              providerName: "中转站 · standard",
+            },
+            claudeView.candidates[1],
+          ],
+        });
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    expect(await screen.findByText("分组·standard")).toBeInTheDocument();
+    expect(screen.queryByText("分组·p2")).not.toBeInTheDocument();
+  });
+
   it("hides queue management when failover is off", async () => {
     server.use(post("get_routing_view", () => HttpResponse.json(emptyView)));
     render(<RoutingPage />, { wrapper });

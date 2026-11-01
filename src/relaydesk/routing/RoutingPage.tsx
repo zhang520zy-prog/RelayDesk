@@ -8,6 +8,14 @@ import { Action } from "../ui";
 
 const ROUTED_APPS = ["claude", "codex", "gemini", "grokbuild"] as const;
 
+/** apply 生成的分组线路 child id：universal-<app>-relay-<group> */
+const RELAY_GROUP_PROVIDER_RE = /^universal-[a-z]+-relay-(.+)$/;
+
+function relayGroupOf(providerId: string): string | null {
+  const m = RELAY_GROUP_PROVIDER_RE.exec(providerId);
+  return m ? m[1] : null;
+}
+
 const STRATEGIES = [
   "order",
   "usage",
@@ -157,6 +165,16 @@ function AppRoutingCard({ app }: { app: string }) {
                   <span className="rd-route-live__row-name">
                     {c.providerName}
                     {c.isCurrent ? ` · ${t("current")}` : ""}
+                    {relayGroupOf(c.providerId) && (
+                      <span
+                        className="rd-route-live__row-group"
+                        title={t("routingGroupLaneHint")}
+                      >
+                        {t("routingGroupLane", {
+                          group: relayGroupOf(c.providerId),
+                        })}
+                      </span>
+                    )}
                   </span>
                   <span
                     className={`rd-route-live__row-dot rd-route-live__row-dot--${c.circuit}`}

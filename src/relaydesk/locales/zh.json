@@ -768,6 +768,8 @@
   "queueRemoveHint": "从故障转移队列移除（不删除供应商）",
   "moveUp": "上移",
   "moveDown": "下移",
+  "routingGroupLane": "分组·{{group}}",
+  "routingGroupLaneHint": "应用中转分组生成的线路，与其他候选一起参与策略分发",
   "groupAssign": "＋指派",
   "groupAutoBucket": "跟随全部已启用",
   "groupResetToAuto": "恢复为自动建议"
