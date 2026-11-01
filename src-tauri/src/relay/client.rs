@@ -318,6 +318,78 @@ impl RelayClient {
         })
     }
 
+    /// `POST /api/user/auth/refresh` → 新鉴权模型的会话续期：
+    /// Refresh Cookie 换新 JWT + 轮换后的 Refresh Cookie（Set-Cookie）。
+    /// Origin 与站点同源——Secure 模式下服务端 OriginGuard 会校验。
+    /// 老版本站点没有此路由（404），调用方据此回落旧凭据路径。
+    /// 见 https://github.com/QuantumNous/new-api docs/authentication.md
+    pub async fn refresh_session(&self) -> Result<(Value, Vec<String>), AppError> {
+        let client = crate::proxy::http_client::get();
+        let mut req = client
+            .request(reqwest::Method::POST, self.url("/api/user/auth/refresh"))
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-store")
+            .header(reqwest::header::ORIGIN, self.base_url.clone())
+            .timeout(REQ_TIMEOUT);
+        if let Some(cookie) = &self.session_cookie {
+            req = req.header(reqwest::header::COOKIE, cookie.clone());
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| AppError::Message(format!("网络请求失败: {e}")))?;
+        let set_cookies: Vec<String> = resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(str::to_string)
+            .collect();
+        let status = resp.status();
+        let raw = resp
+            .bytes()
+            .await
+            .map_err(|e| AppError::Message(format!("读取响应失败: {e}")))?;
+        let body: Value = serde_json::from_slice(&raw).unwrap_or_else(|_| {
+            Value::String(String::from_utf8_lossy(&raw).chars().take(300).collect())
+        });
+        if !status.is_success() {
+            let msg = body
+                .get("message")
+                .or_else(|| body.get("error"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| body.to_string());
+            return Err(AppError::HttpStatus {
+                status: status.as_u16(),
+                body: msg,
+            });
+        }
+        // 与登录统一的信封；data 含 access_token / session.sid
+        let data = if let Some(obj) = body.as_object() {
+            if obj.contains_key("success") {
+                let ok = body
+                    .get("success")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !ok {
+                    let msg = body
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("刷新会话失败")
+                        .to_string();
+                    return Err(AppError::Message(msg));
+                }
+                body.get("data").cloned().unwrap_or(Value::Null)
+            } else {
+                body
+            }
+        } else {
+            body
+        };
+        Ok((data, set_cookies))
+    }
+
     /// `GET /api/user/token` → 系统访问令牌（长效免登凭据）。
     /// new-api 各发行版响应形状不一：裸字符串 / {"token":..} 类对象 /
     /// 列表首项——逐层兼容，避免无谓降级成 15min JWT（会让"记住登录"形同虚设）。
@@ -1106,10 +1178,7 @@ mod tests {
             "session=rotated-id; Path=/; HttpOnly; Max-Age=2592000".to_string(),
             "csrf=fresh; Path=/".to_string(),
         ];
-        let merged = RelayClient::merge_cookie_header(
-            "session=stale-id; other=keep-me",
-            &set,
-        );
+        let merged = RelayClient::merge_cookie_header("session=stale-id; other=keep-me", &set);
         assert_eq!(merged, "session=rotated-id; other=keep-me; csrf=fresh");
         // 无 Set-Cookie / 空存量时的边界：前者原样返回，后者纯新增
         assert_eq!(

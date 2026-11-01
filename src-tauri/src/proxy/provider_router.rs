@@ -168,7 +168,11 @@ impl ProviderRouter {
 
         // 429 沉底（routing_sink:{app}=on）：命中限流的 provider 排到队尾，
         // 到点或手动解除后归位；与熔断器互补（熔断=硬失败，沉底=软降权）。
-        if self.read_setting(&format!("routing_sink:{app_type}")).as_deref() == Some("on") {
+        if self
+            .read_setting(&format!("routing_sink:{app_type}"))
+            .as_deref()
+            == Some("on")
+        {
             self.apply_sunk(&mut result).await;
         }
 
@@ -255,13 +259,7 @@ impl ProviderRouter {
         let now = chrono::Utc::now().timestamp();
         let stats = self
             .db
-            .get_provider_stats(
-                Some(now - 86_400),
-                Some(now),
-                Some(app_type),
-                None,
-                None,
-            )
+            .get_provider_stats(Some(now - 86_400), Some(now), Some(app_type), None, None)
             .unwrap_or_default();
         let latency: HashMap<String, u64> = stats
             .into_iter()
@@ -277,9 +275,7 @@ impl ProviderRouter {
             return;
         }
         let now = Instant::now();
-        providers.sort_by_key(|p| {
-            u8::from(map.get(&p.id).is_some_and(|until| *until > now))
-        });
+        providers.sort_by_key(|p| u8::from(map.get(&p.id).is_some_and(|until| *until > now)));
     }
 
     async fn next_rotate_cursor(&self, app_type: &str) -> usize {
@@ -293,10 +289,7 @@ impl ProviderRouter {
     pub async fn sink_provider(&self, provider_id: &str) {
         let mut map = self.sunk_providers.write().await;
         map.retain(|_, until| *until > Instant::now());
-        map.insert(
-            provider_id.to_string(),
-            Instant::now() + SINK_TTL,
-        );
+        map.insert(provider_id.to_string(), Instant::now() + SINK_TTL);
     }
 
     /// 手动解除沉底（UI "Try now"）。
@@ -913,12 +906,7 @@ mod tests {
     async fn failover_app(ids: &[&str]) -> Arc<Database> {
         let db = Arc::new(Database::memory().unwrap());
         for id in ids {
-            let p = Provider::with_id(
-                (*id).to_string(),
-                format!("Provider {id}"),
-                json!({}),
-                None,
-            );
+            let p = Provider::with_id((*id).to_string(), format!("Provider {id}"), json!({}), None);
             db.save_provider("claude", &p).unwrap();
             db.add_to_failover_queue("claude", id).unwrap();
         }

@@ -11,6 +11,8 @@ export function relayErrorKey(error: unknown): string {
   if (/relay\.endpoint_unavailable/.test(message)) return "endpointUnavailable";
   if (/relay\.login_failed/.test(message)) return "loginFailed";
   if (/relay\.rate_limited/.test(message)) return "rateLimited";
+  if (/relay\.session_refresh_pending/.test(message))
+    return "sessionRefreshPending";
   if (/relay\.saved_login_expired/.test(message)) return "savedLoginExpired";
   if (/relay\.saved_login_missing/.test(message)) return "savedLoginMissing";
   if (/relay\.saved_login_storage_failed/.test(message))

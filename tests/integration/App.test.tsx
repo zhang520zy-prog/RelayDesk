@@ -722,6 +722,30 @@ describe("RelayDesk user flows", () => {
     expect(savedCalls).toBe(0);
   });
 
+  it("auto-heals a refreshable session instead of kicking to login", async () => {
+    let refreshCalls = 0;
+    server.use(
+      post(
+        "relay_list_models",
+        () =>
+          new HttpResponse("relay.session_refresh_pending", { status: 401 }),
+      ),
+      post("relay_refresh_account", () => {
+        refreshCalls += 1;
+        return HttpResponse.json(account);
+      }),
+    );
+    mount();
+    // pending 错误触发自愈而非登出：refresh_account 被调用且会话仍在
+    await waitFor(() => expect(refreshCalls).toBeGreaterThan(0));
+    expect(
+      await screen.findByRole("heading", { name: "模型中心", level: 1 }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "登录 RelayDesk" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("signs in with a relay access token instead of a password", async () => {
     account = null;
     mount();

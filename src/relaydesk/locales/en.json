@@ -182,6 +182,7 @@
   "secureSession": "Signed in",
   "syncIdle": "Ready to choose a model",
   "expired": "Your session expired. Please sign in again.",
+  "sessionRefreshPending": "Session expired. Renewing automatically — please retry.",
   "invalidCredentials": "Check your username and password and try again.",
   "loginFailed": "The sign-in service could not complete the request. Try again later.",
   "endpointUnavailable": "The relay sign-in endpoint is unavailable. Check your connection or try again later.",

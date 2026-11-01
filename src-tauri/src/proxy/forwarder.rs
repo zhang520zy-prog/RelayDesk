@@ -65,17 +65,13 @@ fn pii_wrap_response(response: ProxyResponse, map: &pii_mask::PiiMap) -> ProxyRe
             let stream = other
                 .bytes_stream()
                 .map(move |item| {
-                    item.map(|chunk| {
-                        Bytes::from(restorer.lock().unwrap().apply(&chunk))
-                    })
+                    item.map(|chunk| Bytes::from(restorer.lock().unwrap().apply(&chunk)))
                 })
                 .chain(futures::stream::once(async move {
                     let tail = tail_restorer.lock().unwrap().drain_pending();
                     Ok(Bytes::from(tail))
                 }))
-                .filter(|result| {
-                    futures::future::ready(!matches!(result, Ok(b) if b.is_empty()))
-                });
+                .filter(|result| futures::future::ready(!matches!(result, Ok(b) if b.is_empty())));
             ProxyResponse::streamed(status, headers, stream)
         }
     }
@@ -463,18 +459,18 @@ impl RequestForwarder {
         //（客户端拿到的是原值，上游只见过占位符）。
         if let Ok(fr) = &mut result {
             fr.response = {
-                let map = self
-                    .pii_map
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner());
-                pii_wrap_response(std::mem::replace(
-                    &mut fr.response,
-                    ProxyResponse::buffered(
-                        http::StatusCode::OK,
-                        http::HeaderMap::new(),
-                        Bytes::new(),
+                let map = self.pii_map.read().unwrap_or_else(|e| e.into_inner());
+                pii_wrap_response(
+                    std::mem::replace(
+                        &mut fr.response,
+                        ProxyResponse::buffered(
+                            http::StatusCode::OK,
+                            http::HeaderMap::new(),
+                            Bytes::new(),
+                        ),
                     ),
-                ), &map)
+                    &map,
+                )
             };
         }
 
@@ -1140,10 +1136,7 @@ impl RequestForwarder {
 
                             // 429 限流：记入沉底表（routing_sink:{app}=on 时该 provider
                             // 会在沉底期内排到候选队尾，不再反复吃限流）
-                            if matches!(
-                                e,
-                                ProxyError::UpstreamError { status: 429, .. }
-                            ) {
+                            if matches!(e, ProxyError::UpstreamError { status: 429, .. }) {
                                 self.router.sink_provider(&provider.id).await;
                             }
 
@@ -2341,15 +2334,10 @@ impl RequestForwarder {
         }
 
         // PII 脱敏：off|mask|warn 换占位符；block 命中即拒绝。
-        let pii_mode = PiiMode::from_setting(
-            self.router.read_setting("pii_mode").as_deref(),
-        );
+        let pii_mode = PiiMode::from_setting(self.router.read_setting("pii_mode").as_deref());
         if pii_mode != PiiMode::Off {
             let hits = {
-                let mut map = self
-                    .pii_map
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner());
+                let mut map = self.pii_map.write().unwrap_or_else(|e| e.into_inner());
                 pii_mask::mask_json(&mut filtered_body, &mut map)
             };
             if hits > 0 {

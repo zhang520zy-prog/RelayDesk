@@ -507,8 +507,7 @@ mod tests {
                 None,
             );
 
-            ProviderService::add(state, AppType::Codex, provider, false)
-                .expect("add provider");
+            ProviderService::add(state, AppType::Codex, provider, false).expect("add provider");
 
             assert!(state
                 .db
@@ -530,8 +529,7 @@ mod tests {
                 None,
             );
 
-            ProviderService::add(state, AppType::Codex, provider, false)
-                .expect("add provider");
+            ProviderService::add(state, AppType::Codex, provider, false).expect("add provider");
 
             assert!(!state
                 .db

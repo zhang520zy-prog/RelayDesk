@@ -57,10 +57,8 @@ impl PiiMode {
 }
 
 static RE_PRIVATE_KEY: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-    )
-    .unwrap()
+    Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")
+        .unwrap()
 });
 
 static RE_JWT: Lazy<Regex> = Lazy::new(|| {
@@ -111,9 +109,8 @@ fn luhn_ok(digits: &str) -> bool {
     !digits.is_empty() && sum % 10 == 0
 }
 
-static RE_EMAIL: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b").unwrap()
-});
+static RE_EMAIL: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b").unwrap());
 
 /// 中国大陆手机号。
 static RE_PHONE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b1[3-9]\d{9}\b").unwrap());

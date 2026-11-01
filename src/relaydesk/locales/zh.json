@@ -182,6 +182,7 @@
   "secureSession": "已登录",
   "syncIdle": "等待选择模型",
   "expired": "登录已过期，请重新登录",
+  "sessionRefreshPending": "会话已过期，正在自动续期，请稍后重试",
   "invalidCredentials": "账号或密码不正确，请检查后重试",
   "loginFailed": "登录服务暂时无法完成请求，请稍后再试",
   "endpointUnavailable": "中转站登录服务地址暂时不可用，请检查网络或稍后再试",

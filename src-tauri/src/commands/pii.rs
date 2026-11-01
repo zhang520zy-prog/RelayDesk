@@ -2,8 +2,8 @@
 //!
 //! 全局开关存于 settings KV `pii_mode`: off(默认)|mask|warn|block。
 
-use crate::store::AppState;
 use crate::proxy::pii_mask::PiiMode;
+use crate::store::AppState;
 use serde::Serialize;
 use tauri::State;
 

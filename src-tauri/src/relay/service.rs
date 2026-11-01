@@ -274,8 +274,8 @@ impl RelayService {
             .system_token()
             .await
             .unwrap_or_else(|_| access_token.to_string());
-        let client = RelayClient::new(base_url, &upgraded)
-            .with_session_cookie(session_cookie.as_deref());
+        let client =
+            RelayClient::new(base_url, &upgraded).with_session_cookie(session_cookie.as_deref());
         let account = RelayAccount {
             base_url: client.base_url().to_string(),
             access_token: upgraded,
@@ -324,6 +324,54 @@ impl RelayService {
         state.db.set_setting("relay_signed_out", "false")?;
         Self::set_session(state, Some(active.clone()))?;
         Ok(active.to_info())
+    }
+
+    /// 新鉴权模型续期：POST /api/user/auth/refresh 用 Refresh Cookie
+    /// 换 15min JWT + 轮换后的 Refresh Cookie（Set-Cookie）。
+    /// 老版本站点无此路由 → Err，调用方回落旧凭据路径。
+    async fn try_refresh_credentials(
+        base_url: &str,
+        session_cookie: &str,
+    ) -> Result<(String, String), AppError> {
+        if session_cookie.trim().is_empty() {
+            return Err(AppError::Message("no session cookie".into()));
+        }
+        let client = RelayClient::new(base_url, "").with_session_cookie(Some(session_cookie));
+        let (data, set_cookies) = client.refresh_session().await?;
+        let access_token = extract_str(&data, "access_token")
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| AppError::Message("refresh missing access_token".into()))?;
+        let cookie = RelayClient::merge_cookie_header(session_cookie, &set_cookies);
+        Ok((access_token, cookie))
+    }
+
+    /// refresh 出的新凭据 CAS 回写内存会话（仅当会话仍是原凭据），
+    /// 并持久化快照 + vault——refresh cookie 随每次成功续期向前轮换。
+    fn apply_refreshed_credentials(
+        state: &AppState,
+        expected: &RelayAccount,
+        access_token: String,
+        session_cookie: String,
+    ) {
+        let updated = {
+            let Ok(mut session) = state.relay_session.write() else {
+                return;
+            };
+            let Some(current) = session.as_mut() else {
+                return;
+            };
+            if current.access_token != expected.access_token {
+                return;
+            }
+            current.access_token = access_token;
+            current.session_cookie = session_cookie;
+            current.updated_at = now_ts();
+            current.clone()
+        };
+        let _ = Self::persist_snapshot(state, &updated);
+        if updated.remembered {
+            let _ = Self::save_remembered(state, &updated);
+        }
     }
 
     /// 把响应里的轮换 Set-Cookie 合并进当前会话与 vault 凭据。
@@ -393,8 +441,15 @@ impl RelayService {
         remembered: bool,
         saved: &SavedLogin,
     ) -> Result<RelayAccountInfo, AppError> {
-        let client = RelayClient::new(base_url, access_token)
-            .with_session_cookie(Some(saved.session_cookie.as_str()));
+        // 新鉴权模型优先：Refresh Cookie 直接换 15min JWT；
+        // 老站点该路由不存在（404）→ 回落存量凭据路径，行为不变。
+        let (primary_token, primary_cookie) =
+            match Self::try_refresh_credentials(base_url, &saved.session_cookie).await {
+                Ok(pair) => pair,
+                Err(_) => (access_token.to_string(), saved.session_cookie.clone()),
+            };
+        let client = RelayClient::new(base_url, &primary_token)
+            .with_session_cookie(Some(primary_cookie.as_str()));
         let (self_user, set_cookies) = client.user_self_full().await?;
         if saved.user_id.is_some() && extract_i64(&self_user, "id") != saved.user_id {
             return Err(session_expired_error());
@@ -412,13 +467,13 @@ impl RelayService {
         // 拿不到（站点禁用 / 403）也没关系：session cookie 已足以免登。
         let access_token = client.system_token().await.unwrap_or_else(|_| {
             log::warn!("恢复已保存登录时未获取到系统访问令牌，继续使用会话凭据");
-            access_token.to_string()
+            primary_token.clone()
         });
         let mut account = RelayAccount {
             base_url: client.base_url().to_string(),
             access_token,
             // 站点在恢复时可能已轮换 session——存合并后的新快照而非登录时旧值
-            session_cookie: RelayClient::merge_cookie_header(&saved.session_cookie, &set_cookies),
+            session_cookie: RelayClient::merge_cookie_header(&primary_cookie, &set_cookies),
             remembered,
             user_id: extract_i64(&self_user, "id"),
             username: extract_str(&self_user, "username")
@@ -501,11 +556,49 @@ impl RelayService {
     /// 刷新额度与账号信息
     pub async fn refresh_account(state: &AppState) -> Result<RelayAccountInfo, AppError> {
         let expected = require_account(state)?;
+        // 新鉴权模型：先续期换新 JWT，避免 15min 到期把会话踢掉；
+        // 失败分类留证——瞬时失败（网络/5xx）可重试，其余交由 user_self 判死。
+        let refresh_transient = if expected.session_cookie.trim().is_empty() {
+            // 无刷新凭据（PAT 登录）：没有续期手段，user_self 的裁决即终审
+            false
+        } else {
+            match Self::try_refresh_credentials(&expected.base_url, &expected.session_cookie).await
+            {
+                Ok((jwt, cookie)) => {
+                    Self::apply_refreshed_credentials(state, &expected, jwt, cookie);
+                    false
+                }
+                Err(e) if is_auth_error(&e) => false,
+                Err(e) => !matches!(
+                    e,
+                    AppError::HttpStatus {
+                        status: 404 | 405 | 501,
+                        ..
+                    }
+                ),
+            }
+        };
+        let expected = require_account(state)?;
         let client = RelayClient::for_account(&expected);
-        let (self_user, set_cookies) = client
-            .user_self_full()
-            .await
-            .map_err(|error| authenticated_error(state, &expected, error))?;
+        let (self_user, set_cookies) = client.user_self_full().await.map_err(|error| {
+            if !is_auth_error(&error) {
+                return error;
+            }
+            if refresh_transient {
+                // refresh 瞬时失败 + 凭据被拒：可能只是网络抖动，保活待下次
+                return AppError::Message("relay.session_refresh_pending".into());
+            }
+            // refresh 成功仍被拒 / refresh 明确被拒：权威判死点
+            if let Ok(mut session) = state.relay_session.write() {
+                if session
+                    .as_ref()
+                    .is_some_and(|c| c.access_token == expected.access_token)
+                {
+                    session.take();
+                }
+            }
+            session_expired_error()
+        })?;
         Self::refresh_session_cookie(state, &set_cookies);
         let refreshed_user_id = extract_i64(&self_user, "id");
         let refreshed_username = extract_str(&self_user, "username");
@@ -1327,20 +1420,29 @@ fn is_auth_error(error: &AppError) -> bool {
 
 /// Clear only the credential session that actually received 401/403. A newer
 /// same-user login is protected by the DAO's exact-session comparison.
+/// 带刷新凭据的会话：单次 401（新模型 15min JWT 到期是常态）不立即销毁——
+/// 返回 refresh_pending 交 refresh_account 权威探测判死/救活。
 fn authenticated_error(state: &AppState, expected: &RelayAccount, error: AppError) -> AppError {
-    if is_auth_error(&error) {
-        if let Ok(mut session) = state.relay_session.write() {
-            if session
-                .as_ref()
-                .is_some_and(|current| current.access_token == expected.access_token)
-            {
-                session.take();
-            }
-        }
-        session_expired_error()
-    } else {
-        error
+    if !is_auth_error(&error) {
+        return error;
     }
+    if !expected.session_cookie.is_empty() {
+        return AppError::Message("relay.session_refresh_pending".to_string());
+    }
+    // 无刷新凭据（PAT/纯令牌会话）：403 = scope 不足，非会话死亡，原样上抛；
+    // 401 = 凭据确死，销毁会话。
+    if let AppError::HttpStatus { status: 403, .. } = &error {
+        return error;
+    }
+    if let Ok(mut session) = state.relay_session.write() {
+        if session
+            .as_ref()
+            .is_some_and(|current| current.access_token == expected.access_token)
+        {
+            session.take();
+        }
+    }
+    session_expired_error()
 }
 
 fn usage_contract_error(
@@ -2435,6 +2537,137 @@ mod tests {
             .route("/api/status", get(|| async { Json(json!({"success":true,"data":{"quota_per_unit":500000}})) }));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (base, server)
+    }
+
+    /// 新鉴权模型 mock：refresh 换新 JWT + 轮换 cookie；
+    /// user_self 按 refresh_status 返回（新模型下走 Bearer JWT）。
+    async fn refresh_model_fixture(
+        refresh_status: axum::http::StatusCode,
+        self_status: axum::http::StatusCode,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route("/api/user/auth/refresh", post(move || async move {
+                (
+                    refresh_status,
+                    [("set-cookie", "session=rotated-refresh; Path=/api/user/auth; HttpOnly")],
+                    Json(json!({"success":true,"data":{"access_token":"fresh-jwt","session":{"sid":"s1"}}})),
+                )
+            }))
+            .route("/api/user/token", get(|| async {
+                (
+                    axum::http::StatusCode::FORBIDDEN,
+                    Json(json!({"success":false,"message":"insufficient privileges"})),
+                )
+            }))
+            .route("/api/user/self", get(move || async move {
+                (self_status, Json(json!({"success":true,"data":{"id":7,"username":"tester","quota":42,"used_quota":3}})))
+            }))
+            .route("/api/status", get(|| async { Json(json!({"success":true,"data":{"quota_per_unit":500000}})) }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (base, server)
+    }
+
+    #[tokio::test]
+    async fn restore_uses_refresh_endpoint_and_rolls_cookie_forward() {
+        let (base, server) =
+            refresh_model_fixture(axum::http::StatusCode::OK, axum::http::StatusCode::OK).await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.access_token = "stale-jwt".into();
+        account.session_cookie = "session=old-refresh; hint=1".into();
+        account.remembered = true;
+        RelayService::save_remembered(&state, &account).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let restored = RelayService::restore_saved(&state, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.username, "tester");
+        let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
+        // refresh 直接产出新 JWT；轮换 cookie 已合并进 vault
+        assert_eq!(saved.access_token, "fresh-jwt");
+        assert!(saved.session_cookie.contains("session=rotated-refresh"));
+        assert!(saved.session_cookie.contains("hint=1"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn refresh_account_renews_expiring_jwt_before_it_dies() {
+        let (base, server) =
+            refresh_model_fixture(axum::http::StatusCode::OK, axum::http::StatusCode::OK).await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.access_token = "stale-jwt".into();
+        account.session_cookie = "session=old-refresh".into();
+        account.remembered = true;
+        RelayService::set_session(&state, Some(account)).unwrap();
+        let info = RelayService::refresh_account(&state).await.unwrap();
+        assert_eq!(info.username, "tester");
+        let session = state.relay_session.read().unwrap().clone().unwrap();
+        assert_eq!(session.access_token, "fresh-jwt");
+        assert!(session.session_cookie.contains("session=rotated-refresh"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn auth_error_with_refresh_cookie_pending_instead_of_kick() {
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.session_cookie = "session=old-refresh".into();
+        RelayService::set_session(&state, Some(account.clone())).unwrap();
+        let err = authenticated_error(
+            &state,
+            &account,
+            AppError::HttpStatus {
+                status: 401,
+                body: "expired".into(),
+            },
+        );
+        assert_eq!(err.to_string(), "relay.session_refresh_pending");
+        // 会话保活：交给 refresh 链路判死，不就地销毁
+        assert!(state.relay_session.read().unwrap().is_some());
+        // 无刷新凭据的会话：401 照旧销毁
+        let pat = RelayAccount {
+            session_cookie: String::new(),
+            ..account
+        };
+        RelayService::set_session(&state, Some(pat.clone())).unwrap();
+        let err = authenticated_error(
+            &state,
+            &pat,
+            AppError::HttpStatus {
+                status: 401,
+                body: "gone".into(),
+            },
+        );
+        assert_eq!(err.to_string(), "relay.session_expired");
+        assert!(state.relay_session.read().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn refresh_rejected_and_self_rejected_kills_session_authoritatively() {
+        let (base, server) = refresh_model_fixture(
+            axum::http::StatusCode::UNAUTHORIZED,
+            axum::http::StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.session_cookie = "session=dead-refresh".into();
+        RelayService::set_session(&state, Some(account)).unwrap();
+        let err = RelayService::refresh_account(&state).await.unwrap_err();
+        assert_eq!(err.to_string(), "relay.session_expired");
+        assert!(state.relay_session.read().unwrap().is_none());
+        server.abort();
     }
 
     #[tokio::test]

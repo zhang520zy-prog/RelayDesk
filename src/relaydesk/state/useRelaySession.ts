@@ -20,6 +20,8 @@ export function useRelaySession() {
     null,
   );
   const refreshingRef = useRef(false);
+  const healPending = useRef(false);
+  const refreshAccountRef = useRef<(() => Promise<boolean>) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const locked = useRef<symbol | null>(null);
   const groupQueue = useRef<Promise<void>>(Promise.resolve());
@@ -75,6 +77,17 @@ export function useRelaySession() {
     (e: unknown) => {
       const key = relayErrorKey(e);
       setError(key);
+      if (key === "sessionRefreshPending") {
+        // 会话仍可救活（刷新凭据在）：后台续期——refresh_account 是权威探测点，
+        // 救活则静默恢复，判死则由其错误路径进入 expired 流程。
+        if (!healPending.current && refreshAccountRef.current) {
+          healPending.current = true;
+          void refreshAccountRef.current().finally(() => {
+            healPending.current = false;
+          });
+        }
+        return key;
+      }
       if (key === "expired") {
         generation.current++;
         locked.current = null;
@@ -98,7 +111,9 @@ export function useRelaySession() {
   );
   useEffect(() => {
     const e = modelsQuery.error ?? groupsQuery.error;
-    if (e && relayErrorKey(e) === "expired") handleError(e);
+    if (!e) return;
+    const key = relayErrorKey(e);
+    if (key === "expired" || key === "sessionRefreshPending") handleError(e);
   }, [modelsQuery.error, groupsQuery.error, handleError]);
 
   const refreshAccount = useCallback(async () => {
@@ -124,6 +139,7 @@ export function useRelaySession() {
       }
     }
   }, [client, handleError]);
+  refreshAccountRef.current = refreshAccount;
   useEffect(() => {
     if (!account) return;
     const identity = `${account.baseUrl}:${account.userId ?? account.username}`;

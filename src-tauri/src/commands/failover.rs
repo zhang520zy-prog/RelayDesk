@@ -23,17 +23,17 @@ fn seed_queue_if_empty(
     db: &crate::database::Database,
     app_type: &str,
 ) -> Result<Vec<String>, String> {
-    let all_providers = db
-        .get_all_providers(app_type)
-        .map_err(|e| e.to_string())?;
+    let all_providers = db.get_all_providers(app_type).map_err(|e| e.to_string())?;
     let queue_nonempty = db
         .get_failover_queue(app_type)
         .map_err(|e| e.to_string())?
         .iter()
         .any(|item| {
-            all_providers.get(&item.provider_id).is_some_and(|provider| {
-                crate::proxy::provider_router::provider_supports_failover(app_type, provider)
-            })
+            all_providers
+                .get(&item.provider_id)
+                .is_some_and(|provider| {
+                    crate::proxy::provider_router::provider_supports_failover(app_type, provider)
+                })
         });
     if queue_nonempty {
         return Ok(Vec::new());
@@ -310,7 +310,10 @@ pub async fn set_routing_weight(
     }
     state
         .db
-        .set_setting(&format!("routing_weight:{provider_id}"), &weight.to_string())
+        .set_setting(
+            &format!("routing_weight:{provider_id}"),
+            &weight.to_string(),
+        )
         .map_err(|e| e.to_string())
 }
 
@@ -361,9 +364,7 @@ pub async fn unrest_provider(
 
 /// 当前仍在沉底期内的 provider id 列表
 #[tauri::command]
-pub async fn list_sunk_providers(
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<String>, String> {
+pub async fn list_sunk_providers(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
     Ok(match state.proxy_service.provider_router().await {
         Some(router) => router.sunk_provider_ids().await,
         None => Vec::new(),
@@ -618,9 +619,7 @@ pub async fn set_auto_failover_enabled(
             .await
         {
             for provider_id in &auto_added_provider_ids {
-                let _ = state
-                    .db
-                    .remove_from_failover_queue(&app_type, provider_id);
+                let _ = state.db.remove_from_failover_queue(&app_type, provider_id);
             }
             return Err(e);
         }
