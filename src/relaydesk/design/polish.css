@@ -698,14 +698,22 @@ code {
   margin-top: 12px;
 }
 .rd-login-links {
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: center;
+  gap: 22px;
+  margin-top: 14px;
   font-size: var(--rd-font-caption);
 }
-.rd-login-links a {
+.rd-login-links a,
+.rd-login-links .rd-text-button {
   min-height: 36px;
   display: inline-flex;
   align-items: center;
+  padding: 0;
+  color: var(--rd-teal);
+}
+.rd-login-links a:hover,
+.rd-login-links .rd-text-button:hover {
+  text-decoration: underline;
 }
 .rd-login-form .rd-advanced {
   padding-top: 16px;

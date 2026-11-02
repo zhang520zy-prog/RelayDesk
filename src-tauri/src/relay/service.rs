@@ -445,8 +445,30 @@ impl RelayService {
         // 老站点该路由不存在（404）→ 回落存量凭据路径，行为不变。
         let (primary_token, primary_cookie) =
             match Self::try_refresh_credentials(base_url, &saved.session_cookie).await {
-                Ok(pair) => pair,
-                Err(_) => (access_token.to_string(), saved.session_cookie.clone()),
+                Ok(pair) => {
+                    // refresh 一成功服务端已把 cookie 轮换到新一代——必须立即
+                    // 持久化：否则后续步骤失败丢代，下次重放旧代会触发
+                    // "旧代重现即撤销会话"，凭据被服务端永久杀死。
+                    let mut rolled = saved.clone();
+                    rolled.access_token = pair.0.clone();
+                    rolled.session_cookie = pair.1.clone();
+                    rolled.updated_at = now_ts();
+                    if let Err(e) = state
+                        .relay_vault
+                        .lock()
+                        .map_err(|_| AppError::Message("relay.saved_login_storage_failed".into()))
+                        .and_then(|vault| vault.upsert(rolled))
+                    {
+                        log::warn!("[Relay] refresh 凭据回写 vault 失败: {e}");
+                    } else {
+                        log::info!("[Relay] auth refresh 成功，新凭据已写入 vault");
+                    }
+                    pair
+                }
+                Err(e) => {
+                    log::info!("[Relay] auth refresh 不可用，回落存量凭据路径: {e}");
+                    (access_token.to_string(), saved.session_cookie.clone())
+                }
             };
         let client = RelayClient::new(base_url, &primary_token)
             .with_session_cookie(Some(primary_cookie.as_str()));
@@ -2600,6 +2622,34 @@ mod tests {
         assert_eq!(restored.username, "tester");
         let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
         // refresh 直接产出新 JWT；轮换 cookie 已合并进 vault
+        assert_eq!(saved.access_token, "fresh-jwt");
+        assert!(saved.session_cookie.contains("session=rotated-refresh"));
+        assert!(saved.session_cookie.contains("hint=1"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn restore_persists_rotated_cookie_before_later_steps_can_fail() {
+        // refresh 成功（服务端已发出新一代 cookie），user_self 随后 500：
+        // 恢复整体失败，但 vault 必须已写入轮换后的凭据——否则下次重放旧代
+        // cookie 会触发服务端"旧代重现即撤销"，凭据被永久杀死。
+        let (base, server) = refresh_model_fixture(
+            axum::http::StatusCode::OK,
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.access_token = "stale-jwt".into();
+        account.session_cookie = "session=old-refresh; hint=1".into();
+        account.remembered = true;
+        RelayService::save_remembered(&state, &account).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+
+        let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
+        assert!(!err.to_string().is_empty());
+        let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
         assert_eq!(saved.access_token, "fresh-jwt");
         assert!(saved.session_cookie.contains("session=rotated-refresh"));
         assert!(saved.session_cookie.contains("hint=1"));

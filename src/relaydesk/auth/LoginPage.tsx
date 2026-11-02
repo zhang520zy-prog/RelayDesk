@@ -367,7 +367,7 @@ export function LoginPage({
                   />
                   <span>{t("rememberLogin")}</span>
                 </label>
-                <div className="rd-login-options">
+                <div className="rd-login-links">
                   {loginToken && (
                     <button
                       type="button"
@@ -377,34 +377,32 @@ export function LoginPage({
                       {t(tokenMode ? "backToPasswordLogin" : "useTokenLogin")}
                     </button>
                   )}
-                  <div className="rd-login-links">
-                    <a
-                      href={RELAY_SIGN_UP_URL}
-                      target="_blank"
-                      rel="noreferrer"
+                  <a
+                    href={RELAY_SIGN_UP_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("register")}
+                  </a>
+                  <a
+                    href={RELAY_FORGOT_PASSWORD_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("forgotPassword")}
+                  </a>
+                  {hasSavedLogins && showPasswordForm && (
+                    <button
+                      type="button"
+                      className="rd-text-button"
+                      onClick={() => setShowPasswordForm(false)}
                     >
-                      {t("register")}
-                    </a>
-                    <a
-                      href={RELAY_FORGOT_PASSWORD_URL}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {t("forgotPassword")}
-                    </a>
-                  </div>
+                      {t("backToSavedLogins")}
+                    </button>
+                  )}
                 </div>
               </fieldset>
             </form>
-          )}
-          {hasSavedLogins && showPasswordForm && (
-            <button
-              type="button"
-              className="rd-text-button rd-saved-login-other"
-              onClick={() => setShowPasswordForm(false)}
-            >
-              {t("backToSavedLogins")}
-            </button>
           )}
           <div className="rd-advanced">
             <span className="rd-instance-label">{t("instance")}</span>
