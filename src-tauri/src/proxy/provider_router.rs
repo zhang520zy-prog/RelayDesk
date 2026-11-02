@@ -24,8 +24,19 @@ const MAX_WEIGHT: usize = 16;
 /// header. Reusing that request against another account card would cross the
 /// account boundary, so these cards must never participate in provider retry.
 pub(crate) fn provider_supports_failover(app_type: &str, provider: &Provider) -> bool {
-    app_type != AppType::Codex.as_str()
+    if app_type != AppType::Codex.as_str()
         || !crate::proxy::providers::is_codex_official_provider(provider)
+    {
+        return true;
+    }
+    // 绑定具体托管账号的 codex OAuth 卡是稳定线路（account_id 固定身份，
+    // 每请求由 CodexOAuthManager 注入该账号的 token）；未绑定的"官方"卡
+    // 跟随 CLI 当前登录、身份动态，在队列里没有固定身份，仍排除。
+    provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.managed_account_id_for("codex_oauth"))
+        .is_some_and(|account_id| !account_id.trim().is_empty())
 }
 
 /// 供应商路由器
@@ -40,6 +51,9 @@ pub struct ProviderRouter {
     rotate_cursors: Arc<RwLock<HashMap<String, usize>>>,
     /// 429 沉底表：provider_id -> 解除时间（routing_sink:{app}=on 时参与排序）
     sunk_providers: Arc<RwLock<HashMap<String, Instant>>>,
+    /// smart 策略读取的额度快照（托管订阅账号按 account_id 查）；
+    /// None 时 smart 策略退化为队列原序
+    usage_cache: Option<Arc<crate::services::usage_cache::UsageCache>>,
 }
 
 impl ProviderRouter {
@@ -51,7 +65,17 @@ impl ProviderRouter {
             sticky_sessions: Arc::new(RwLock::new(HashMap::new())),
             rotate_cursors: Arc::new(RwLock::new(HashMap::new())),
             sunk_providers: Arc::new(RwLock::new(HashMap::new())),
+            usage_cache: None,
         }
+    }
+
+    /// 接入额度快照缓存（smart 策略的额度信号来源）
+    pub fn with_usage_cache(
+        mut self,
+        usage_cache: Arc<crate::services::usage_cache::UsageCache>,
+    ) -> Self {
+        self.usage_cache = Some(usage_cache);
+        self
     }
 
     /// 选择可用的供应商（支持故障转移）
@@ -163,6 +187,7 @@ impl ProviderRouter {
             "rotate" => self.apply_rotate(app_type, &mut result).await,
             "weight" => self.apply_weight(app_type, &mut result).await,
             "fast" => self.apply_fast_ordering(app_type, &mut result).await,
+            "smart" => self.apply_smart(&mut result),
             _ => {}
         }
 
@@ -177,6 +202,64 @@ impl ProviderRouter {
         }
 
         Ok(result)
+    }
+
+    /// smart 策略（对齐 magpie smart 语义）：有额度读数的托管账号线路优先，
+    /// 其中"最快重置者优先"（先用掉即将过期的余量）；无读数的候选按队列原序居中；
+    /// 读数为 0（余量耗尽）的账号沉底。无 usage_cache 时退化为队列原序。
+    fn apply_smart(&self, providers: &mut Vec<Provider>) {
+        let Some(cache) = &self.usage_cache else {
+            return;
+        };
+        // (band, reset_ts, 原索引)：band 0=有余量、1=无读数、2=耗尽
+        let mut keyed: Vec<(u8, i64, usize)> = providers
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                Self::smart_band(cache, p)
+                    .map(|(band, reset)| (band, reset, idx))
+                    .unwrap_or((1, i64::MAX, idx))
+            })
+            .collect();
+        keyed.sort_by_key(|k| (k.0, k.1, k.2));
+        let ordered: Vec<Provider> = keyed
+            .iter()
+            .map(|(_, _, idx)| providers[*idx].clone())
+            .collect();
+        *providers = ordered;
+    }
+
+    /// 托管账号线路的额度信号：(band, 最早重置时间戳)。
+    /// None = 无读数（非账号线路、缓存未命中、读数失败）。
+    fn smart_band(
+        cache: &crate::services::usage_cache::UsageCache,
+        provider: &Provider,
+    ) -> Option<(u8, i64)> {
+        let account_id = provider
+            .meta
+            .as_ref()
+            .and_then(|m| m.managed_account_id_for("codex_oauth"))?;
+        cache
+            .with_codex_oauth(&account_id, |quota| {
+                if !quota.success || quota.tiers.is_empty() {
+                    return None;
+                }
+                let remaining = quota
+                    .tiers
+                    .iter()
+                    .map(|t| (100.0 - t.utilization).max(0.0))
+                    .fold(f64::MAX, f64::min);
+                let soonest_reset = quota
+                    .tiers
+                    .iter()
+                    .filter_map(|t| t.resets_at.as_deref())
+                    .filter_map(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.timestamp())
+                    .min()
+                    .unwrap_or(i64::MAX);
+                Some((if remaining > 0.0 { 0 } else { 2 }, soonest_reset))
+            })
+            .flatten()
     }
 
     /// usage 策略：当天请求数最少的供应商优先（平票保持原队列顺序）。
@@ -488,12 +571,25 @@ mod tests {
     use super::*;
     use crate::database::Database;
     use crate::provider::{AuthBinding, AuthBindingSource, ProviderMeta};
+    use crate::services::subscription::{CredentialStatus, QuotaTier, SubscriptionQuota};
+    use crate::services::usage_cache::UsageCache;
     use serde_json::json;
     use serial_test::serial;
     use std::env;
     use tempfile::TempDir;
 
     fn managed_codex_official(id: &str, account_id: &str) -> Provider {
+        let mut provider = ambient_codex_official(id);
+        provider.meta.as_mut().expect("meta").auth_binding = Some(AuthBinding {
+            source: AuthBindingSource::ManagedAccount,
+            auth_provider: Some("codex_oauth".to_string()),
+            account_id: Some(account_id.to_string()),
+        });
+        provider
+    }
+
+    /// 未绑定具体账号的环境卡（跟随 CLI 当前登录，身份动态）
+    fn ambient_codex_official(id: &str) -> Provider {
         let mut provider = Provider::with_id(
             id.to_string(),
             "OpenAI Official".to_string(),
@@ -503,11 +599,7 @@ mod tests {
         provider.category = Some("official".to_string());
         provider.meta = Some(ProviderMeta {
             provider_type: Some("codex_oauth".to_string()),
-            auth_binding: Some(AuthBinding {
-                source: AuthBindingSource::ManagedAccount,
-                auth_provider: Some("codex_oauth".to_string()),
-                account_id: Some(account_id.to_string()),
-            }),
+            auth_binding: None,
             ..Default::default()
         });
         provider
@@ -665,7 +757,7 @@ mod tests {
     async fn codex_official_current_stays_single_route_when_failover_is_stale() {
         let _home = TempHome::new();
         let db = Arc::new(Database::memory().unwrap());
-        let official = managed_codex_official("official-a", "account-a");
+        let official = ambient_codex_official("official-a");
         let fallback = Provider::with_id(
             "fallback".to_string(),
             "Fallback".to_string(),
@@ -700,7 +792,7 @@ mod tests {
             json!({}),
             None,
         );
-        let official = managed_codex_official("official-a", "account-a");
+        let official = ambient_codex_official("official-a");
         let fallback = Provider::with_id(
             "fallback".to_string(),
             "Fallback".to_string(),
@@ -1025,5 +1117,84 @@ mod tests {
         router.sink_provider("a").await;
         let providers = router.select_providers("claude", None).await.unwrap();
         assert_eq!(providers[0].id, "a");
+    }
+
+    fn quota_with(utilization: f64, resets_in_secs: i64) -> SubscriptionQuota {
+        SubscriptionQuota {
+            tool: "codex".to_string(),
+            credential_status: CredentialStatus::Valid,
+            credential_message: None,
+            success: true,
+            tiers: vec![QuotaTier {
+                name: "five_hour".to_string(),
+                utilization,
+                resets_at: Some(
+                    (chrono::Utc::now() + chrono::Duration::seconds(resets_in_secs)).to_rfc3339(),
+                ),
+                used_value_usd: None,
+                max_value_usd: None,
+            }],
+            extra_usage: None,
+            error: None,
+            queried_at: None,
+        }
+    }
+
+    /// codex 应用：账号线路 a/b/c + 无额度读数的 key 线路，队列序 a→b→key→c
+    async fn smart_codex_app() -> Arc<Database> {
+        let db = Arc::new(Database::memory().unwrap());
+        let mut lane_a = managed_codex_official("lane-a", "acct-a");
+        lane_a.sort_index = Some(0);
+        let mut lane_b = managed_codex_official("lane-b", "acct-b");
+        lane_b.sort_index = Some(1);
+        let mut lane_c = managed_codex_official("lane-c", "acct-c");
+        lane_c.sort_index = Some(3);
+        let mut key_lane =
+            Provider::with_id("key-x".to_string(), "Key lane".to_string(), json!({}), None);
+        key_lane.sort_index = Some(2);
+        for p in [&lane_a, &lane_b, &key_lane, &lane_c] {
+            db.save_provider("codex", p).unwrap();
+            db.add_to_failover_queue("codex", &p.id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("codex").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_setting("routing_strategy:codex", "smart").unwrap();
+        db
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_smart_orders_quota_lanes_by_soonest_reset() {
+        let _home = TempHome::new();
+        let db = smart_codex_app().await;
+        let cache = Arc::new(UsageCache::new());
+        // b 余量少但 2h 后重置（先用掉快过期的余量），a 7d 后重置
+        cache.put_codex_oauth("acct-b".to_string(), quota_with(90.0, 7200));
+        cache.put_codex_oauth("acct-a".to_string(), quota_with(20.0, 7 * 86400));
+        // c 读数耗尽 → 沉底
+        cache.put_codex_oauth("acct-c".to_string(), quota_with(100.0, 7200));
+
+        let router = ProviderRouter::new(db).with_usage_cache(cache);
+        let providers = router.select_providers("codex", None).await.unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["lane-b", "lane-a", "key-x", "lane-c"]
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_smart_without_cache_keeps_queue_order() {
+        let _home = TempHome::new();
+        let db = smart_codex_app().await;
+        let providers = ProviderRouter::new(db)
+            .select_providers("codex", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["lane-a", "lane-b", "key-x", "lane-c"]
+        );
     }
 }

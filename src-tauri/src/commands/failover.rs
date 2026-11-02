@@ -6,7 +6,7 @@ use crate::database::FailoverQueueItem;
 use crate::provider::Provider;
 use crate::store::AppState;
 use std::str::FromStr;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 fn require_failover_app(app_type: &str) -> Result<(), String> {
     let app = crate::app_config::AppType::from_str(app_type)
@@ -73,6 +73,63 @@ fn seed_queue_if_empty(
     Ok(candidates)
 }
 
+/// 为每个托管 ChatGPT 账号物化一条"账号线路" provider（meta 绑定
+/// account_id，请求时由 CodexOAuthManager 注入该账号 token），并在
+/// 故障转移已开时把缺失线路补入队尾。幂等：按 account_id 绑定查重。
+/// 返回新物化的 provider id 列表。
+async fn sync_codex_account_lanes(
+    db: &crate::database::Database,
+    manager: &crate::proxy::providers::codex_oauth_auth::CodexOAuthManager,
+    failover_on: bool,
+) -> Result<Vec<String>, String> {
+    let accounts = manager.get_status().await.accounts;
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let providers = db.get_all_providers("codex").map_err(|e| e.to_string())?;
+    let mut created = Vec::new();
+    for account in accounts {
+        let exists = providers.values().any(|provider| {
+            provider
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.managed_account_id_for("codex_oauth"))
+                .is_some_and(|bound| bound == account.id)
+        });
+        if exists {
+            continue;
+        }
+        let mut lane = Provider::with_id(
+            format!("codex-acct-{}", account.id),
+            format!("ChatGPT · {}", account.login),
+            serde_json::json!({ "auth": {}, "config": "" }),
+            None,
+        );
+        lane.category = Some("official".to_string());
+        lane.meta = Some(crate::provider::ProviderMeta {
+            provider_type: Some("codex_oauth".to_string()),
+            auth_binding: Some(crate::provider::AuthBinding {
+                source: crate::provider::AuthBindingSource::ManagedAccount,
+                auth_provider: Some("codex_oauth".to_string()),
+                account_id: Some(account.id.clone()),
+            }),
+            ..Default::default()
+        });
+        db.save_provider("codex", &lane)
+            .map_err(|e| e.to_string())?;
+        if failover_on {
+            if let Err(e) = db.add_to_failover_queue("codex", &lane.id) {
+                log::warn!(
+                    "[Failover] account lane {id} enqueue failed: {e}",
+                    id = lane.id
+                );
+            }
+        }
+        created.push(lane.id);
+    }
+    Ok(created)
+}
+
 fn require_failover_provider(
     db: &crate::database::Database,
     app_type: &str,
@@ -90,9 +147,13 @@ fn require_failover_provider(
 
 #[cfg(test)]
 mod tests {
-    use super::{require_failover_app, require_failover_provider, seed_queue_if_empty};
+    use super::{
+        require_failover_app, require_failover_provider, seed_queue_if_empty,
+        sync_codex_account_lanes,
+    };
     use crate::database::Database;
     use crate::provider::{AuthBinding, AuthBindingSource, Provider, ProviderMeta};
+    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use serde_json::json;
 
     fn basic_provider(id: &str, sort_index: usize) -> Provider {
@@ -113,16 +174,18 @@ mod tests {
     }
 
     #[test]
-    fn failover_rejects_codex_official_account_cards() {
+    fn failover_accepts_bound_codex_account_lane_rejects_ambient_card() {
         let db = Database::memory().expect("memory db");
-        let mut official = Provider::with_id(
-            "official-a".to_string(),
-            "OpenAI Official".to_string(),
+        // 绑定具体托管账号的卡：稳定身份，可作为队列线路
+        let mut bound = Provider::with_id(
+            "acct-lane-a".to_string(),
+            "ChatGPT · alice".to_string(),
             json!({ "auth": {}, "config": "" }),
             None,
         );
-        official.category = Some("official".to_string());
-        official.meta = Some(ProviderMeta {
+        bound.category = Some("official".to_string());
+        bound.meta = Some(ProviderMeta {
+            provider_type: Some("codex_oauth".to_string()),
             auth_binding: Some(AuthBinding {
                 source: AuthBindingSource::ManagedAccount,
                 auth_provider: Some("codex_oauth".to_string()),
@@ -130,9 +193,19 @@ mod tests {
             }),
             ..Default::default()
         });
-        db.save_provider("codex", &official).expect("save official");
+        db.save_provider("codex", &bound).expect("save bound");
+        assert!(require_failover_provider(&db, "codex", &bound.id).is_ok());
 
-        assert!(require_failover_provider(&db, "codex", &official.id).is_err());
+        // 未绑定的官方卡：跟随 CLI 当前登录、身份动态，仍拒绝
+        let mut ambient = Provider::with_id(
+            crate::database::CODEX_OFFICIAL_PROVIDER_ID.to_string(),
+            "OpenAI Official".to_string(),
+            json!({ "auth": {}, "config": "" }),
+            None,
+        );
+        ambient.category = Some("official".to_string());
+        db.save_provider("codex", &ambient).expect("save ambient");
+        assert!(require_failover_provider(&db, "codex", &ambient.id).is_err());
     }
 
     #[test]
@@ -193,6 +266,63 @@ mod tests {
             .collect();
         assert_eq!(order, vec!["relay-standard", "a"]);
         assert!(!db.is_in_failover_queue("claude", "b").unwrap());
+    }
+
+    #[tokio::test]
+    async fn sync_materializes_account_lanes_and_enqueues_idempotently() {
+        let db = Database::memory().expect("memory db");
+        let temp = tempfile::tempdir().unwrap();
+        let manager = CodexOAuthManager::new(temp.path().to_path_buf());
+        manager
+            .add_test_account_with_access_token("acct-a", "tok", None)
+            .await
+            .expect("seed account");
+
+        let created = sync_codex_account_lanes(&db, &manager, true)
+            .await
+            .expect("sync lanes");
+        assert_eq!(created, vec!["codex-acct-acct-a".to_string()]);
+
+        let lane = db
+            .get_provider_by_id("codex-acct-acct-a", "codex")
+            .expect("lane row")
+            .expect("lane exists");
+        assert_eq!(lane.name, "ChatGPT · acct-a@example.test");
+        assert_eq!(
+            lane.meta
+                .as_ref()
+                .and_then(|m| m.managed_account_id_for("codex_oauth")),
+            Some("acct-a".to_string())
+        );
+        assert!(db
+            .is_in_failover_queue("codex", "codex-acct-acct-a")
+            .expect("queue check"));
+
+        // 幂等：再次同步不再创建，也不重复入队
+        let again = sync_codex_account_lanes(&db, &manager, true)
+            .await
+            .expect("second sync");
+        assert!(again.is_empty());
+        assert_eq!(db.get_failover_queue("codex").unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sync_lanes_skips_enqueue_when_failover_off() {
+        let db = Database::memory().expect("memory db");
+        let temp = tempfile::tempdir().unwrap();
+        let manager = CodexOAuthManager::new(temp.path().to_path_buf());
+        manager
+            .add_test_account_with_access_token("acct-b", "tok", None)
+            .await
+            .expect("seed account");
+
+        let created = sync_codex_account_lanes(&db, &manager, false)
+            .await
+            .expect("sync lanes");
+        assert_eq!(created.len(), 1);
+        assert!(!db
+            .is_in_failover_queue("codex", "codex-acct-acct-b")
+            .expect("queue check"));
     }
 
     #[test]
@@ -450,6 +580,7 @@ pub struct RoutingView {
 /// 顺序取 DAO 队列（配置事实），不调 select_providers——避免推进 rotate 游标。
 #[tauri::command]
 pub async fn get_routing_view(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     app_type: String,
 ) -> Result<RoutingView, String> {
@@ -461,6 +592,15 @@ pub async fn get_routing_view(
         .await
         .map(|c| c.auto_failover_enabled)
         .unwrap_or(false);
+
+    // codex：读视图时补物化新登录账号的线路，新账号自动出现在候选里
+    if failover_enabled && app_type == "codex" {
+        let codex_state = app.state::<crate::commands::codex_oauth::CodexOAuthState>();
+        if let Err(e) = sync_codex_account_lanes(&state.db, &codex_state.0, true).await {
+            log::warn!("[RoutingView] codex account lane sync failed: {e}");
+        }
+    }
+
     let strategy = state
         .db
         .get_setting(&format!("routing_strategy:{app_type}"))
@@ -606,6 +746,15 @@ pub async fn set_auto_failover_enabled(
 
     if enabled && !config.enabled {
         return Err("需要先启用该应用的代理接管，再开启故障转移".to_string());
+    }
+
+    // codex：先把托管 ChatGPT 账号物化为线路 provider，让随后的
+    // 播种/入队能看见它们
+    if enabled && app_type == "codex" {
+        let codex_state = app.state::<crate::commands::codex_oauth::CodexOAuthState>();
+        if let Err(e) = sync_codex_account_lanes(&state.db, &codex_state.0, true).await {
+            log::warn!("[Failover] codex account lane sync failed: {e}");
+        }
     }
 
     // 队列为空时把全部可转移供应商自动入队（当前供应商排首位），

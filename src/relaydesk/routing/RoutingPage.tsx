@@ -10,6 +10,8 @@ const ROUTED_APPS = ["claude", "codex", "gemini", "grokbuild"] as const;
 
 /** apply 生成的分组线路 child id：universal-<app>-relay-<group> */
 const RELAY_GROUP_PROVIDER_RE = /^universal-[a-z]+-relay-(.+)$/;
+/** 托管订阅账号物化的线路 id：codex-acct-<account_id> */
+const ACCOUNT_LANE_RE = /^codex-acct-.+$/;
 
 function relayGroupOf(providerId: string): string | null {
   const m = RELAY_GROUP_PROVIDER_RE.exec(providerId);
@@ -18,6 +20,7 @@ function relayGroupOf(providerId: string): string | null {
 
 const STRATEGIES = [
   "order",
+  "smart",
   "usage",
   "sticky",
   "rotate",
@@ -173,6 +176,14 @@ function AppRoutingCard({ app }: { app: string }) {
                         {t("routingGroupLane", {
                           group: relayGroupOf(c.providerId),
                         })}
+                      </span>
+                    )}
+                    {ACCOUNT_LANE_RE.test(c.providerId) && (
+                      <span
+                        className="rd-route-live__row-group"
+                        title={t("routingAccountLaneHint")}
+                      >
+                        {t("routingAccountLane")}
                       </span>
                     )}
                   </span>

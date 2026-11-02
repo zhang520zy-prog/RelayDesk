@@ -715,6 +715,7 @@
   "routingStrategy": "Routing strategy",
   "routingStrategyHint": "order=queue order · usage=least used today · sticky=pin session · rotate=round-robin · weight=by weight · fast=lowest 24h latency",
   "strategyOrder": "Ordered",
+  "strategySmart": "Smart quota",
   "strategyUsage": "Least used",
   "strategySticky": "Sticky",
   "strategyRotate": "Round-robin",
@@ -770,6 +771,8 @@
   "moveDown": "Move down",
   "routingGroupLane": "group·{{group}}",
   "routingGroupLaneHint": "A lane created by applying a relay group; it competes with other candidates under the strategy",
+  "routingAccountLane": "account",
+  "routingAccountLaneHint": "A lane backed by a managed ChatGPT subscription account; accounts rotate under the strategy",
   "groupAssign": "+ Assign",
   "groupAutoBucket": "Follow all enabled",
   "groupResetToAuto": "Back to auto suggestion"

@@ -26,6 +26,7 @@ use axum::{
 use hyper_util::rt::TokioIo;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use tauri::Manager;
 use tokio::sync::{oneshot, RwLock};
 use tokio::task::JoinHandle;
 
@@ -70,8 +71,13 @@ impl ProxyServer {
         db: Arc<Database>,
         app_handle: Option<tauri::AppHandle>,
     ) -> Self {
-        // 创建共享的 ProviderRouter（熔断器状态将跨所有请求保持）
-        let provider_router = Arc::new(ProviderRouter::new(db.clone()));
+        // 创建共享的 ProviderRouter（熔断器状态将跨所有请求保持）；
+        // 挂载额度缓存供 smart 策略读托管账号余量
+        let provider_router = Arc::new(match &app_handle {
+            Some(handle) => ProviderRouter::new(db.clone())
+                .with_usage_cache(handle.state::<crate::store::AppState>().usage_cache.clone()),
+            None => ProviderRouter::new(db.clone()),
+        });
         // 创建故障转移切换管理器
         let failover_manager = Arc::new(FailoverSwitchManager::new(db.clone()));
 

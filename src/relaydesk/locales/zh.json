@@ -715,6 +715,7 @@
   "routingStrategy": "路由策略",
   "routingStrategyHint": "order=队列顺序 · usage=当天用量最少 · sticky=钉住会话 · rotate=每请求轮转 · weight=按权重 · fast=近24h延迟最低",
   "strategyOrder": "按序",
+  "strategySmart": "智能额度",
   "strategyUsage": "均衡用量",
   "strategySticky": "会话粘性",
   "strategyRotate": "轮转",
@@ -770,6 +771,8 @@
   "moveDown": "下移",
   "routingGroupLane": "分组·{{group}}",
   "routingGroupLaneHint": "应用中转分组生成的线路，与其他候选一起参与策略分发",
+  "routingAccountLane": "账号",
+  "routingAccountLaneHint": "托管 ChatGPT 订阅账号生成的线路，账号间随策略自动轮换",
   "groupAssign": "＋指派",
   "groupAutoBucket": "跟随全部已启用",
   "groupResetToAuto": "恢复为自动建议"
