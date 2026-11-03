@@ -118,6 +118,8 @@
   "providerAddKeyHint": "Paste an extra key (batch paste splits into entries)",
   "addKey": "Add key",
   "removeKey": "Remove this key",
+  "editProvider": "Edit provider",
+  "keysDeduped": "Removed {{count}} duplicate key(s)",
   "providerModel": "Model",
   "providerModelHint": "Optional; leave empty for the program default",
   "providerTargets": "Apply to programs",

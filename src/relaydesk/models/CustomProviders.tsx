@@ -7,6 +7,7 @@ import {
   EyeOff,
   Gauge,
   Loader2,
+  Pencil,
   Plus,
   Trash2,
   X,
@@ -45,6 +46,7 @@ export function CustomProviders({
   const { t } = useTranslation("relaydesk");
   const client = useQueryClient();
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<UniversalProvider | null>(null);
 
   const providers = useQuery({
     queryKey: ["relaydesk", "universal-providers"],
@@ -108,7 +110,12 @@ export function CustomProviders({
       {visible.length > 0 && (
         <ul className="rd-custom-providers__list">
           {visible.map((p) => (
-            <CustomProviderRow key={p.id} provider={p} onChanged={invalidate} />
+            <CustomProviderRow
+              key={p.id}
+              provider={p}
+              onChanged={invalidate}
+              onEdit={() => setEditing(p)}
+            />
           ))}
           {compact && (
             <li>
@@ -132,6 +139,14 @@ export function CustomProviders({
           onSaved={invalidate}
         />
       )}
+      {editing && (
+        <AddProviderDialog
+          editing={editing}
+          defaultTargets={program && program !== "devin" ? [program] : []}
+          onClose={() => setEditing(null)}
+          onSaved={invalidate}
+        />
+      )}
     </div>
   );
 }
@@ -139,9 +154,11 @@ export function CustomProviders({
 function CustomProviderRow({
   provider,
   onChanged,
+  onEdit,
 }: {
   provider: UniversalProvider;
   onChanged: () => Promise<unknown>;
+  onEdit: () => void;
 }) {
   const { t } = useTranslation("relaydesk");
   const [busy, setBusy] = useState<string | null>(null);
@@ -207,6 +224,14 @@ function CustomProviderRow({
         </Action>
         <Action
           disabled={busy != null}
+          onClick={onEdit}
+          aria-label={t("editProvider")}
+          title={t("editProvider")}
+        >
+          <Pencil size={13} />
+        </Action>
+        <Action
+          disabled={busy != null}
           onClick={() => {
             setBusy("delete");
             remove.mutate();
@@ -221,24 +246,35 @@ function CustomProviderRow({
 }
 
 function AddProviderDialog({
+  editing,
   defaultTargets,
   onClose,
   onSaved,
 }: {
+  editing?: UniversalProvider | null;
   defaultTargets: RelayTarget[];
   onClose: () => void;
   onSaved: () => Promise<unknown>;
 }) {
   const { t } = useTranslation("relaydesk");
-  const [name, setName] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
+  const [name, setName] = useState(editing?.name ?? "");
+  const [baseUrl, setBaseUrl] = useState(editing?.baseUrl ?? "");
+  const [apiKey, setApiKey] = useState(editing?.apiKey ?? "");
   const [showKey, setShowKey] = useState(false);
   // 附加 key：逐条管理（首 key 在 apiKey 字段），保存时物化为独立路由线路
-  const [extraKeys, setExtraKeys] = useState<string[]>([]);
+  const [extraKeys, setExtraKeys] = useState<string[]>(editing?.apiKeys ?? []);
   const [newKey, setNewKey] = useState("");
   const [revealedKeys, setRevealedKeys] = useState<Set<number>>(new Set());
-  const [model, setModel] = useState("");
+  const [model, setModel] = useState(() => {
+    const m = editing?.models;
+    return (
+      m?.claude?.model ??
+      m?.codex?.model ??
+      m?.gemini?.model ??
+      m?.grok?.model ??
+      ""
+    );
+  });
   // 拉到的模型清单 → 多选（默认全选），勾选的写进 modelList 供 Desktop 菜单
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -246,9 +282,13 @@ function AddProviderDialog({
     state: "idle" | "testing" | "ok" | "fail";
     text?: string;
   }>({ state: "idle" });
-  const [targets, setTargets] = useState<RelayTarget[]>(
-    defaultTargets.length > 0 ? defaultTargets : ["claude"],
-  );
+  const [targets, setTargets] = useState<RelayTarget[]>(() => {
+    if (editing) {
+      const on = CUSTOM_TARGETS.filter((a) => editing.apps[a]);
+      if (on.length > 0) return on;
+    }
+    return defaultTargets.length > 0 ? defaultTargets : ["claude"];
+  });
   const [locked, setLocked] = useState(false);
 
   const testLatency = useMutation({
@@ -297,8 +337,12 @@ function AddProviderDialog({
 
   const save = useMutation({
     mutationFn: async () => {
-      const id = `custom-${Date.now().toString(36)}`;
-      const checkedList = fetchedModels.filter((m) => checked.has(m));
+      const id = editing?.id ?? `custom-${Date.now().toString(36)}`;
+      // 未重新拉取清单时保留原有 modelList（编辑保存不丢既有模型分组）
+      const checkedList =
+        fetchedModels.length > 0
+          ? fetchedModels.filter((m) => checked.has(m))
+          : (editing?.models?.claude?.modelList ?? []);
       const defaultModel = model.trim() || checkedList[0] || undefined;
       const provider: UniversalProvider = {
         id,
@@ -341,8 +385,8 @@ function AddProviderDialog({
     onSettled: () => setLocked(false),
   });
 
-  // key 池 = 主 key + 附加 key 列表
-  const keys = [apiKey.trim(), ...extraKeys].filter(Boolean);
+  // key 池 = 主 key + 附加 key 列表（保存时终去重，防输入侧漏网）
+  const keys = [...new Set([apiKey.trim(), ...extraKeys].filter(Boolean))];
   const keyCount = keys.length;
   const valid =
     name.trim() && baseUrl.trim() && keyCount > 0 && targets.length > 0;
@@ -350,16 +394,22 @@ function AddProviderDialog({
   const maskKey = (k: string) =>
     k.length > 11 ? `${k.slice(0, 7)}…${k.slice(-4)}` : "••••";
 
+  // 加入附加 key：批次内去重 + 与主 key/已有条目去重；丢弃时明确提示而非静默
   const addKeys = (raw: string) => {
-    const parts = raw
-      .split(/[\n,;]+/)
-      .map((k) => k.trim())
-      .filter(Boolean);
+    const parts = [
+      ...new Set(
+        raw
+          .split(/[\n,;]+/)
+          .map((k) => k.trim())
+          .filter(Boolean),
+      ),
+    ];
     if (parts.length === 0) return;
-    setExtraKeys((cur) => {
-      const seen = new Set([apiKey.trim(), ...cur]);
-      return [...cur, ...parts.filter((k) => !seen.has(k))];
-    });
+    const seen = new Set([apiKey.trim(), ...extraKeys]);
+    const fresh = parts.filter((k) => !seen.has(k));
+    const dropped = parts.length - fresh.length;
+    if (fresh.length > 0) setExtraKeys((cur) => [...cur, ...fresh]);
+    if (dropped > 0) toast.info(t("keysDeduped", { count: dropped }));
     setNewKey("");
   };
 
@@ -376,7 +426,9 @@ function AddProviderDialog({
           if (locked) e.preventDefault();
         }}
       >
-        <DialogTitle>{t("addProvider")}</DialogTitle>
+        <DialogTitle>
+          {editing ? t("editProvider") : t("addProvider")}
+        </DialogTitle>
         <DialogDescription>{t("addProviderHint")}</DialogDescription>
         <div className="rd-form">
           <label>
@@ -428,6 +480,19 @@ function AddProviderDialog({
                 value={apiKey}
                 placeholder="sk-…"
                 onChange={(e) => setApiKey(e.target.value)}
+                onPaste={(e) => {
+                  // 整批粘贴到主 key：首把入主位，其余进附加池（单行 input 会把换行拼串）
+                  const text = e.clipboardData.getData("text");
+                  if (/[\n,;]/.test(text)) {
+                    e.preventDefault();
+                    const parts = text
+                      .split(/[\n,;]+/)
+                      .map((k) => k.trim())
+                      .filter(Boolean);
+                    setApiKey(parts[0] ?? "");
+                    addKeys(parts.slice(1).join("\n"));
+                  }
+                }}
               />
               <button
                 type="button"

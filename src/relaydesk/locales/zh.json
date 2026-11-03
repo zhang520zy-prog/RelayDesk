@@ -118,6 +118,8 @@
   "providerAddKeyHint": "粘贴附加 key（整批粘贴自动逐条拆分）",
   "addKey": "添加 key",
   "removeKey": "删除此 key",
+  "editProvider": "编辑供应商",
+  "keysDeduped": "已自动去重 {{count}} 把重复 key",
   "providerModel": "模型",
   "providerModelHint": "可选；留空用程序默认",
   "providerTargets": "应用到程序",
