@@ -122,3 +122,11 @@
 - 文案：strategyInactiveHint/routingPageHint 改为"有效线路 ≥2 条"（不再说队列 ≥2 家，分组一格=多条线路）
 - 概念备忘（用户困惑点）：应用=静态绑定单线；队列=故障转移轮候表（格）；分组=打包一格的路由单元，轮到它时按组内策略展开成员。update_route_pool 有成员即自动入队，"加入队列"态=手动移除过
 - 测试：+3（空队列回退当前/幽灵队列项回退/空队列+当前=分组展开成员）；router 27/27、failover 8/8 全绿
+
+## 2026-11-04 02:55 — hotfix: 分组行聚合除零 panic（codex 路由卡空白）
+- 现象：ChatGPT 路由卡只剩标题（view=null/error=false，get_routing_view 永不返回）；claude/gemini 正常
+- 根因：分组行聚合的 `(lat_n>0).then_some(lat_weighted/lat_n)`——then_some 无条件先求值参数，成员无统计时先除零 panic（任务级崩溃，invoke 挂起，前端永远等不到）
+- crash.log 实锤：failover.rs:766 divide by zero；codex 有分组行才炸，claude 无分组所以正常
+- 修复：then_some → then(||) 惰性求值；教训：Rust 里除法/索引等可 panic 表达式严禁塞进 then_some
+- 提交链：30e6a321 一键接管 → c5ab096b 空队列回退 → 433d8f64 分组聚合+状态行 → b1bfa959 请求回放 → 7808c02e 接管提示 → 本修复
+- 待办：C 在途态/B 分组当模型选（已获用户全选授权，按 A→D→C→B 推进，A、D 已交付）

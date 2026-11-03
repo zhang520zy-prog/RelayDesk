@@ -763,8 +763,10 @@ pub async fn get_routing_view(
                 }
             }
         }
-        row.avg_latency_ms = (lat_n > 0).then_some(lat_weighted / lat_n);
-        row.success_rate = (ok_n > 0).then_some((ok_weighted / ok_n as f64) as f32);
+        // 注意：除法必须放进 then 闭包里——then_some 会无条件先求值参数，
+        // lat_n==0（成员尚无请求记录）时会在 then_some 里先除零崩溃
+        row.avg_latency_ms = (lat_n > 0).then(|| lat_weighted / lat_n);
+        row.success_rate = (ok_n > 0).then(|| (ok_weighted / ok_n as f64) as f32);
         // 熔断聚合：全部成员断开才算整组断开；任一成员降级则显示半开
         if let Some(r) = &router {
             let mut open = 0usize;
