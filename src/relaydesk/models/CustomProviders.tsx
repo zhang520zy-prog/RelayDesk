@@ -385,8 +385,11 @@ function AddProviderDialog({
     onSettled: () => setLocked(false),
   });
 
-  // key 池 = 主 key + 附加 key 列表（保存时终去重，防输入侧漏网）
-  const keys = [...new Set([apiKey.trim(), ...extraKeys].filter(Boolean))];
+  // key 池 = 主 key + 附加 key 列表 + 输入框里尚未点"添加"的内容
+  // （保存必须兜底 flush newKey——用户截图实证：输入框有 key 直接保存会丢）
+  const keys = [
+    ...new Set([apiKey.trim(), ...extraKeys, newKey.trim()].filter(Boolean)),
+  ];
   const keyCount = keys.length;
   const valid =
     name.trim() && baseUrl.trim() && keyCount > 0 && targets.length > 0;
@@ -554,7 +557,7 @@ function AddProviderDialog({
           )}
           <div className="rd-inline-field">
             <Field
-              type="password"
+              type="text"
               value={newKey}
               placeholder={t("providerAddKeyHint")}
               onChange={(e) => setNewKey(e.target.value)}
