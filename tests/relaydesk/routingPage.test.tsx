@@ -209,4 +209,50 @@ describe("RoutingPage queue management", () => {
       screen.queryByRole("button", { name: /移出队列/ }),
     ).not.toBeInTheDocument();
   });
+
+  it("edits a pool's model filter and sends sanitized patterns", async () => {
+    server.use(
+      post("list_route_pools", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(
+          appType === "claude"
+            ? [
+                {
+                  id: "pool-1",
+                  name: "主力",
+                  strategy: "order",
+                  members: [{ id: "lane-a", name: "Lane A" }],
+                  models: ["claude-sonnet*"],
+                  inQueue: true,
+                },
+              ]
+            : [],
+        );
+      }),
+      post("update_route_pool", async ({ request }) => {
+        calls.push({ cmd: "update_route_pool", body: await request.json() });
+        return HttpResponse.json(null);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<RoutingPage />, { wrapper });
+
+    // 锁定态：模型过滤以只读文本呈现
+    expect(
+      await screen.findByText("模型过滤 claude-sonnet*"),
+    ).toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: "编辑" }));
+    const input = await screen.findByRole("textbox", { name: "模型过滤" });
+    await user.clear(input);
+    await user.type(input, "GPT-5*,  claude-haiku");
+    await user.tab(); // blur 触发保存
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({
+      appType: "claude",
+      poolId: "pool-1",
+      models: ["gpt-5*", "claude-haiku"],
+    });
+  });
 });

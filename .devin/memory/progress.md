@@ -78,6 +78,15 @@
 - 验证：Rust 全量 3015/3015（14 ignored）、vitest 228/228、tsc、prettier 干净
 - 待办：模型级路由（pool 按 model 名匹配，大工程）；PAT 登录路径用户决定仍挂起
 
+## 2026-11-03 20:10 — 模型级路由：分组按请求 model 过滤（poolModels）
+- 落地：分组 settings_config 新增 `poolModels`（glob `*` 模式数组，小写存储，空=承接所有）；`select_providers` 加 `request_model: Option<&str>` 参数，expand_pool 开头 pool_matches_model 不命中即整组跳过（该格作废）；严格语义——不匹配不展开，全不匹配 → NoProvidersConfigured（日志带模型名）
+- 无模型请求（/v1/models 等只读端点，`request_model`=None/"unknown"）所有分组照常展开——否则纯分组队列会饿死非补全端点；Gemini 模型在 URI，`RequestContext::new` 加 `request_model_hint` 在选 Provider 前置入（原 with_model_from_uri 太晚，已删）；其余端 model hint 传 None
+- 典型用法：中转组 A 池配 `claude-sonnet*`，中转组 B 池配 `claude-haiku*` → sonnet 走 A、haiku 走 B
+- UI：分组卡编辑态加"模型过滤"行（逗号/空格分隔，失焦即存，前后端各自清洗小写去重）；锁定态只读显示；队列行 pool·N 徽标 tooltip 追加模型行（RoutingViewRow.pool_models）；指派页 chip tooltip 同步
+- 坑：get_failover_queue 按 `sort_index, id ASC` 排，add_to_failover_queue 不写 sort_index → 测试断言顺序要靠 id 字典序设计（zz- 前缀兜底）
+- 验证：Rust 3021/3021（+6：glob 语义/清洗/空表匹配/不匹配跳格/全不匹配报错/关转移当前池不匹配）、vitest 229/229（+1 编辑模型过滤）、tsc、prettier、fmt 干净
+- 待办同前：PAT 登录路径等用户走一遍；非 user_self 端点 Set-Cookie 回写；config.toml custom 别名清理
+
 ## 2026-11-03 19:45 — 会话交接（新会话从这里读）
 - 仓库：/Users/ilaohuyo/Documents/projects/RelayDesk/cc-switch，分支 devin/ui-motion-logo
 - 运行态：pnpm dev:beta 后台跑着（vite :3000 + target/debug/relaydesk，beta 配置 ~/.relaydesk-beta）；前端热更新、Rust 改动自动重编译

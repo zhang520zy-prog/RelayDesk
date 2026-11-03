@@ -509,6 +509,40 @@
   font-size: var(--rd-font-caption, 12px);
   color: var(--rd-text-dim);
 }
+.rd-pool-modelsview {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.rd-pool-modelsrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rd-pool-modelslabel {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+  flex-shrink: 0;
+}
+.rd-pool-models {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--rd-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--rd-text);
+  font-size: var(--rd-font-caption, 12px);
+}
+.rd-pool-models:focus {
+  border-color: var(--rd-teal);
+  outline: none;
+  background: var(--rd-raised);
+}
 .rd-pool-edit,
 .rd-pool-done {
   padding: 2px 10px;

@@ -120,7 +120,12 @@ function ToolGroupRow({
           <span
             key={pool.id}
             className="rd-group-chip is-pool"
-            title={pool.members.map((m) => m.name).join(" · ")}
+            title={
+              pool.members.map((m) => m.name).join(" · ") +
+              (pool.models.length
+                ? `\n${t("poolModels")}: ${pool.models.join(", ")}`
+                : "")
+            }
           >
             {pool.name}
             <span className="rd-group-chip__tag">

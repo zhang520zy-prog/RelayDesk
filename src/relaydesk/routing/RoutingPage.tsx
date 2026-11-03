@@ -230,6 +230,20 @@ function AppRoutingCard({ app }: { app: string }) {
             </div>
             {pools.map((pool) => {
               const editing = !!editingPools[pool.id];
+              const saveModels = (raw: string) => {
+                const next = raw
+                  .split(/[,\s]+/)
+                  .map((s) => s.trim().toLowerCase())
+                  .filter(Boolean);
+                const same =
+                  next.length === pool.models.length &&
+                  [...next].sort().join(",") ===
+                    [...pool.models].sort().join(",");
+                if (!same)
+                  void write(() =>
+                    relayApi.updateRoutePool(app, pool.id, { models: next }),
+                  );
+              };
               return (
                 <div key={pool.id} className="rd-pool">
                   <div className="rd-pool-top">
@@ -277,6 +291,14 @@ function AppRoutingCard({ app }: { app: string }) {
                         {t(
                           `strategy${pool.strategy[0].toUpperCase()}${pool.strategy.slice(1)}`,
                         )}
+                      </span>
+                    )}
+                    {!editing && pool.models.length > 0 && (
+                      <span
+                        className="rd-pool-modelsview"
+                        title={t("poolModelsHint")}
+                      >
+                        {t("poolModels")} {pool.models.join(", ")}
                       </span>
                     )}
                     {pool.inQueue ? (
@@ -335,6 +357,30 @@ function AppRoutingCard({ app }: { app: string }) {
                       <X size={13} />
                     </button>
                   </div>
+                  {editing && (
+                    <div className="rd-pool-modelsrow">
+                      <label
+                        className="rd-pool-modelslabel"
+                        htmlFor={`pool-models-${pool.id}`}
+                        title={t("poolModelsHint")}
+                      >
+                        {t("poolModels")}
+                      </label>
+                      <input
+                        id={`pool-models-${pool.id}`}
+                        key={`${pool.id}:${pool.models.join(",")}`}
+                        className="rd-pool-models"
+                        defaultValue={pool.models.join(", ")}
+                        placeholder={t("poolModelsPlaceholder")}
+                        aria-label={t("poolModels")}
+                        title={t("poolModelsHint")}
+                        onBlur={(e) => saveModels(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") e.currentTarget.blur();
+                        }}
+                      />
+                    </div>
+                  )}
                   <div className="rd-pool-members">
                     {pool.members.map((m) => (
                       <span key={m.id} className="rd-pool-chip">
@@ -462,7 +508,12 @@ function AppRoutingCard({ app }: { app: string }) {
                     {c.poolMembers && c.poolMembers.length > 0 && (
                       <span
                         className="rd-route-live__row-group"
-                        title={c.poolMembers.map((m) => m.name).join(" · ")}
+                        title={
+                          c.poolMembers.map((m) => m.name).join(" · ") +
+                          (c.poolModels?.length
+                            ? `\n${t("poolModels")}: ${c.poolModels.join(", ")}`
+                            : "")
+                        }
                       >
                         {t("poolBadge", { n: c.poolMembers.length })}
                       </span>

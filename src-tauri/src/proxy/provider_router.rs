@@ -85,10 +85,13 @@ impl ProviderRouter {
     /// - 故障转移开启时：仅使用故障转移队列，按队列顺序依次尝试（P1 → P2 → ...）
     /// `session_key`：sticky 策略使用的会话标识（由请求侧 extract_session_id 得到），
     /// 其他策略可传 None。
+    /// `request_model`：请求体/URI 中的模型名，供路由分组的模型过滤；
+    /// 无模型名的请求（模型列表等端点）传 None，分组不做过滤。
     pub async fn select_providers(
         &self,
         app_type: &str,
         session_key: Option<&str>,
+        request_model: Option<&str>,
     ) -> Result<Vec<Provider>, AppError> {
         let mut result = Vec::new();
         let mut total_providers = 0usize;
@@ -149,6 +152,7 @@ impl ProviderRouter {
                         &provider,
                         &all_providers,
                         session_key,
+                        request_model,
                         &mut result,
                         &mut selected_ids,
                         &mut total_providers,
@@ -184,6 +188,7 @@ impl ProviderRouter {
                         &current,
                         &all_providers,
                         session_key,
+                        request_model,
                         &mut result,
                         &mut selected_ids,
                         &mut total_providers,
@@ -239,6 +244,7 @@ impl ProviderRouter {
 
     /// 展开路由分组：成员线路（同端、非分组）按成员校验（存在/failover
     /// 支持/熔断器/与已选去重）后按分组自身策略排序，原地并入候选。
+    /// 分组配了模型模式且请求模型不匹配时整组跳过（该格作废）。
     #[allow(clippy::too_many_arguments)]
     async fn expand_pool(
         &self,
@@ -246,11 +252,20 @@ impl ProviderRouter {
         pool: &Provider,
         all_providers: &indexmap::IndexMap<String, Provider>,
         session_key: Option<&str>,
+        request_model: Option<&str>,
         result: &mut Vec<Provider>,
         selected_ids: &mut std::collections::HashSet<String>,
         total_providers: &mut usize,
         circuit_open_count: &mut usize,
     ) {
+        if !crate::services::route_pool::pool_matches_model(pool, request_model) {
+            log::debug!(
+                "[{app_type}] 路由分组 {} 跳过：模型 {:?} 不在其模型模式内",
+                pool.id,
+                request_model
+            );
+            return;
+        }
         let mut members: Vec<Provider> = Vec::new();
         for member_id in crate::services::route_pool::pool_member_ids(pool) {
             let Some(member) = all_providers.get(&member_id).cloned() else {
@@ -776,7 +791,7 @@ mod tests {
         db.add_to_failover_queue("claude", "b").unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
 
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "a");
@@ -809,7 +824,7 @@ mod tests {
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
 
         assert_eq!(providers.len(), 2);
         // 故障转移开启时：仅按队列顺序选择（忽略当前供应商）
@@ -841,7 +856,7 @@ mod tests {
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
 
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "b");
@@ -869,7 +884,7 @@ mod tests {
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let providers = ProviderRouter::new(db)
-            .select_providers("codex", None)
+            .select_providers("codex", None, None)
             .await
             .unwrap();
         assert_eq!(providers.len(), 1);
@@ -906,7 +921,7 @@ mod tests {
         db.update_proxy_config_for_app(config).await.unwrap();
 
         let providers = ProviderRouter::new(db)
-            .select_providers("codex", None)
+            .select_providers("codex", None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -955,7 +970,7 @@ mod tests {
             .await
             .unwrap();
 
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers.len(), 2);
 
         assert!(router.allow_provider_request("b", "claude").await.allowed);
@@ -1037,14 +1052,14 @@ mod tests {
         router.record_sticky("sess-1", "b").await;
 
         let providers = router
-            .select_providers("claude", Some("sess-1"))
+            .select_providers("claude", Some("sess-1"), None)
             .await
             .unwrap();
         assert_eq!(providers[0].id, "b");
 
         // 其他会话保持队列顺序
         let providers = router
-            .select_providers("claude", Some("sess-2"))
+            .select_providers("claude", Some("sess-2"), None)
             .await
             .unwrap();
         assert_eq!(providers[0].id, "a");
@@ -1084,7 +1099,7 @@ mod tests {
         }
 
         let router = ProviderRouter::new(db.clone());
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "b");
         assert_eq!(providers[1].id, "a");
     }
@@ -1115,7 +1130,7 @@ mod tests {
             let mut v = Vec::new();
             for _ in 0..4 {
                 v.push(
-                    router.select_providers("claude", None).await.unwrap()[0]
+                    router.select_providers("claude", None, None).await.unwrap()[0]
                         .id
                         .clone(),
                 );
@@ -1139,7 +1154,7 @@ mod tests {
             let mut v = Vec::new();
             for _ in 0..4 {
                 v.push(
-                    router.select_providers("claude", None).await.unwrap()[0]
+                    router.select_providers("claude", None, None).await.unwrap()[0]
                         .id
                         .clone(),
                 );
@@ -1152,7 +1167,7 @@ mod tests {
         // 权重 0 沉底：永不成为首选，但仍留在候选里兜底
         db.set_setting("routing_weight:a", "0").unwrap();
         let providers = ProviderRouter::new(db.clone())
-            .select_providers("claude", None)
+            .select_providers("claude", None, None)
             .await
             .unwrap();
         assert_eq!(providers[0].id, "b");
@@ -1181,7 +1196,7 @@ mod tests {
         }
 
         let router = ProviderRouter::new(db);
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "b");
         assert_eq!(providers[1].id, "a");
     }
@@ -1196,21 +1211,21 @@ mod tests {
         let router = ProviderRouter::new(db.clone());
         router.sink_provider("a").await;
 
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "b");
         assert_eq!(providers[2].id, "a");
         assert_eq!(router.sunk_provider_ids().await, vec!["a".to_string()]);
 
         // 手动解除后回到队首
         router.unrest_provider("a").await;
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "a");
         assert!(router.sunk_provider_ids().await.is_empty());
 
         // 开关 off 时沉底表不影响排序
         db.set_setting("routing_sink:claude", "off").unwrap();
         router.sink_provider("a").await;
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "a");
     }
 
@@ -1271,7 +1286,7 @@ mod tests {
         cache.put_codex_oauth("acct-c".to_string(), quota_with(100.0, 7200));
 
         let router = ProviderRouter::new(db).with_usage_cache(cache);
-        let providers = router.select_providers("codex", None).await.unwrap();
+        let providers = router.select_providers("codex", None, None).await.unwrap();
         assert_eq!(
             providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             vec!["lane-b", "lane-a", "key-x", "lane-c"]
@@ -1284,7 +1299,7 @@ mod tests {
         let _home = TempHome::new();
         let db = smart_codex_app().await;
         let providers = ProviderRouter::new(db)
-            .select_providers("codex", None)
+            .select_providers("codex", None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -1337,7 +1352,7 @@ mod tests {
         enable_failover(&db, "claude").await;
 
         let router = ProviderRouter::new(db);
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(
             providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             vec!["a", "b", "c"]
@@ -1364,7 +1379,7 @@ mod tests {
         enable_failover(&db, "claude").await;
 
         let router = ProviderRouter::new(db);
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(
             providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             vec!["a", "b"]
@@ -1392,8 +1407,8 @@ mod tests {
         enable_failover(&db, "claude").await;
 
         let router = ProviderRouter::new(db);
-        let first = router.select_providers("claude", None).await.unwrap();
-        let second = router.select_providers("claude", None).await.unwrap();
+        let first = router.select_providers("claude", None, None).await.unwrap();
+        let second = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(first[0].id, "a");
         assert_eq!(second[0].id, "b"); // 分组成员独立轮转
     }
@@ -1422,7 +1437,7 @@ mod tests {
             breaker.record_failure(false).await;
         }
 
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(
             providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             vec!["b"]
@@ -1448,10 +1463,128 @@ mod tests {
         // 与队列内展开语义一致）
 
         let router = ProviderRouter::new(db);
-        let providers = router.select_providers("claude", None).await.unwrap();
+        let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(
             providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             vec!["a", "b"]
         );
+    }
+
+    // ---------- 分组模型过滤（poolModels） ----------
+
+    fn pool_with_models(id: &str, members: &[&str], models: &[&str]) -> Provider {
+        let mut p = pool_provider(id, members, "order");
+        p.settings_config["poolModels"] = json!(models);
+        p
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_pool_model_mismatch_skips_to_next_lane() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        // 注意：队列顺序按 id 字典序兜底（无 sort_index），"zz" 前缀让兜底排在池后
+        for id in ["sonnet-a", "sonnet-b", "zz-cheap"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.save_provider(
+            "claude",
+            &pool_with_models(
+                "pool-sonnet",
+                &["sonnet-a", "sonnet-b"],
+                &["claude-sonnet*"],
+            ),
+        )
+        .unwrap();
+        db.add_to_failover_queue("claude", "pool-sonnet").unwrap();
+        db.add_to_failover_queue("claude", "zz-cheap").unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        // 命中的请求：池照常展开
+        let providers = router
+            .select_providers("claude", None, Some("claude-sonnet-4-5"))
+            .await
+            .unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["sonnet-a", "sonnet-b", "zz-cheap"]
+        );
+        // 不命中的请求：整组跳过，只剩后续队列成员
+        let providers = router
+            .select_providers("claude", None, Some("claude-haiku-4-5"))
+            .await
+            .unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["zz-cheap"]
+        );
+        // 无模型的请求（模型列表等端点）：分组不过滤，照常展开
+        let providers = router.select_providers("claude", None, None).await.unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["sonnet-a", "sonnet-b", "zz-cheap"]
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_pool_model_mismatch_errors_when_nothing_else() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider(
+            "claude",
+            &Provider::with_id("a".into(), "Pa".into(), json!({}), None),
+        )
+        .unwrap();
+        db.save_provider(
+            "claude",
+            &pool_with_models("pool-1", &["a"], &["claude-sonnet*"]),
+        )
+        .unwrap();
+        db.add_to_failover_queue("claude", "pool-1").unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        let err = router
+            .select_providers("claude", None, Some("gpt-5"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::NoProvidersConfigured));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_current_pool_model_mismatch_returns_empty() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider(
+            "claude",
+            &Provider::with_id("a".into(), "Pa".into(), json!({}), None),
+        )
+        .unwrap();
+        db.save_provider(
+            "claude",
+            &pool_with_models("pool-1", &["a"], &["claude-sonnet*"]),
+        )
+        .unwrap();
+        db.set_current_provider("claude", "pool-1").unwrap();
+        // 故障转移关闭 + 当前=带模型过滤的分组：不匹配 → 无可用线路
+
+        let router = ProviderRouter::new(db);
+        let err = router
+            .select_providers("claude", None, Some("claude-haiku-4-5"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::NoProvidersConfigured));
+        let providers = router
+            .select_providers("claude", None, Some("claude-sonnet-4-5"))
+            .await
+            .unwrap();
+        assert_eq!(providers[0].id, "a");
     }
 }

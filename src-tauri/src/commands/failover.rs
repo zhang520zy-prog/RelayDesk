@@ -568,6 +568,9 @@ pub struct RoutingViewRow {
     /// 路由分组行：成员线路名列表（非分组为空数组）
     #[serde(default)]
     pub pool_members: Vec<crate::services::route_pool::RoutePoolMemberView>,
+    /// 路由分组行：模型过滤模式（非分组为空数组）
+    #[serde(default)]
+    pub pool_models: Vec<String>,
     /// 分组内策略（非分组为 None）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pool_strategy: Option<String>,
@@ -691,7 +694,7 @@ pub async fn get_routing_view(
 
     let mut candidates = Vec::with_capacity(rows.len());
     for (pid, name) in rows {
-        let (pool_members, pool_strategy) = match all_providers.get(&pid) {
+        let (pool_members, pool_models, pool_strategy) = match all_providers.get(&pid) {
             Some(p) if p.is_route_pool() => (
                 crate::services::route_pool::pool_member_ids(p)
                     .into_iter()
@@ -704,9 +707,10 @@ pub async fn get_routing_view(
                         })
                     })
                     .collect(),
+                crate::services::route_pool::pool_models(p),
                 Some(crate::services::route_pool::pool_strategy(p)),
             ),
-            _ => (Vec::new(), None),
+            _ => (Vec::new(), Vec::new(), None),
         };
         let circuit = match &router {
             Some(r) => match r
@@ -738,6 +742,7 @@ pub async fn get_routing_view(
             provider_id: pid.clone(),
             provider_name: name,
             pool_members,
+            pool_models,
             pool_strategy,
             last_used_at: last_used.get(&pid).copied(),
         });
@@ -930,6 +935,7 @@ pub async fn update_route_pool(
     name: Option<String>,
     member_ids: Option<Vec<String>>,
     strategy: Option<String>,
+    models: Option<Vec<String>>,
 ) -> Result<crate::provider::Provider, String> {
     require_failover_app(&app_type)?;
     crate::services::route_pool::update_route_pool(
@@ -939,6 +945,7 @@ pub async fn update_route_pool(
         name.as_deref(),
         member_ids.as_deref(),
         strategy.as_deref(),
+        models.as_deref(),
     )
     .map_err(|e| e.to_string())
 }
@@ -986,6 +993,7 @@ pub async fn add_relay_group_to_pool(
         &pool_id,
         None,
         Some(&member_ids),
+        None,
         None,
     )
     .map_err(|e| e.to_string())?;

@@ -615,6 +615,7 @@ export const relayApi = {
       name?: string;
       memberIds?: string[];
       strategy?: string;
+      models?: string[];
     },
   ): Promise<void> {
     return await invoke("update_route_pool", {
@@ -623,6 +624,7 @@ export const relayApi = {
       name: patch.name ?? null,
       memberIds: patch.memberIds ?? null,
       strategy: patch.strategy ?? null,
+      models: patch.models ?? null,
     });
   },
 
@@ -853,6 +855,8 @@ export interface RoutingViewRow {
   isCurrent: boolean;
   /** 路由分组行的成员线路（非分组为空） */
   poolMembers?: { id: string; name: string }[];
+  /** 路由分组行的模型过滤模式（非分组为空） */
+  poolModels?: string[];
   /** 分组内策略（非分组 undefined） */
   poolStrategy?: string;
   /** 该线路最后一次实际处理请求的时间（秒）；从未服务过为 undefined */
@@ -864,6 +868,8 @@ export interface RoutePoolView {
   name: string;
   strategy: string;
   members: { id: string; name: string }[];
+  /** 模型匹配模式（* 通配，小写）；空=承接所有模型 */
+  models: string[];
   inQueue: boolean;
 }
 

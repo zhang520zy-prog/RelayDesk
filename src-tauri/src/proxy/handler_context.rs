@@ -82,6 +82,8 @@ impl RequestContext {
     /// * `app_type` - 应用类型
     /// * `tag` - 日志标签
     /// * `app_type_str` - 应用类型字符串
+    /// * `request_model_hint` - 模型名兜底来源（Gemini 模型在 URI 而非 body），
+    ///   仅当 body.model 缺失时使用；须在选择 Provider 前给出，路由分组按它过滤
     ///
     /// # Errors
     /// 返回 `ProxyError` 如果 Provider 选择失败
@@ -92,6 +94,7 @@ impl RequestContext {
         app_type: AppType,
         tag: &'static str,
         app_type_str: &'static str,
+        request_model_hint: Option<&str>,
     ) -> Result<Self, ProxyError> {
         let start_time = Instant::now();
 
@@ -110,10 +113,11 @@ impl RequestContext {
         let current_provider_id =
             crate::settings::get_current_provider(&app_type).unwrap_or_default();
 
-        // 从请求体提取模型名称
+        // 从请求体提取模型名称（Gemini 等模型在 URI 的走 hint 兜底）
         let request_model = body
             .get("model")
             .and_then(|m| m.as_str())
+            .or(request_model_hint)
             .unwrap_or("unknown")
             .to_string();
 
@@ -137,9 +141,11 @@ impl RequestContext {
         } else {
             None
         };
+        // 路由分组按请求模型过滤；"unknown"=无模型请求不过滤
+        let routing_model = (request_model != "unknown").then_some(request_model.as_str());
         let providers = state
             .provider_router
-            .select_providers(app_type_str, sticky_key)
+            .select_providers(app_type_str, sticky_key, routing_model)
             .await
             .map_err(|e| match e {
                 crate::error::AppError::AllProvidersCircuitOpen => {
@@ -180,21 +186,6 @@ impl RequestContext {
             optimizer_config,
             copilot_optimizer_config,
         })
-    }
-
-    /// 从 URI 提取模型名称（Gemini 专用）
-    ///
-    /// Gemini API 的模型名称在 URI 中，格式如：
-    /// `/v1beta/models/gemini-pro:generateContent`
-    pub fn with_model_from_uri(mut self, uri: &axum::http::Uri) -> Self {
-        // 用 path() 而不是 path_and_query()：模型名必须从路径段中解析，
-        // 否则 GET /v1beta/models/<id>?key=... 会把 query 拼到 request_model 上。
-        let endpoint = uri.path();
-
-        self.request_model =
-            extract_gemini_model_from_path(endpoint).unwrap_or_else(|| "unknown".to_string());
-
-        self
     }
 
     /// 创建 RequestForwarder

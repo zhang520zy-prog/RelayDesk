@@ -29,6 +29,8 @@ pub struct RoutePoolView {
     pub name: String,
     pub strategy: String,
     pub members: Vec<RoutePoolMemberView>,
+    /// 模型匹配模式（glob `*`，大小写不敏感）。空列表=承接所有模型。
+    pub models: Vec<String>,
     pub in_queue: bool,
 }
 
@@ -58,6 +60,78 @@ pub fn pool_strategy(provider: &Provider) -> String {
         .and_then(|v| v.as_str())
         .unwrap_or("order")
         .to_string()
+}
+
+/// 分组的模型匹配模式列表（settings_config.poolModels）。
+/// 已存小写形式；空列表=不限模型。
+pub fn pool_models(provider: &Provider) -> Vec<String> {
+    provider
+        .settings_config
+        .get("poolModels")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_lowercase()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 分组是否承接该请求模型：
+/// - 未配置模型模式 → 承接所有请求（向后兼容，也是默认形态）
+/// - 请求不带模型名（模型列表等只读端点）→ 所有分组都承接，
+///   否则纯分组队列会把 /v1/models 这类端点饿死
+/// - 带模型名 → 任一 glob 模式命中即承接（`*` 通配，大小写不敏感）
+pub fn pool_matches_model(provider: &Provider, request_model: Option<&str>) -> bool {
+    let patterns = pool_models(provider);
+    if patterns.is_empty() {
+        return true;
+    }
+    let Some(model) = request_model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return true;
+    };
+    let model = model.to_lowercase();
+    patterns.iter().any(|p| glob_match(p, &model))
+}
+
+/// `*` 通配的锚定 glob 匹配（无 `*` 即精确匹配）。双方须已小写化。
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut star_t = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// 清洗模型模式：trim、转小写、去空、按序去重。
+fn sanitize_models(models: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    models
+        .iter()
+        .map(|m| m.trim().to_lowercase())
+        .filter(|m| !m.is_empty())
+        .filter(|m| seen.insert(m.clone()))
+        .collect()
 }
 
 pub fn create_route_pool(db: &Database, app_type: &str, name: &str) -> Result<Provider, AppError> {
@@ -115,6 +189,7 @@ pub fn update_route_pool(
     name: Option<&str>,
     member_ids: Option<&[String]>,
     strategy: Option<&str>,
+    models: Option<&[String]>,
 ) -> Result<Provider, AppError> {
     let mut pool = db
         .get_provider_by_id(pool_id, app_type)?
@@ -137,6 +212,9 @@ pub fn update_route_pool(
             return Err(AppError::Message(format!("未知分组策略: {strategy}")));
         }
         pool.settings_config["poolStrategy"] = json!(strategy);
+    }
+    if let Some(models) = models {
+        pool.settings_config["poolModels"] = json!(sanitize_models(models));
     }
     db.save_provider(app_type, &pool)?;
 
@@ -166,6 +244,7 @@ pub fn list_route_pools(db: &Database, app_type: &str) -> Result<Vec<RoutePoolVi
             id: p.id.clone(),
             name: p.name.clone(),
             strategy: pool_strategy(p),
+            models: pool_models(p),
             members: pool_member_ids(p)
                 .into_iter()
                 .filter_map(|id| {
@@ -207,6 +286,7 @@ mod tests {
             None,
             Some(&["a".into(), "b".into(), "a".into()]), // 重复成员去重
             Some("rotate"),
+            None,
         )
         .unwrap();
         assert_eq!(pool_member_ids(&updated), vec!["a", "b"]);
@@ -238,16 +318,97 @@ mod tests {
             None,
             Some(&[pool_b.id.clone()]),
             None,
+            None,
+        )
+        .is_err());
+        assert!(update_route_pool(
+            &db,
+            "claude",
+            &pool_a.id,
+            None,
+            Some(&["g1".into()]),
+            None,
+            None,
         )
         .is_err());
         assert!(
-            update_route_pool(&db, "claude", &pool_a.id, None, Some(&["g1".into()]), None,)
-                .is_err()
+            update_route_pool(&db, "claude", &pool_a.id, None, None, Some("bogus"), None,).is_err()
         );
-        assert!(update_route_pool(&db, "claude", &pool_a.id, None, None, Some("bogus"),).is_err());
         // 非分组 id 不能走分组更新/删除
         db.save_provider("claude", &lane("plain")).unwrap();
-        assert!(update_route_pool(&db, "claude", "plain", None, None, None).is_err());
+        assert!(update_route_pool(&db, "claude", "plain", None, None, None, None).is_err());
         assert!(delete_route_pool(&db, "claude", "plain").is_err());
+    }
+
+    #[test]
+    fn pool_models_sanitized_and_matched() {
+        let db = Database::memory().unwrap();
+        let pool = create_route_pool(&db, "claude", "M").unwrap();
+
+        let updated = update_route_pool(
+            &db,
+            "claude",
+            &pool.id,
+            None,
+            None,
+            None,
+            Some(&[
+                "  Claude-Sonnet* ".into(),
+                "gpt-5".into(),
+                "claude-sonnet*".into(), // 大小写归一后重复 → 去重
+                "   ".into(),            // 纯空白 → 丢弃
+            ]),
+        )
+        .unwrap();
+        assert_eq!(pool_models(&updated), vec!["claude-sonnet*", "gpt-5"]);
+
+        assert!(pool_matches_model(&updated, Some("claude-sonnet-4-5")));
+        assert!(pool_matches_model(&updated, Some("CLAUDE-SONNET-4-5")));
+        assert!(pool_matches_model(&updated, Some("gpt-5")));
+        assert!(!pool_matches_model(&updated, Some("gpt-5-codex"))); // 无通配=精确
+        assert!(!pool_matches_model(&updated, Some("claude-haiku")));
+        // 不带模型的请求（模型列表等只读端点）所有分组都承接
+        assert!(pool_matches_model(&updated, None));
+        assert!(pool_matches_model(&updated, Some("  ")));
+    }
+
+    #[test]
+    fn empty_model_list_matches_everything() {
+        let db = Database::memory().unwrap();
+        let pool = create_route_pool(&db, "claude", "M").unwrap();
+        assert!(pool_models(&pool).is_empty());
+        assert!(pool_matches_model(&pool, Some("claude-haiku")));
+        assert!(pool_matches_model(&pool, None));
+
+        // 显式清空 = 回到承接所有模型
+        let updated = update_route_pool(
+            &db,
+            "claude",
+            &pool.id,
+            None,
+            None,
+            None,
+            Some(&["sonnet".into()]),
+        )
+        .unwrap();
+        assert!(!pool_matches_model(&updated, Some("haiku")));
+        let cleared =
+            update_route_pool(&db, "claude", &pool.id, None, None, None, Some(&[])).unwrap();
+        assert!(pool_matches_model(&cleared, Some("haiku")));
+    }
+
+    #[test]
+    fn glob_match_semantics() {
+        assert!(glob_match("*", "anything"));
+        assert!(glob_match("sonnet", "sonnet"));
+        assert!(!glob_match("sonnet", "claude-sonnet"));
+        assert!(glob_match("sonnet*", "sonnet-4-5"));
+        assert!(glob_match("*sonnet*", "claude-sonnet-4-5"));
+        assert!(glob_match("claude-*-4-5", "claude-sonnet-4-5"));
+        assert!(!glob_match("claude-*-4-5", "claude-sonnet-4-6"));
+        assert!(glob_match("gpt-*-codex", "gpt-5-codex"));
+        assert!(!glob_match("gpt-*-codex", "gpt-5"));
+        assert!(glob_match("a**b", "axb")); // 连续通配
+        assert!(!glob_match("abc", "abcd"));
     }
 }
