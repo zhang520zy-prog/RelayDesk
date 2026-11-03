@@ -690,11 +690,27 @@ pub async fn get_routing_view(
         });
     }
 
+    // 「策略生效」按展开后的有效线路数判定：队列一格若是分组，
+    // 贡献的是它的成员数而不是 1——否则"队列=[三分组]"会误报未生效。
+    let effective_lanes: usize = candidates
+        .iter()
+        .map(|row| {
+            if row.pool_strategy.is_some() {
+                row.pool_members.len()
+            } else if all_providers.contains_key(&row.provider_id) {
+                1
+            } else {
+                // provider 已删除的失效队列项不算线路
+                0
+            }
+        })
+        .sum();
+
     Ok(RoutingView {
         strategy,
         sink_enabled,
         failover_enabled,
-        strategy_active: failover_enabled && candidates.len() >= 2,
+        strategy_active: failover_enabled && effective_lanes >= 2,
         candidates,
     })
 }

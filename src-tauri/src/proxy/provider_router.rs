@@ -228,6 +228,35 @@ impl ProviderRouter {
                     circuit_open_count += 1;
                 }
             }
+
+            // 队列是空的（或所有成员都被过滤掉）：退化为当前供应商，
+            // 而不是让"开关开了但队列空"这个可达状态灭掉全部请求。
+            // 能走到这里说明 current 本身就是可转移线路（不可转移的已
+            // 在上一分支单独处理）。
+            if total_providers == 0 {
+                match current_provider {
+                    Some(current) if current.is_route_pool() => {
+                        let mut fallback_ids = std::collections::HashSet::new();
+                        self.expand_pool(
+                            app_type,
+                            &current,
+                            &all_providers,
+                            session_key,
+                            request_model,
+                            &mut result,
+                            &mut fallback_ids,
+                            &mut total_providers,
+                            &mut circuit_open_count,
+                        )
+                        .await;
+                    }
+                    Some(current) => {
+                        total_providers = 1;
+                        result.push(current);
+                    }
+                    None => {}
+                }
+            }
         } else {
             // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
             if let Some(current) = current_provider {
@@ -1637,5 +1666,86 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(providers[0].id, "a");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_failover_on_empty_queue_falls_back_to_current() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider(
+            "claude",
+            &Provider::with_id("a".into(), "Pa".into(), json!({}), None),
+        )
+        .unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        // 队列完全为空（用户手动移除了所有入队项）
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        let providers = router.select_providers("claude", None, None).await.unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, "a");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_failover_on_dead_queue_falls_back_to_current() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider(
+            "claude",
+            &Provider::with_id("a".into(), "Pa".into(), json!({}), None),
+        )
+        .unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        // 队列只有一条"幽灵"项（provider 已被删除）
+        db.add_to_failover_queue("claude", "ghost").unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        let providers = router.select_providers("claude", None, None).await.unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, "a");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_failover_on_empty_queue_expands_current_pool() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["m1", "m2"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        let pool =
+            crate::services::route_pool::create_route_pool(db.as_ref(), "claude", "分组").unwrap();
+        crate::services::route_pool::update_route_pool(
+            db.as_ref(),
+            "claude",
+            &pool.id,
+            None,
+            Some(&["m1".to_string(), "m2".to_string()]),
+            None,
+            None,
+        )
+        .unwrap();
+        // 当前供应商=分组本体；update_route_pool 已把分组入队，这里再移出模拟空队列
+        db.remove_from_failover_queue("claude", &pool.id).unwrap();
+        db.set_current_provider("claude", &pool.id).unwrap();
+        crate::settings::set_current_provider(&crate::app_config::AppType::Claude, Some(&pool.id))
+            .unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        let providers = router.select_providers("claude", None, None).await.unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["m1", "m2"],
+            "空队列 + 当前=分组时应展开成员而不是全灭"
+        );
     }
 }

@@ -115,3 +115,10 @@
 - i18n failoverToggleHint 改为"未接管时自动完成接管"，不再要求用户手动两步
 - 验证：Rust lib 3025/3025（+4：无接管自动接管+切P1/无live失败不留半开/已接管幂等/池P1不写备份）、integration 全绿、vitest routingPage 7/7、tsc/prettier/fmt 干净
 - 坑：set_takeover_for_app 是无条件前置 start() 的幂等入口，别再加 enabled 标志判断绕过它；分组是虚拟线路无凭据，任何把 provider.settings_config 落到 live/备份的路径都要对 is_route_pool 设防
+
+## 2026-11-03 21:35 — 路由语义修正：空队列回退 + 策略生效按展开线路计数
+- 用户反馈暴露两处语义 bug：①「策略未生效：需队列 ≥2 家」按队列格数算——队列=[三分组] 展开实为 3 线路却误报未生效；② 故障转移开 + 空队列（手动移除全部入队项可达）→ select_providers 直接 NoProvidersConfigured，所有请求全灭
+- 修复：strategy_active 按展开后有效线路数判定（分组格贡献成员数，provider 已删的失效项计 0）；select_providers 故障转移分支在 total_providers==0 时退化到当前供应商路径（当前=分组时照常展开），不再全灭——语义与"关闭故障转移"一致
+- 文案：strategyInactiveHint/routingPageHint 改为"有效线路 ≥2 条"（不再说队列 ≥2 家，分组一格=多条线路）
+- 概念备忘（用户困惑点）：应用=静态绑定单线；队列=故障转移轮候表（格）；分组=打包一格的路由单元，轮到它时按组内策略展开成员。update_route_pool 有成员即自动入队，"加入队列"态=手动移除过
+- 测试：+3（空队列回退当前/幽灵队列项回退/空队列+当前=分组展开成员）；router 27/27、failover 8/8 全绿
