@@ -175,6 +175,26 @@ describe("RoutingPage queue management", () => {
     );
   });
 
+  it("shows an activation status line when failover is on", async () => {
+    render(<RoutingPage />, { wrapper });
+    // claudeView：failover 开、p1 今日 3 次 → 激活态 + 展开线路数 2
+    expect(
+      await screen.findByText(/已激活 · 线路 2 条 · 今日 3 次/),
+    ).toBeInTheDocument();
+  });
+
+  it("shows waiting state when failover is on with no traffic", async () => {
+    server.use(
+      post("get_routing_view", async () =>
+        HttpResponse.json({ ...claudeView, candidates: [] }),
+      ),
+    );
+    render(<RoutingPage />, { wrapper });
+    // mock 对所有应用卡生效，多张卡渲染同一状态行
+    const rows = await screen.findAllByText(/已开启 · 线路 0 条/);
+    expect(rows.length).toBeGreaterThan(0);
+  });
+
   it("labels relay-group lanes with a group badge", async () => {
     server.use(
       post("get_routing_view", async ({ request }) => {

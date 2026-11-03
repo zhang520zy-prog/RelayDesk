@@ -233,6 +233,17 @@
   padding-bottom: 2px;
 }
 
+.rd-route-live__status {
+  margin: 0 0 2px;
+  padding: 0 0 2px 24px;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+
+.rd-route-live__status--on {
+  color: var(--rd-accent, #22c55e);
+}
+
 .rd-route-live__row {
   display: flex;
   align-items: center;

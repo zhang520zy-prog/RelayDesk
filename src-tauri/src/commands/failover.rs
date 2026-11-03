@@ -479,6 +479,25 @@ pub async fn unrest_provider(
     provider_id: String,
 ) -> Result<(), String> {
     if let Some(router) = state.proxy_service.provider_router().await {
+        // 传入的是分组 id 时解除其全部成员的沉底——沉底键是成员线路 id，
+        // 分组自身 id 永远不会出现在沉底表里。命令不带 app_type，
+        // 跨应用找一次分组行（provider id 全局唯一）。
+        let member_ids = crate::app_config::AppType::all()
+            .filter(|app| app.supports_local_proxy())
+            .find_map(|app| {
+                state
+                    .db
+                    .get_provider_by_id(&provider_id, app.as_str())
+                    .ok()
+                    .flatten()
+                    .filter(|p| p.is_route_pool())
+                    .map(|p| crate::services::route_pool::pool_member_ids(&p))
+            });
+        if let Some(ids) = member_ids {
+            for id in ids {
+                router.unrest_provider(&id).await;
+            }
+        }
         router.unrest_provider(&provider_id).await;
     }
     Ok(())
@@ -688,6 +707,71 @@ pub async fn get_routing_view(
             pool_strategy,
             last_used_at: last_used.get(&pid).copied(),
         });
+    }
+
+    // 分组行的实况聚合：请求日志按实际服务的成员线路 id 记录，
+    // 分组自身 id 永远没有日志——不聚合的话分组行永远是死读数
+    // （今日 0 次 / 无最近用时 / 无延迟成功率）。
+    for row in &mut candidates {
+        if row.pool_strategy.is_none() {
+            continue;
+        }
+        let member_ids: Vec<&str> = row.pool_members.iter().map(|m| m.id.as_str()).collect();
+        if member_ids.is_empty() {
+            continue;
+        }
+        row.today_requests = member_ids
+            .iter()
+            .map(|id| counts.get(*id).copied().unwrap_or(0))
+            .sum();
+        row.last_used_at = member_ids
+            .iter()
+            .filter_map(|id| last_used.get(*id).copied())
+            .max();
+        // 延迟/成功率按成员请求数加权
+        let mut lat_weighted = 0u64;
+        let mut lat_n = 0u64;
+        let mut ok_weighted = 0f64;
+        let mut ok_n = 0u64;
+        for id in &member_ids {
+            if let Some(s) = stats.iter().find(|s| s.provider_id == *id) {
+                let n = s.request_count.max(0) as u64;
+                lat_weighted = lat_weighted.saturating_add(s.avg_latency_ms.saturating_mul(n));
+                lat_n += n;
+                if n > 0 {
+                    ok_weighted += s.success_rate as f64 * n as f64;
+                    ok_n += n;
+                }
+            }
+        }
+        row.avg_latency_ms = (lat_n > 0).then_some(lat_weighted / lat_n);
+        row.success_rate = (ok_n > 0).then_some((ok_weighted / ok_n as f64) as f32);
+        // 熔断聚合：全部成员断开才算整组断开；任一成员降级则显示半开
+        if let Some(r) = &router {
+            let mut open = 0usize;
+            let mut half = 0usize;
+            for id in &member_ids {
+                match r
+                    .get_circuit_breaker_stats(id, &app_type)
+                    .await
+                    .map(|s| s.state)
+                {
+                    Some(crate::proxy::circuit_breaker::CircuitState::Open) => open += 1,
+                    Some(crate::proxy::circuit_breaker::CircuitState::HalfOpen) => half += 1,
+                    _ => {}
+                }
+            }
+            row.circuit = if open == member_ids.len() {
+                "open"
+            } else if open + half > 0 {
+                "half_open"
+            } else {
+                "closed"
+            }
+            .to_string();
+        }
+        // 沉底按成员判定：全部成员沉底才视为整组沉底
+        row.sunk = member_ids.iter().all(|id| sunk.contains(*id));
     }
 
     // 「策略生效」按展开后的有效线路数判定：队列一格若是分组，

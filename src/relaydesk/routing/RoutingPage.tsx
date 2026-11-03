@@ -122,6 +122,14 @@ function AppRoutingCard({ app }: { app: string }) {
     0,
     ...(view?.candidates ?? []).map((c) => c.lastUsedAt ?? 0),
   );
+  const laneCount = (view?.candidates ?? []).reduce(
+    (n, c) => n + (c.poolStrategy != null ? (c.poolMembers?.length ?? 0) : 1),
+    0,
+  );
+  const todayTotal = (view?.candidates ?? []).reduce(
+    (n, c) => n + c.todayRequests,
+    0,
+  );
   const fmtTime = (ts: number) => {
     const d = new Date(ts * 1000);
     return `${String(d.getHours()).padStart(2, "0")}:${String(
@@ -164,6 +172,22 @@ function AppRoutingCard({ app }: { app: string }) {
               {t("failoverToggle")}
             </label>
           </div>
+          {view.failoverEnabled && (
+            <p
+              className={`rd-route-live__status${todayTotal > 0 ? " rd-route-live__status--on" : ""}`}
+            >
+              {todayTotal > 0
+                ? `${t("routingStatusActive", {
+                    lanes: laneCount,
+                    count: todayTotal,
+                  })}${
+                    newestUsedAt > 0
+                      ? ` · ${t("routingStatusLastAt", { time: fmtTime(newestUsedAt) })}`
+                      : ""
+                  }`
+                : t("routingStatusWaiting", { lanes: laneCount })}
+            </p>
+          )}
           {actionError && (
             <p className="rd-routing-error" role="alert">
               {actionError}
