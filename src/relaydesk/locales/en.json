@@ -768,6 +768,7 @@
   "routingStatusWaiting": "On · {{lanes}} lanes · awaiting first request",
   "recentRequests": "Recent requests",
   "recentRequestVia": "via {{model}}",
+  "routingTakeoverNote": "Routing active · queue decides upstream; the applied provider is only the empty-queue fallback",
   "circuit_closed": "Circuit closed (healthy)",
   "circuit_half_open": "Half-open (probing)",
   "circuit_open": "Circuit open",

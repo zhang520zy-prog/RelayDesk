@@ -768,6 +768,7 @@
   "routingStatusWaiting": "已开启 · 线路 {{lanes}} 条 · 等待首个请求",
   "recentRequests": "最近请求",
   "recentRequestVia": "经 {{model}}",
+  "routingTakeoverNote": "路由接管中 · 上游由队列决定，模型中心的应用选择仅作空队列回退",
   "circuit_closed": "熔断器关闭（正常）",
   "circuit_half_open": "半开（试探中）",
   "circuit_open": "熔断中",

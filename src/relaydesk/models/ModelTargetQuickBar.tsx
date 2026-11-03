@@ -192,6 +192,11 @@ export function ModelTargetQuickBar({
           </label>
         </>
       )}
+      {view?.failoverEnabled && (
+        <p className="rd-route-live__status rd-route-live__status--on">
+          {t("routingTakeoverNote")}
+        </p>
+      )}
       {view != null && view.candidates.length > 0 && (
         <div className="rd-route-live" aria-label={t("routingLive")}>
           {!view.strategyActive && (
