@@ -71,3 +71,22 @@
 - B 最近使用：复用 proxy_request_logs（不建新表）——DAO get_provider_last_used（MAX(created_at) GROUP BY provider_id）→ RoutingViewRow.last_used_at → 行内 HH:MM:SS，最新行"最近 HH:MM:SS"高亮；AppRoutingCard 每 5s 轻量轮询 getRoutingView
 - 语义边界：日志只记完成的请求，标"最近使用"不宣称"正在处理"
 - 验证：route_pool 2/2、vitest 228/228、tsc/prettier/fmt 干净；全 lib 编译过（3027 测试二进制）
+
+## 2026-11-03 19:35 — 分组卡两态锁定 + 指派页分组 chip（94fec0b8 / 本提交）
+- 用户反馈：分组卡"已入队"后编辑控件仍常显，无确认/锁定态 → 改两态：默认纯展示（组名/策略文本/成员 chip 无×），「编辑」进编辑态才出现改名/策略/成员增删/添加下拉，「完成」回锁定态；新建分组直接进编辑态。成员增删仍即改即存，「完成」语义=锁定非延迟保存（如实）
+- 指派页打通（progress 挂着的第二步）：ToolGroupRow 末尾渲染该端 RoutePoolView chip（is-pool 样式 teal 左条+组·N 徽标+成员名 tooltip），只读；GroupRouting 挂载时对 targetIds 逐端 listRoutePools
+- 验证：Rust 全量 3015/3015（14 ignored）、vitest 228/228、tsc、prettier 干净
+- 待办：模型级路由（pool 按 model 名匹配，大工程）；PAT 登录路径用户决定仍挂起
+
+## 2026-11-03 19:45 — 会话交接（新会话从这里读）
+- 仓库：/Users/ilaohuyo/Documents/projects/RelayDesk/cc-switch，分支 devin/ui-motion-logo
+- 运行态：pnpm dev:beta 后台跑着（vite :3000 + target/debug/relaydesk，beta 配置 ~/.relaydesk-beta）；前端热更新、Rust 改动自动重编译
+- 最新验证基线：Rust 3015/3015（14 ignored）、vitest 228/228、tsc、prettier、cargo fmt 全绿
+- 长命令注意：cargo build/test ~40s 会撞 exec 10s idle 线——调 exec 时直接传 timeout≥180000ms 同步等待，减少回合边界
+- 当前里程碑（路由分组线全部交付）：ee871c71 池本体 → 0e33b9fd 中转分组直接进池 → f5ba31a0 自动入队+last_used_at 实况 → 94fec0b8 分组卡两态 → 1079e278 指派页分组 chip
+- 待办（按优先级）：
+  1. 模型级路由：pool 按请求 model 名匹配分组，需转发器解析请求体，工程量大（用户表示过想要）
+  2. PAT 登录路径：登录页已有"访问令牌登录"入口，vault 持 PAT 免疫 web 互踢——等用户确认走一遍
+  3. 非 user_self 端点 Set-Cookie 不回写 vault（残留洞，投机性大重构，低优先）
+  4. ~/.codex/config.toml 的 [model_providers.custom] 别名：迁移功能跑过后可删，过渡残留
+- 坑速查：claude seed circuit_threshold=8；usize::MAX 不可做 JS 哨兵；relay::service 私有走 crate::relay::RelayService；zstd 流不可 seek 需全量解压
