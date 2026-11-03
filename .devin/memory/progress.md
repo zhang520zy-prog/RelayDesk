@@ -22,6 +22,13 @@
 - 待办：前端 relay.ts apiKeys + 弹窗多行 key textarea + 行内 key 数徽标；后端测试（物化/幂等/收缩）；全量验证提交
 - 登录页拥挤已修（链接单行居中，polish.css）
 
+## 2026-11-03 15:15 — 多key完成（逐条管理式）+ 圆角图标 + refresh死亡裁决
+- refresh 死因（日志实证，非推断）：11-02 17:25/17:30 refresh 成功写 vault；11-03 14:56 refresh 端点本身 401 → 服务端 session 被站方杀掉（存活 <21h）。客户端链路已修对；剩 `groups()`/`pricing()` 等端点 Set-Cookie 未回写属残留洞；定制 new-api 的耐久路径=访问令牌 PAT 登录。待问用户：期间有无浏览器/正式版并发登录（互踢嫌疑）
+- 多 key 落地（用户否决 textarea 方案→改 magpie 逐条管理）：主 key 单行 + 附加 key 列表（每条独立掩码/显隐/删除，整批粘贴自动拆分去重）；`sync_universal_to_app` 主线路 id 不变、附加 `-kN`，名 `name · keyN·尾4`；收缩清 stale、删除级联、故障转移开入队尾
+- 图标：icon-source.png 圆角化（半径 229/1024 ≈ macOS squircle）→ `tauri icon` 全量重生成（icns/ico/png 全平台）；iOS 用方形备份重生成并剥 alpha（App Store 禁透明）；备份保留 icon-source-square.bak.png
+- 验证：Rust 3003/3003（+universal 物化/收缩/入队/级联 15/15）、vitest 225、tsc、prettier、fmt 干净
+- "凭证消失"裁决：DB/settings 数据在（claude-test、opus5.5-Kiro），非删除——是凭据页在 session 失效时取不到站点 API key 列表，同源问题
+
 ## 2026-11-02 早前 — 本日已提交
 - d3c6ebf3 codex 账号线路 + smart 额度策略（2999 Rust/225 vitest）
 - fa746b0b 恢复被拒→密码表单自动展开+预填

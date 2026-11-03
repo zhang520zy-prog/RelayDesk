@@ -805,6 +805,8 @@ export interface UniversalProvider {
   apps: UniversalProviderApps;
   baseUrl: string;
   apiKey: string;
+  /** 附加 key（第 2..N 把）；apiKey 为首 key。多 key 时每把物化一条路由线路 */
+  apiKeys?: string[];
   models?: {
     claude?: { model?: string; modelList?: string[] };
     codex?: { model?: string };

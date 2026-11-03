@@ -727,6 +727,10 @@ pub struct UniversalProvider {
     /// API 密钥
     #[serde(rename = "apiKey")]
     pub api_key: String,
+    /// 附加 API 密钥（多 key 池）：api_key 为首 key，这里存第 2..N 把。
+    /// 同步时按 all_keys() 物化为多条子线路参与路由轮换。
+    #[serde(rename = "apiKeys", default, skip_serializing_if = "Vec::is_empty")]
+    pub api_keys: Vec<String>,
     /// 各应用的模型配置
     #[serde(default)]
     pub models: UniversalProviderModels,
@@ -773,6 +777,7 @@ impl UniversalProvider {
             apps: UniversalProviderApps::default(),
             base_url,
             api_key,
+            api_keys: Vec::new(),
             models: UniversalProviderModels::default(),
             website_url: None,
             notes: None,
@@ -782,6 +787,21 @@ impl UniversalProvider {
             created_at: Some(chrono::Utc::now().timestamp_millis()),
             sort_index: None,
         }
+    }
+
+    /// 全部 key（首 key + 附加 key），去空白去重，保持顺序
+    pub fn all_keys(&self) -> Vec<String> {
+        let mut keys = Vec::with_capacity(self.api_keys.len() + 1);
+        if !self.api_key.trim().is_empty() {
+            keys.push(self.api_key.trim().to_string());
+        }
+        for k in &self.api_keys {
+            let k = k.trim();
+            if !k.is_empty() && !keys.iter().any(|x| x == k) {
+                keys.push(k.to_string());
+            }
+        }
+        keys
     }
 
     /// 生成 Claude 供应商配置

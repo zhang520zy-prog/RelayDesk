@@ -4670,6 +4670,100 @@ wire_api = "responses"
 
     #[test]
     #[serial]
+    fn sync_universal_to_app_materializes_each_key_as_lane() {
+        with_test_home(|state, _home| {
+            let mut universal = UniversalProvider::new(
+                "keys".into(),
+                "KeyPool".into(),
+                "custom".into(),
+                "https://api.example".into(),
+                "sk-primary".into(),
+            );
+            universal.apps.claude = true;
+            universal.api_keys = vec!["sk-second".into(), "sk-third".into()];
+            state.db.save_universal_provider(&universal).unwrap();
+            ProviderService::sync_universal_to_app(state, &universal.id, AppType::Claude).unwrap();
+
+            let get = |id: &str| state.db.get_provider_by_id(id, "claude").unwrap();
+            let base = get("universal-claude-keys").unwrap();
+            let k2 = get("universal-claude-keys-k2").unwrap();
+            let k3 = get("universal-claude-keys-k3").unwrap();
+            assert_eq!(
+                base.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+                "sk-primary"
+            );
+            assert_eq!(
+                k2.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+                "sk-second"
+            );
+            assert_eq!(
+                k3.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+                "sk-third"
+            );
+            assert!(k2.name.contains("key2"), "lane named with key index");
+            // 收缩：去掉第三把 key，再同步应清掉 -k3 而不动其余
+            universal.api_keys = vec!["sk-second".into()];
+            state.db.save_universal_provider(&universal).unwrap();
+            ProviderService::sync_universal_to_app(state, &universal.id, AppType::Claude).unwrap();
+            assert!(get("universal-claude-keys-k3").is_none());
+            assert!(get("universal-claude-keys-k2").is_some());
+            // 单 key 时恢复无名后缀/无 -kN 线路
+            universal.api_keys = vec![];
+            state.db.save_universal_provider(&universal).unwrap();
+            ProviderService::sync_universal_to_app(state, &universal.id, AppType::Claude).unwrap();
+            assert_eq!(get("universal-claude-keys").unwrap().name, "KeyPool");
+            assert!(get("universal-claude-keys-k2").is_none());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn sync_universal_key_lanes_enqueue_when_failover_on() {
+        with_test_home(|state, _home| {
+            let mut universal = UniversalProvider::new(
+                "keyq".into(),
+                "KeyQ".into(),
+                "custom".into(),
+                "https://api.example".into(),
+                "sk-a".into(),
+            );
+            universal.apps.claude = true;
+            universal.api_keys = vec!["sk-b".into()];
+            state.db.save_universal_provider(&universal).unwrap();
+            state.db.set_proxy_flags_sync("claude", true, true).unwrap();
+            ProviderService::sync_universal_to_app(state, &universal.id, AppType::Claude).unwrap();
+
+            let queue = state.db.get_failover_queue("claude").unwrap();
+            let ids: Vec<&str> = queue.iter().map(|i| i.provider_id.as_str()).collect();
+            assert!(ids.contains(&"universal-claude-keyq"));
+            assert!(ids.contains(&"universal-claude-keyq-k2"));
+
+            // 删除统一供应商 → 全部 key 线路级联清理
+            ProviderService::delete_universal(state, &universal.id).unwrap();
+            let remaining = state.db.get_all_providers("claude").unwrap();
+            assert!(remaining
+                .keys()
+                .all(|id| !id.starts_with("universal-claude-keyq")));
+        });
+    }
+
+    #[test]
+    fn universal_all_keys_dedupes_and_trims() {
+        let mut u = UniversalProvider::new(
+            "k".into(),
+            "K".into(),
+            "custom".into(),
+            "https://x".into(),
+            " sk-a ".into(),
+        );
+        u.api_keys = vec![" sk-b ".into(), "sk-a".into(), "".into()];
+        assert_eq!(u.all_keys(), vec!["sk-a", "sk-b"]);
+        u.api_key = String::new();
+        assert_eq!(u.all_keys(), vec!["sk-b", "sk-a"]);
+    }
+
+    #[test]
+    #[serial]
     fn sync_universal_to_app_only_projects_requested_target() {
         with_test_home(|state, _home| {
             let mut universal = UniversalProvider::new(
@@ -7731,24 +7825,24 @@ impl ProviderService {
         // 删除统一供应商
         state.db.delete_universal_provider(id)?;
 
-        // 删除生成的子供应商
+        // 删除生成的子供应商（含多 key 物化的 -kN 线路）
         if let Some(p) = provider {
-            if p.apps.claude {
-                let claude_id = format!("universal-claude-{id}");
-                let _ = state.db.delete_provider("claude", &claude_id);
-            }
-            if p.apps.codex {
-                let codex_id = format!("universal-codex-{id}");
-                let _ = state.db.delete_provider("codex", &codex_id);
-            }
-            if p.apps.gemini {
-                let gemini_id = format!("universal-gemini-{id}");
-                let _ = state.db.delete_provider("gemini", &gemini_id);
-            }
-            if p.apps.grok {
-                // 子供应商 id 用工具短名 "grok"（to_grok_provider），不是 AppType 的 grokbuild
-                let grok_id = format!("universal-grok-{id}");
-                let _ = state.db.delete_provider("grokbuild", &grok_id);
+            for (app, base, enabled) in [
+                ("claude", format!("universal-claude-{id}"), p.apps.claude),
+                ("codex", format!("universal-codex-{id}"), p.apps.codex),
+                ("gemini", format!("universal-gemini-{id}"), p.apps.gemini),
+                ("grokbuild", format!("universal-grok-{id}"), p.apps.grok),
+            ] {
+                if !enabled {
+                    continue;
+                }
+                let _ = state.db.delete_provider(app, &base);
+                if let Ok(existing) = state.db.get_all_providers(app) {
+                    let prefix = format!("{base}-k");
+                    for child_id in existing.keys().filter(|k| k.starts_with(&prefix)) {
+                        let _ = state.db.delete_provider(app, child_id);
+                    }
+                }
             }
         }
 
@@ -7808,36 +7902,90 @@ impl ProviderService {
             .db
             .get_universal_provider(id)?
             .ok_or_else(|| AppError::Message(format!("统一供应商 {id} 不存在")))?;
-        let mut child = match app_type {
-            AppType::Claude => universal.to_claude_provider(),
-            AppType::Codex => universal.to_codex_provider(),
-            AppType::Gemini => universal.to_gemini_provider(),
-            AppType::GrokBuild => universal.to_grok_provider(),
-            _ => return Err(AppError::Message("relay.invalid_target".to_string())),
+
+        // 多 key 池：api_key + apiKeys 逐把物化为子线路（主线路 id 不变，
+        // 附加为 -k2/-k3）。key 为空时保持原有"单线路空 key"语义。
+        let keys = {
+            let keys = universal.all_keys();
+            if keys.is_empty() {
+                vec![String::new()]
+            } else {
+                keys
+            }
         };
-        let mut child = child
-            .take()
-            .ok_or_else(|| AppError::Message("relay.no_targets".to_string()))?;
+        let multi = keys.len() > 1;
+        let mut primary_id = String::new();
+        for (i, key) in keys.iter().enumerate() {
+            let mut keyed = universal.clone();
+            keyed.api_key = key.clone();
+            let mut child = match app_type {
+                AppType::Claude => keyed.to_claude_provider(),
+                AppType::Codex => keyed.to_codex_provider(),
+                AppType::Gemini => keyed.to_gemini_provider(),
+                AppType::GrokBuild => keyed.to_grok_provider(),
+                _ => return Err(AppError::Message("relay.invalid_target".to_string())),
+            };
+            let mut child = child
+                .take()
+                .ok_or_else(|| AppError::Message("relay.no_targets".to_string()))?;
+            if multi {
+                child.name = format!("{} · key{}·{}", universal.name, i + 1, Self::key_tail(key));
+                if i > 0 {
+                    child.id = format!("{}-k{}", child.id, i + 1);
+                }
+            }
 
-        if let Some(existing) = state.db.get_provider_by_id(&child.id, app_type.as_str())? {
-            let mut merged = existing.settings_config.clone();
-            Self::merge_json(&mut merged, &child.settings_config);
-            child.settings_config = merged;
-            child.meta = existing.meta;
-            child.created_at = existing.created_at;
-            child.sort_index = existing.sort_index;
+            if let Some(existing) = state.db.get_provider_by_id(&child.id, app_type.as_str())? {
+                let mut merged = existing.settings_config.clone();
+                Self::merge_json(&mut merged, &child.settings_config);
+                child.settings_config = merged;
+                child.meta = existing.meta;
+                child.created_at = existing.created_at;
+                child.sort_index = existing.sort_index;
+            }
+            state.db.save_provider(app_type.as_str(), &child)?;
+
+            let current = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
+            if current.as_deref() == Some(child.id.as_str()) {
+                // Relay applies own only the provider model projection. MCP lives in
+                // a separate maintenance domain; a malformed MCP file must not turn
+                // an already-successful live model write into a failed Relay result.
+                live::sync_live_for_provider_respecting_takeover(state, &app_type, &child)?;
+            }
+
+            // 故障转移已开时把缺失的 key 线路补入队尾（幂等，已在队列的跳过）。
+            if state.db.get_proxy_flags_sync(app_type.as_str()).1 {
+                if let Err(e) = state.db.add_to_failover_queue(app_type.as_str(), &child.id) {
+                    log::warn!("[Universal] key lane {} enqueue failed: {e}", child.id);
+                }
+            }
+            if i == 0 {
+                primary_id = child.id.clone();
+            }
         }
-        state.db.save_provider(app_type.as_str(), &child)?;
 
-        let current = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
-        if current.as_deref() == Some(child.id.as_str()) {
-            // Relay applies own only the provider model projection. MCP lives in
-            // a separate maintenance domain; a malformed MCP file must not turn
-            // an already-successful live model write into a failed Relay result.
-            live::sync_live_for_provider_respecting_takeover(state, &app_type, &child)?;
+        // key 数收缩：清掉超出当前 key 数的 -kN 子线路
+        let prefix = format!("{primary_id}-k");
+        if let Ok(existing) = state.db.get_all_providers(app_type.as_str()) {
+            for stale_id in existing.keys().filter(|pid| pid.starts_with(&prefix)) {
+                let suffix = &stale_id[prefix.len()..];
+                if suffix.parse::<usize>().is_ok_and(|n| n > keys.len()) {
+                    let _ = state.db.delete_provider(app_type.as_str(), stale_id);
+                }
+            }
         }
 
-        Ok(child.id)
+        Ok(primary_id)
+    }
+
+    /// key 尾号（线路名辨识用，不泄全文）：末 4 位，不足则全部
+    fn key_tail(key: &str) -> &str {
+        let k = key.trim();
+        if k.len() <= 4 {
+            k
+        } else {
+            &k[k.len() - 4..]
+        }
     }
 
     /// 递归合并 JSON：base 为底，patch 覆盖同名字段

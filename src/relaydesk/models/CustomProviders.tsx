@@ -9,6 +9,7 @@ import {
   Loader2,
   Plus,
   Trash2,
+  X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -177,6 +178,13 @@ function CustomProviderRow({
     <li className="rd-custom-provider">
       <div className="rd-custom-provider__meta">
         <strong>{provider.name}</strong>
+        {(provider.apiKeys?.length ?? 0) > 0 && (
+          <span className="rd-key-badge">
+            {t("providerKeyCount", {
+              count: (provider.apiKeys?.length ?? 0) + 1,
+            })}
+          </span>
+        )}
         <span className="rd-muted rd-mono">{provider.baseUrl}</span>
       </div>
       <div className="rd-custom-provider__apps">
@@ -226,6 +234,10 @@ function AddProviderDialog({
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
+  // 附加 key：逐条管理（首 key 在 apiKey 字段），保存时物化为独立路由线路
+  const [extraKeys, setExtraKeys] = useState<string[]>([]);
+  const [newKey, setNewKey] = useState("");
+  const [revealedKeys, setRevealedKeys] = useState<Set<number>>(new Set());
   const [model, setModel] = useState("");
   // 拉到的模型清单 → 多选（默认全选），勾选的写进 modelList 供 Desktop 菜单
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
@@ -258,7 +270,7 @@ function AddProviderDialog({
     mutationFn: async () => {
       const items = await universalApi.fetchProviderModels(
         baseUrl.trim().replace(/\/+$/, ""),
-        apiKey.trim(),
+        apiKey.trim() || extraKeys[0] || "",
       );
       return items.map((m) => m.id).filter(Boolean);
     },
@@ -299,7 +311,8 @@ function AddProviderDialog({
           grok: targets.includes("grok"),
         },
         baseUrl: baseUrl.trim().replace(/\/+$/, ""),
-        apiKey: apiKey.trim(),
+        apiKey: keys[0] ?? "",
+        apiKeys: keys.slice(1),
         models: {
           claude: targets.includes("claude")
             ? {
@@ -328,8 +341,27 @@ function AddProviderDialog({
     onSettled: () => setLocked(false),
   });
 
+  // key 池 = 主 key + 附加 key 列表
+  const keys = [apiKey.trim(), ...extraKeys].filter(Boolean);
+  const keyCount = keys.length;
   const valid =
-    name.trim() && baseUrl.trim() && apiKey.trim() && targets.length > 0;
+    name.trim() && baseUrl.trim() && keyCount > 0 && targets.length > 0;
+
+  const maskKey = (k: string) =>
+    k.length > 11 ? `${k.slice(0, 7)}…${k.slice(-4)}` : "••••";
+
+  const addKeys = (raw: string) => {
+    const parts = raw
+      .split(/[\n,;]+/)
+      .map((k) => k.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    setExtraKeys((cur) => {
+      const seen = new Set([apiKey.trim(), ...cur]);
+      return [...cur, ...parts.filter((k) => !seen.has(k))];
+    });
+    setNewKey("");
+  };
 
   return (
     <Dialog
@@ -408,6 +440,87 @@ function AddProviderDialog({
               </button>
             </div>
           </label>
+          {extraKeys.length > 0 && (
+            <ul className="rd-key-list">
+              {extraKeys.map((k, i) => (
+                <li key={i} className="rd-key-row">
+                  <span className="rd-key-row__idx">
+                    {t("providerKeyIndex", { n: i + 2 })}
+                  </span>
+                  <code className="rd-key-row__val">
+                    {revealedKeys.has(i) ? k : maskKey(k)}
+                  </code>
+                  <button
+                    type="button"
+                    className="rd-icon-btn"
+                    onClick={() =>
+                      setRevealedKeys((cur) => {
+                        const next = new Set(cur);
+                        if (next.has(i)) next.delete(i);
+                        else next.add(i);
+                        return next;
+                      })
+                    }
+                    aria-label={
+                      revealedKeys.has(i) ? t("hideKey") : t("showKey")
+                    }
+                    title={revealedKeys.has(i) ? t("hideKey") : t("showKey")}
+                  >
+                    {revealedKeys.has(i) ? (
+                      <EyeOff size={14} />
+                    ) : (
+                      <Eye size={14} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="rd-icon-btn"
+                    onClick={() =>
+                      setExtraKeys((cur) => cur.filter((_, j) => j !== i))
+                    }
+                    aria-label={t("removeKey")}
+                    title={t("removeKey")}
+                  >
+                    <X size={14} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="rd-inline-field">
+            <Field
+              type="password"
+              value={newKey}
+              placeholder={t("providerAddKeyHint")}
+              onChange={(e) => setNewKey(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addKeys(newKey);
+                }
+              }}
+              onPaste={(e) => {
+                const text = e.clipboardData.getData("text");
+                if (/[\n,;]/.test(text)) {
+                  e.preventDefault();
+                  addKeys(text);
+                }
+              }}
+            />
+            <Action
+              disabled={!newKey.trim()}
+              onClick={() => addKeys(newKey)}
+              aria-label={t("addKey")}
+            >
+              <Plus size={13} />
+              {t("addKey")}
+            </Action>
+          </div>
+          {keyCount > 1 && (
+            <small className="rd-muted">
+              {t("providerKeyCount", { count: keyCount })}
+            </small>
+          )}
           <label>
             <span>{t("providerModel")}</span>
             <div className="rd-inline-field">
@@ -419,7 +532,7 @@ function AddProviderDialog({
               />
               <Action
                 disabled={
-                  !baseUrl.trim() || !apiKey.trim() || fetchModels.isPending
+                  !baseUrl.trim() || keyCount === 0 || fetchModels.isPending
                 }
                 onClick={() => fetchModels.mutate()}
                 aria-label={t("fetchModels")}

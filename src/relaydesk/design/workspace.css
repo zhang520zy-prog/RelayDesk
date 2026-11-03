@@ -594,6 +594,47 @@
   flex: 1;
   min-width: 0;
 }
+/* 附加 key 列表：逐条管理，每条独立掩码/显隐/删除 */
+.rd-key-list {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rd-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--rd-line);
+  border-radius: 8px;
+  background: var(--rd-surface);
+}
+.rd-key-row__idx {
+  font-size: var(--rd-font-caption);
+  color: var(--rd-muted);
+  flex-shrink: 0;
+  min-width: 34px;
+}
+.rd-key-row__val {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--rd-mono);
+  font-size: var(--rd-font-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rd-key-badge {
+  font-size: var(--rd-font-caption);
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--rd-line);
+  color: var(--rd-teal);
+  align-self: flex-start;
+}
 .rd-endpoint-result {
   display: inline-flex;
   align-items: center;
