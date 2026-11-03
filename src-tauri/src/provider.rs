@@ -80,6 +80,11 @@ impl Provider {
             || self.claude_base_url_contains("githubcopilot.com")
     }
 
+    /// 路由分组：用户自圈的线路集合，队列里占一格、选中时展开成员。
+    pub fn is_route_pool(&self) -> bool {
+        self.provider_type() == Some(crate::services::route_pool::POOL_PROVIDER_TYPE)
+    }
+
     pub fn uses_managed_account_auth(&self) -> bool {
         self.is_github_copilot()
             || self.is_codex_oauth()

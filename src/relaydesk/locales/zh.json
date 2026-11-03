@@ -793,5 +793,17 @@
   "routingAccountLaneHint": "托管 ChatGPT 订阅账号生成的线路，账号间随策略自动轮换",
   "groupAssign": "＋指派",
   "groupAutoBucket": "跟随全部已启用",
-  "groupResetToAuto": "恢复为自动建议"
+  "groupResetToAuto": "恢复为自动建议",
+  "routePools": "路由分组",
+  "newRoutePool": "新建分组",
+  "newPoolName": "分组 {{n}}",
+  "poolName": "分组名",
+  "poolStrategy": "组内策略",
+  "poolStrategyHint": "分组内成员的挑选策略，与应用级策略独立",
+  "poolInQueue": "已入队",
+  "enqueuePool": "加入队列",
+  "deletePool": "删除分组",
+  "confirmDeletePool": "删除分组 {{name}}？成员线路不受影响",
+  "addPoolMember": "＋ 添加线路",
+  "poolBadge": "组·{{n}}"
 }

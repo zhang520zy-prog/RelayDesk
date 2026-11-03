@@ -575,11 +575,56 @@ export const relayApi = {
     return await invoke("remove_from_failover_queue", { appType, providerId });
   },
 
+  /** 该端全部线路（分组成员挑选用，含已在队列的；isPool 标记供排除分组） */
+  async getAllLanes(
+    appType: string,
+  ): Promise<{ id: string; name: string; isPool: boolean }[]> {
+    const map = await invoke<
+      Record<string, { name: string; meta?: { providerType?: string } }>
+    >("get_providers", { app: appType });
+    return Object.entries(map).map(([id, p]) => ({
+      id,
+      name: p.name,
+      isPool: p.meta?.providerType === "route_pool",
+    }));
+  },
+
   async updateProvidersSortOrder(
     app: string,
     updates: { id: string; sortIndex: number }[],
   ): Promise<boolean> {
     return await invoke("update_providers_sort_order", { app, updates });
+  },
+
+  /** 路由分组：自由圈选线路组成的虚拟分组线路 */
+  async listRoutePools(appType: string): Promise<RoutePoolView[]> {
+    return await invoke("list_route_pools", { appType });
+  },
+
+  async createRoutePool(appType: string, name: string): Promise<void> {
+    return await invoke("create_route_pool", { appType, name });
+  },
+
+  async updateRoutePool(
+    appType: string,
+    poolId: string,
+    patch: {
+      name?: string;
+      memberIds?: string[];
+      strategy?: string;
+    },
+  ): Promise<void> {
+    return await invoke("update_route_pool", {
+      appType,
+      poolId,
+      name: patch.name ?? null,
+      memberIds: patch.memberIds ?? null,
+      strategy: patch.strategy ?? null,
+    });
+  },
+
+  async deleteRoutePool(appType: string, poolId: string): Promise<void> {
+    return await invoke("delete_route_pool", { appType, poolId });
   },
 
   /** PII 脱敏：off(默认) / mask / warn / block */
@@ -790,6 +835,18 @@ export interface RoutingViewRow {
   successRate: number | null;
   weight: number;
   isCurrent: boolean;
+  /** 路由分组行的成员线路（非分组为空） */
+  poolMembers?: { id: string; name: string }[];
+  /** 分组内策略（非分组 undefined） */
+  poolStrategy?: string;
+}
+
+export interface RoutePoolView {
+  id: string;
+  name: string;
+  strategy: string;
+  members: { id: string; name: string }[];
+  inQueue: boolean;
 }
 
 export interface RoutingView {

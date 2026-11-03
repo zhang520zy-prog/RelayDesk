@@ -138,11 +138,28 @@ impl ProviderRouter {
                 .map(|item| item.provider_id)
                 .collect();
 
+            let mut selected_ids = std::collections::HashSet::new();
             for provider_id in ordered_ids {
                 let Some(provider) = all_providers.get(&provider_id).cloned() else {
                     continue;
                 };
-                if !provider_supports_failover(app_type, &provider) {
+                if provider.is_route_pool() {
+                    self.expand_pool(
+                        app_type,
+                        &provider,
+                        &all_providers,
+                        session_key,
+                        &mut result,
+                        &mut selected_ids,
+                        &mut total_providers,
+                        &mut circuit_open_count,
+                    )
+                    .await;
+                    continue;
+                }
+                if !provider_supports_failover(app_type, &provider)
+                    || !selected_ids.insert(provider.id.clone())
+                {
                     continue;
                 }
                 total_providers += 1;
@@ -159,8 +176,24 @@ impl ProviderRouter {
         } else {
             // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
             if let Some(current) = current_provider {
-                total_providers = 1;
-                result.push(current);
+                if current.is_route_pool() {
+                    let all_providers = self.db.get_all_providers(app_type)?;
+                    let mut selected_ids = std::collections::HashSet::new();
+                    self.expand_pool(
+                        app_type,
+                        &current,
+                        &all_providers,
+                        session_key,
+                        &mut result,
+                        &mut selected_ids,
+                        &mut total_providers,
+                        &mut circuit_open_count,
+                    )
+                    .await;
+                } else {
+                    total_providers = 1;
+                    result.push(current);
+                }
             }
         }
 
@@ -202,6 +235,68 @@ impl ProviderRouter {
         }
 
         Ok(result)
+    }
+
+    /// 展开路由分组：成员线路（同端、非分组）按成员校验（存在/failover
+    /// 支持/熔断器/与已选去重）后按分组自身策略排序，原地并入候选。
+    #[allow(clippy::too_many_arguments)]
+    async fn expand_pool(
+        &self,
+        app_type: &str,
+        pool: &Provider,
+        all_providers: &indexmap::IndexMap<String, Provider>,
+        session_key: Option<&str>,
+        result: &mut Vec<Provider>,
+        selected_ids: &mut std::collections::HashSet<String>,
+        total_providers: &mut usize,
+        circuit_open_count: &mut usize,
+    ) {
+        let mut members: Vec<Provider> = Vec::new();
+        for member_id in crate::services::route_pool::pool_member_ids(pool) {
+            let Some(member) = all_providers.get(&member_id).cloned() else {
+                continue;
+            };
+            if member.is_route_pool()
+                || !provider_supports_failover(app_type, &member)
+                || !selected_ids.insert(member.id.clone())
+            {
+                continue;
+            }
+            *total_providers += 1;
+            let circuit_key = format!("{app_type}:{}", member.id);
+            let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
+            if breaker.is_available().await {
+                members.push(member);
+            } else {
+                *circuit_open_count += 1;
+            }
+        }
+        if members.len() > 1 {
+            self.apply_pool_strategy(app_type, pool, session_key, &mut members)
+                .await;
+        }
+        result.extend(members);
+    }
+
+    /// 分组内策略：成员子列表独立排序；rotate/weight 游标按分组隔离
+    ///（游标 key 加 pool 前缀，不与应用级共用）。
+    async fn apply_pool_strategy(
+        &self,
+        app_type: &str,
+        pool: &Provider,
+        session_key: Option<&str>,
+        members: &mut Vec<Provider>,
+    ) {
+        let pool_key = format!("{app_type}:pool:{}", pool.id);
+        match crate::services::route_pool::pool_strategy(pool).as_str() {
+            "usage" => self.apply_usage_ordering(app_type, members).await,
+            "sticky" => self.apply_sticky(session_key, members).await,
+            "rotate" => self.apply_rotate(&pool_key, members).await,
+            "weight" => self.apply_weight(&pool_key, members).await,
+            "fast" => self.apply_fast_ordering(app_type, members).await,
+            "smart" => self.apply_smart(members),
+            _ => {}
+        }
     }
 
     /// smart 策略（对齐 magpie smart 语义）：有额度读数的托管账号线路优先，
@@ -1195,6 +1290,168 @@ mod tests {
         assert_eq!(
             providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             vec!["lane-a", "lane-b", "key-x", "lane-c"]
+        );
+    }
+
+    // ---------- 路由分组（pool）展开 ----------
+
+    fn pool_provider(id: &str, members: &[&str], strategy: &str) -> Provider {
+        let mut p = Provider::with_id(
+            id.to_string(),
+            format!("Pool {id}"),
+            json!({
+                "poolMembers": members,
+                "poolStrategy": strategy,
+            }),
+            None,
+        );
+        p.meta = Some(ProviderMeta {
+            provider_type: Some(crate::services::route_pool::POOL_PROVIDER_TYPE.to_string()),
+            ..Default::default()
+        });
+        p
+    }
+
+    async fn enable_failover(db: &Database, app: &str) {
+        let mut config = db.get_proxy_config_for_app(app).await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_pool_expands_to_members_in_queue() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b", "c"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.save_provider("claude", &pool_provider("pool-1", &["b", "c"], "order"))
+            .unwrap();
+        db.add_to_failover_queue("claude", "a").unwrap();
+        db.add_to_failover_queue("claude", "pool-1").unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        let providers = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b", "c"]
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_pool_member_deduped_with_queue() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        // a 独立在队列 + 又是分组成员 → 只出现一次
+        db.save_provider("claude", &pool_provider("pool-1", &["a", "b"], "order"))
+            .unwrap();
+        db.add_to_failover_queue("claude", "a").unwrap();
+        db.add_to_failover_queue("claude", "pool-1").unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        let providers = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_pool_rotate_strategy_rotates_within_members() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b", "c"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.save_provider(
+            "claude",
+            &pool_provider("pool-1", &["a", "b", "c"], "rotate"),
+        )
+        .unwrap();
+        db.add_to_failover_queue("claude", "pool-1").unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        let first = router.select_providers("claude", None).await.unwrap();
+        let second = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(first[0].id, "a");
+        assert_eq!(second[0].id, "b"); // 分组成员独立轮转
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_pool_member_circuit_open_is_skipped() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.save_provider("claude", &pool_provider("pool-1", &["a", "b"], "order"))
+            .unwrap();
+        db.add_to_failover_queue("claude", "pool-1").unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        let breaker = router.get_or_create_circuit_breaker("claude:a").await;
+        // claude 端 seed 阈值 8（init_proxy_config_rows），压满再断言 Open
+        for _ in 0..10 {
+            breaker.record_failure(false).await;
+        }
+
+        let providers = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["b"]
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_failover_disabled_expands_current_pool() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.save_provider("claude", &pool_provider("pool-1", &["a", "b"], "order"))
+            .unwrap();
+        db.set_current_provider("claude", "pool-1").unwrap();
+        // 故障转移关闭：当前=分组 → 展开成员（成员熔断仍然生效，
+        // 与队列内展开语义一致）
+
+        let router = ProviderRouter::new(db);
+        let providers = router.select_providers("claude", None).await.unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
         );
     }
 }

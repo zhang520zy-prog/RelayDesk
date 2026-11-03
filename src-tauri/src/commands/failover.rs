@@ -565,6 +565,12 @@ pub struct RoutingViewRow {
     pub success_rate: Option<f32>,
     pub weight: u32,
     pub is_current: bool,
+    /// 路由分组行：成员线路名列表（非分组为空数组）
+    #[serde(default)]
+    pub pool_members: Vec<crate::services::route_pool::RoutePoolMemberView>,
+    /// 分组内策略（非分组为 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_strategy: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -673,8 +679,28 @@ pub async fn get_routing_view(
         None => Default::default(),
     };
 
+    // 分组行的成员名解析需要整表
+    let all_providers = state.db.get_all_providers(&app_type).unwrap_or_default();
+
     let mut candidates = Vec::with_capacity(rows.len());
     for (pid, name) in rows {
+        let (pool_members, pool_strategy) = match all_providers.get(&pid) {
+            Some(p) if p.is_route_pool() => (
+                crate::services::route_pool::pool_member_ids(p)
+                    .into_iter()
+                    .filter_map(|mid| {
+                        all_providers.get(&mid).map(|m| {
+                            crate::services::route_pool::RoutePoolMemberView {
+                                id: m.id.clone(),
+                                name: m.name.clone(),
+                            }
+                        })
+                    })
+                    .collect(),
+                Some(crate::services::route_pool::pool_strategy(p)),
+            ),
+            _ => (Vec::new(), None),
+        };
         let circuit = match &router {
             Some(r) => match r
                 .get_circuit_breaker_stats(&pid, &app_type)
@@ -704,6 +730,8 @@ pub async fn get_routing_view(
             weight,
             provider_id: pid,
             provider_name: name,
+            pool_members,
+            pool_strategy,
         });
     }
 
@@ -861,4 +889,59 @@ pub async fn set_auto_failover_enabled(
     }
 
     Ok(())
+}
+
+// ---------- 路由分组（RoutePool）：用户自圈线路组成的分组线路 ----------
+
+/// 列出某应用端的全部路由分组（成员名已解析）
+#[tauri::command]
+pub async fn list_route_pools(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<Vec<crate::services::route_pool::RoutePoolView>, String> {
+    require_failover_app(&app_type)?;
+    crate::services::route_pool::list_route_pools(&state.db, &app_type).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn create_route_pool(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    name: String,
+) -> Result<crate::provider::Provider, String> {
+    require_failover_app(&app_type)?;
+    crate::services::route_pool::create_route_pool(&state.db, &app_type, &name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_route_pool(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    pool_id: String,
+    name: Option<String>,
+    member_ids: Option<Vec<String>>,
+    strategy: Option<String>,
+) -> Result<crate::provider::Provider, String> {
+    require_failover_app(&app_type)?;
+    crate::services::route_pool::update_route_pool(
+        &state.db,
+        &app_type,
+        &pool_id,
+        name.as_deref(),
+        member_ids.as_deref(),
+        strategy.as_deref(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_route_pool(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    pool_id: String,
+) -> Result<(), String> {
+    require_failover_app(&app_type)?;
+    crate::services::route_pool::delete_route_pool(&state.db, &app_type, &pool_id)
+        .map_err(|e| e.to_string())
 }

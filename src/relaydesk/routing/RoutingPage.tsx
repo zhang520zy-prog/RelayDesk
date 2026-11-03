@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronUp, RefreshCw, X } from "lucide-react";
-import { relayApi, type RoutingView } from "@/lib/api/relay";
+import { ChevronDown, ChevronUp, Plus, RefreshCw, X } from "lucide-react";
+import {
+  relayApi,
+  type RoutePoolView,
+  type RoutingView,
+} from "@/lib/api/relay";
 import { targetLabels } from "../state/useRelayApply";
 import { TOOL_VENDORS } from "../environment/toolIcons";
 import { Action } from "../ui";
@@ -36,6 +40,10 @@ function AppRoutingCard({ app }: { app: string }) {
   const [available, setAvailable] = useState<{ id: string; name: string }[]>(
     [],
   );
+  const [pools, setPools] = useState<RoutePoolView[]>([]);
+  const [allLanes, setAllLanes] = useState<
+    { id: string; name: string; isPool: boolean }[]
+  >([]);
   const refresh = () => {
     relayApi
       .getRoutingView(app)
@@ -48,6 +56,14 @@ function AppRoutingCard({ app }: { app: string }) {
       })
       .then(setAvailable)
       .catch(() => setError(true));
+    relayApi
+      .listRoutePools(app)
+      .then(setPools)
+      .catch(() => {});
+    relayApi
+      .getAllLanes(app)
+      .then(setAllLanes)
+      .catch(() => {});
   };
   useEffect(() => {
     refresh();
@@ -153,6 +169,147 @@ function AppRoutingCard({ app }: { app: string }) {
               {t("routingSink")}
             </label>
           </div>
+          <div className="rd-pool-block">
+            <div className="rd-pool-head">
+              <span className="rd-pool-title">{t("routePools")}</span>
+              <button
+                type="button"
+                className="rd-pool-new"
+                onClick={() =>
+                  void write(() =>
+                    relayApi.createRoutePool(
+                      app,
+                      t("newPoolName", { n: pools.length + 1 }),
+                    ),
+                  )
+                }
+              >
+                <Plus size={12} aria-hidden="true" />
+                {t("newRoutePool")}
+              </button>
+            </div>
+            {pools.map((pool) => (
+              <div key={pool.id} className="rd-pool">
+                <div className="rd-pool-top">
+                  <input
+                    key={`${pool.id}:${pool.name}`}
+                    className="rd-pool-name"
+                    defaultValue={pool.name}
+                    aria-label={t("poolName")}
+                    onBlur={(e) => {
+                      const v = e.target.value.trim();
+                      if (v && v !== pool.name)
+                        void write(() =>
+                          relayApi.updateRoutePool(app, pool.id, { name: v }),
+                        );
+                    }}
+                  />
+                  <select
+                    className="rd-select rd-pool-strategy"
+                    value={pool.strategy}
+                    title={t("poolStrategyHint")}
+                    aria-label={t("poolStrategy")}
+                    onChange={(e) =>
+                      void write(() =>
+                        relayApi.updateRoutePool(app, pool.id, {
+                          strategy: e.target.value,
+                        }),
+                      )
+                    }
+                  >
+                    {STRATEGIES.map((s) => (
+                      <option key={s} value={s}>
+                        {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
+                      </option>
+                    ))}
+                  </select>
+                  {pool.inQueue ? (
+                    <span className="rd-pool-inq">{t("poolInQueue")}</span>
+                  ) : (
+                    view.failoverEnabled && (
+                      <button
+                        type="button"
+                        className="rd-pool-inq-btn"
+                        onClick={() =>
+                          void write(() =>
+                            relayApi.addToFailoverQueue(app, pool.id),
+                          )
+                        }
+                      >
+                        {t("enqueuePool")}
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    className="rd-pool-del"
+                    aria-label={t("deletePool")}
+                    title={t("deletePool")}
+                    onClick={() => {
+                      if (
+                        !window.confirm(
+                          t("confirmDeletePool", { name: pool.name }),
+                        )
+                      )
+                        return;
+                      void write(() => relayApi.deleteRoutePool(app, pool.id));
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                <div className="rd-pool-members">
+                  {pool.members.map((m) => (
+                    <span key={m.id} className="rd-pool-chip">
+                      {m.name}
+                      <button
+                        type="button"
+                        aria-label={`${m.name} ${t("unrest")}`}
+                        onClick={() =>
+                          void write(() =>
+                            relayApi.updateRoutePool(app, pool.id, {
+                              memberIds: pool.members
+                                .filter((x) => x.id !== m.id)
+                                .map((x) => x.id),
+                            }),
+                          )
+                        }
+                      >
+                        <X size={10} />
+                      </button>
+                    </span>
+                  ))}
+                  <select
+                    className="rd-select rd-pool-add"
+                    value=""
+                    aria-label={t("addPoolMember")}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      if (!id) return;
+                      void write(() =>
+                        relayApi.updateRoutePool(app, pool.id, {
+                          memberIds: [...pool.members.map((x) => x.id), id],
+                        }),
+                      );
+                      e.target.value = "";
+                    }}
+                  >
+                    <option value="">{t("addPoolMember")}</option>
+                    {allLanes
+                      .filter(
+                        (l) =>
+                          !l.isPool && !pool.members.some((m) => m.id === l.id),
+                      )
+                      .map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+            ))}
+          </div>
           {view.candidates.length === 0 ? (
             <p className="rd-routing-state">{t("routeLiveEmpty")}</p>
           ) : (
@@ -184,6 +341,14 @@ function AppRoutingCard({ app }: { app: string }) {
                         title={t("routingAccountLaneHint")}
                       >
                         {t("routingAccountLane")}
+                      </span>
+                    )}
+                    {c.poolMembers && c.poolMembers.length > 0 && (
+                      <span
+                        className="rd-route-live__row-group"
+                        title={c.poolMembers.map((m) => m.name).join(" · ")}
+                      >
+                        {t("poolBadge", { n: c.poolMembers.length })}
                       </span>
                     )}
                   </span>

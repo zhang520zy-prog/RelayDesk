@@ -793,5 +793,17 @@
   "routingAccountLaneHint": "A lane backed by a managed ChatGPT subscription account; accounts rotate under the strategy",
   "groupAssign": "+ Assign",
   "groupAutoBucket": "Follow all enabled",
-  "groupResetToAuto": "Back to auto suggestion"
+  "groupResetToAuto": "Back to auto suggestion",
+  "routePools": "Route pools",
+  "newRoutePool": "New pool",
+  "newPoolName": "Pool {{n}}",
+  "poolName": "Pool name",
+  "poolStrategy": "Pool strategy",
+  "poolStrategyHint": "How members inside this pool are picked, independent of the app strategy",
+  "poolInQueue": "Queued",
+  "enqueuePool": "Enqueue",
+  "deletePool": "Delete pool",
+  "confirmDeletePool": "Delete pool {{name}}? Member lanes are not affected",
+  "addPoolMember": "+ Add lane",
+  "poolBadge": "pool·{{n}}"
 }

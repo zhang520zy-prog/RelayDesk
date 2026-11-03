@@ -346,6 +346,150 @@
   max-width: 240px;
 }
 
+/* ---------- 路由分组（RoutePool） ---------- */
+.rd-pool-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0;
+}
+.rd-pool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.rd-pool-title {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+.rd-pool-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px dashed var(--rd-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rd-text-dim);
+  font-size: var(--rd-font-caption, 12px);
+  cursor: pointer;
+}
+.rd-pool-new:hover {
+  color: var(--rd-teal);
+  border-color: var(--rd-teal);
+}
+.rd-pool {
+  border: 1px solid var(--rd-line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rd-pool-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rd-pool-name {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--rd-text);
+  font-size: inherit;
+  font-weight: 500;
+}
+.rd-pool-name:hover {
+  border-color: var(--rd-line);
+}
+.rd-pool-name:focus {
+  border-color: var(--rd-teal);
+  outline: none;
+  background: var(--rd-raised);
+}
+.rd-pool-strategy {
+  width: auto;
+  min-width: 88px;
+}
+.rd-pool-inq {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-ok, #16a34a);
+  flex-shrink: 0;
+}
+.rd-pool-inq-btn {
+  padding: 3px 8px;
+  border: 1px solid var(--rd-teal);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rd-teal);
+  font-size: var(--rd-font-caption, 12px);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.rd-pool-inq-btn:hover {
+  background: var(--rd-teal);
+  color: var(--rd-bg);
+}
+.rd-pool-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--rd-text-dim);
+  cursor: pointer;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.rd-pool-del:hover {
+  color: var(--rd-bad, #dc2626);
+  background: var(--rd-raised);
+}
+.rd-pool-members {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rd-pool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 8px;
+  border: 1px solid var(--rd-line);
+  border-radius: 999px;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text);
+}
+.rd-pool-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--rd-text-dim);
+  cursor: pointer;
+}
+.rd-pool-chip button:hover {
+  color: var(--rd-bad, #dc2626);
+}
+.rd-pool-add {
+  width: auto;
+  max-width: 160px;
+  padding: 2px 6px;
+  font-size: var(--rd-font-caption, 12px);
+}
+
 .rd-spin {
   animation: rd-spin 0.9s linear infinite;
 }
