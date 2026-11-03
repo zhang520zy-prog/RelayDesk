@@ -46,6 +46,8 @@ function AppRoutingCard({ app }: { app: string }) {
     { id: string; name: string; isPool: boolean }[]
   >([]);
   const [relayGroups, setRelayGroups] = useState<RelayGroup[]>([]);
+  // 分组卡两态：editingPools[id]=true 时显示改名/策略/成员编辑控件，否则纯展示
+  const [editingPools, setEditingPools] = useState<Record<string, boolean>>({});
   const refresh = () => {
     relayApi
       .getRoutingView(app)
@@ -213,167 +215,216 @@ function AppRoutingCard({ app }: { app: string }) {
                 type="button"
                 className="rd-pool-new"
                 onClick={() =>
-                  void write(() =>
-                    relayApi.createRoutePool(
+                  void write(async () => {
+                    const p = await relayApi.createRoutePool(
                       app,
                       t("newPoolName", { n: pools.length + 1 }),
-                    ),
-                  )
+                    );
+                    setEditingPools((e) => ({ ...e, [p.id]: true }));
+                  })
                 }
               >
                 <Plus size={12} aria-hidden="true" />
                 {t("newRoutePool")}
               </button>
             </div>
-            {pools.map((pool) => (
-              <div key={pool.id} className="rd-pool">
-                <div className="rd-pool-top">
-                  <input
-                    key={`${pool.id}:${pool.name}`}
-                    className="rd-pool-name"
-                    defaultValue={pool.name}
-                    aria-label={t("poolName")}
-                    onBlur={(e) => {
-                      const v = e.target.value.trim();
-                      if (v && v !== pool.name)
-                        void write(() =>
-                          relayApi.updateRoutePool(app, pool.id, { name: v }),
-                        );
-                    }}
-                  />
-                  <select
-                    className="rd-select rd-pool-strategy"
-                    value={pool.strategy}
-                    title={t("poolStrategyHint")}
-                    aria-label={t("poolStrategy")}
-                    onChange={(e) =>
-                      void write(() =>
-                        relayApi.updateRoutePool(app, pool.id, {
-                          strategy: e.target.value,
-                        }),
-                      )
-                    }
-                  >
-                    {STRATEGIES.map((s) => (
-                      <option key={s} value={s}>
-                        {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
-                      </option>
-                    ))}
-                  </select>
-                  {pool.inQueue ? (
-                    <span className="rd-pool-inq">{t("poolInQueue")}</span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="rd-pool-inq-btn"
-                      onClick={() =>
-                        void write(() =>
-                          relayApi.addToFailoverQueue(app, pool.id),
-                        )
-                      }
-                    >
-                      {t("enqueuePool")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="rd-pool-del"
-                    aria-label={t("deletePool")}
-                    title={t("deletePool")}
-                    onClick={() => {
-                      if (
-                        !window.confirm(
-                          t("confirmDeletePool", { name: pool.name }),
-                        )
-                      )
-                        return;
-                      void write(() => relayApi.deleteRoutePool(app, pool.id));
-                    }}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-                <div className="rd-pool-members">
-                  {pool.members.map((m) => (
-                    <span key={m.id} className="rd-pool-chip">
-                      {m.name}
-                      <button
-                        type="button"
-                        aria-label={`${m.name} ${t("unrest")}`}
-                        onClick={() =>
+            {pools.map((pool) => {
+              const editing = !!editingPools[pool.id];
+              return (
+                <div key={pool.id} className="rd-pool">
+                  <div className="rd-pool-top">
+                    {editing ? (
+                      <input
+                        key={`${pool.id}:${pool.name}`}
+                        className="rd-pool-name"
+                        defaultValue={pool.name}
+                        aria-label={t("poolName")}
+                        onBlur={(e) => {
+                          const v = e.target.value.trim();
+                          if (v && v !== pool.name)
+                            void write(() =>
+                              relayApi.updateRoutePool(app, pool.id, {
+                                name: v,
+                              }),
+                            );
+                        }}
+                      />
+                    ) : (
+                      <span className="rd-pool-nameview">{pool.name}</span>
+                    )}
+                    {editing ? (
+                      <select
+                        className="rd-select rd-pool-strategy"
+                        value={pool.strategy}
+                        title={t("poolStrategyHint")}
+                        aria-label={t("poolStrategy")}
+                        onChange={(e) =>
                           void write(() =>
                             relayApi.updateRoutePool(app, pool.id, {
-                              memberIds: pool.members
-                                .filter((x) => x.id !== m.id)
-                                .map((x) => x.id),
+                              strategy: e.target.value,
                             }),
                           )
                         }
                       >
-                        <X size={10} />
-                      </button>
-                    </span>
-                  ))}
-                  <select
-                    className="rd-select rd-pool-add"
-                    value=""
-                    aria-label={t("addPoolMember")}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (!v) return;
-                      if (v.startsWith("group:")) {
-                        void write(() =>
-                          relayApi.addRelayGroupToPool(
-                            app,
-                            pool.id,
-                            v.slice(6),
-                          ),
-                        );
-                      } else {
-                        void write(() =>
-                          relayApi.updateRoutePool(app, pool.id, {
-                            memberIds: [...pool.members.map((x) => x.id), v],
-                          }),
-                        );
-                      }
-                      e.target.value = "";
-                    }}
-                  >
-                    <option value="">{t("addPoolMember")}</option>
-                    {relayGroups.length > 0 && (
-                      <optgroup label={t("poolRelayGroups")}>
-                        {relayGroups
-                          .filter(
-                            (g) =>
-                              !pool.members.some(
-                                (m) =>
-                                  m.id === `universal-${app}-relay-${g.name}`,
-                              ),
-                          )
-                          .map((g) => (
-                            <option key={g.name} value={`group:${g.name}`}>
-                              {g.name}
-                            </option>
-                          ))}
-                      </optgroup>
-                    )}
-                    <optgroup label={t("poolExistingLanes")}>
-                      {allLanes
-                        .filter(
-                          (l) =>
-                            !l.isPool &&
-                            !pool.members.some((m) => m.id === l.id),
-                        )
-                        .map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.name}
+                        {STRATEGIES.map((s) => (
+                          <option key={s} value={s}>
+                            {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
                           </option>
                         ))}
-                    </optgroup>
-                  </select>
+                      </select>
+                    ) : (
+                      <span className="rd-pool-strategyview">
+                        {t(
+                          `strategy${pool.strategy[0].toUpperCase()}${pool.strategy.slice(1)}`,
+                        )}
+                      </span>
+                    )}
+                    {pool.inQueue ? (
+                      <span className="rd-pool-inq">{t("poolInQueue")}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="rd-pool-inq-btn"
+                        onClick={() =>
+                          void write(() =>
+                            relayApi.addToFailoverQueue(app, pool.id),
+                          )
+                        }
+                      >
+                        {t("enqueuePool")}
+                      </button>
+                    )}
+                    {editing ? (
+                      <button
+                        type="button"
+                        className="rd-pool-done"
+                        onClick={() =>
+                          setEditingPools((e) => ({ ...e, [pool.id]: false }))
+                        }
+                      >
+                        {t("poolDone")}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="rd-pool-edit"
+                        onClick={() =>
+                          setEditingPools((e) => ({ ...e, [pool.id]: true }))
+                        }
+                      >
+                        {t("poolEdit")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="rd-pool-del"
+                      aria-label={t("deletePool")}
+                      title={t("deletePool")}
+                      onClick={() => {
+                        if (
+                          !window.confirm(
+                            t("confirmDeletePool", { name: pool.name }),
+                          )
+                        )
+                          return;
+                        void write(() =>
+                          relayApi.deleteRoutePool(app, pool.id),
+                        );
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="rd-pool-members">
+                    {pool.members.map((m) => (
+                      <span key={m.id} className="rd-pool-chip">
+                        {m.name}
+                        {editing && (
+                          <button
+                            type="button"
+                            aria-label={`${m.name} ${t("unrest")}`}
+                            onClick={() =>
+                              void write(() =>
+                                relayApi.updateRoutePool(app, pool.id, {
+                                  memberIds: pool.members
+                                    .filter((x) => x.id !== m.id)
+                                    .map((x) => x.id),
+                                }),
+                              )
+                            }
+                          >
+                            <X size={10} />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                    {editing && (
+                      <select
+                        className="rd-select rd-pool-add"
+                        value=""
+                        aria-label={t("addPoolMember")}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (!v) return;
+                          if (v.startsWith("group:")) {
+                            void write(() =>
+                              relayApi.addRelayGroupToPool(
+                                app,
+                                pool.id,
+                                v.slice(6),
+                              ),
+                            );
+                          } else {
+                            void write(() =>
+                              relayApi.updateRoutePool(app, pool.id, {
+                                memberIds: [
+                                  ...pool.members.map((x) => x.id),
+                                  v,
+                                ],
+                              }),
+                            );
+                          }
+                          e.target.value = "";
+                        }}
+                      >
+                        <option value="">{t("addPoolMember")}</option>
+                        {relayGroups.length > 0 && (
+                          <optgroup label={t("poolRelayGroups")}>
+                            {relayGroups
+                              .filter(
+                                (g) =>
+                                  !pool.members.some(
+                                    (m) =>
+                                      m.id ===
+                                      `universal-${app}-relay-${g.name}`,
+                                  ),
+                              )
+                              .map((g) => (
+                                <option key={g.name} value={`group:${g.name}`}>
+                                  {g.name}
+                                </option>
+                              ))}
+                          </optgroup>
+                        )}
+                        <optgroup label={t("poolExistingLanes")}>
+                          {allLanes
+                            .filter(
+                              (l) =>
+                                !l.isPool &&
+                                !pool.members.some((m) => m.id === l.id),
+                            )
+                            .map((l) => (
+                              <option key={l.id} value={l.id}>
+                                {l.name}
+                              </option>
+                            ))}
+                        </optgroup>
+                      </select>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
           {view.candidates.length === 0 ? (
             <p className="rd-routing-state">{t("routeLiveEmpty")}</p>

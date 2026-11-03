@@ -810,5 +810,7 @@
   "poolBadge": "pool·{{n}}",
   "poolFailoverOffHint": "Failover is off — the pool is queued but won't route until enabled",
   "lastUsedHint": "When this lane last handled a request",
-  "lastUsedLive": "live {{t}}"
+  "lastUsedLive": "live {{t}}",
+  "poolEdit": "Edit",
+  "poolDone": "Done"
 }

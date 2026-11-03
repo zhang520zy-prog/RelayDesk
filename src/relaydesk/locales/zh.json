@@ -810,5 +810,7 @@
   "poolBadge": "组·{{n}}",
   "poolFailoverOffHint": "故障转移未开启——分组已入队，开启后才参与路由",
   "lastUsedHint": "该线路最近一次实际处理请求的时间",
-  "lastUsedLive": "最近 {{t}}"
+  "lastUsedLive": "最近 {{t}}",
+  "poolEdit": "编辑",
+  "poolDone": "完成"
 }

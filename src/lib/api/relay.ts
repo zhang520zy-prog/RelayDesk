@@ -601,7 +601,10 @@ export const relayApi = {
     return await invoke("list_route_pools", { appType });
   },
 
-  async createRoutePool(appType: string, name: string): Promise<void> {
+  async createRoutePool(
+    appType: string,
+    name: string,
+  ): Promise<{ id: string }> {
     return await invoke("create_route_pool", { appType, name });
   },
 

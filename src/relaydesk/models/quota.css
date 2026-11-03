@@ -501,6 +501,33 @@
   color: var(--rd-teal);
   font-weight: 600;
 }
+.rd-pool-nameview {
+  font-size: var(--rd-font-body, 14px);
+  font-weight: 600;
+}
+.rd-pool-strategyview {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+.rd-pool-edit,
+.rd-pool-done {
+  padding: 2px 10px;
+  font-size: var(--rd-font-caption, 12px);
+  border: 1px solid var(--rd-border-soft);
+  border-radius: var(--rd-radius-sm, 6px);
+  background: transparent;
+  color: var(--rd-text-dim);
+  cursor: pointer;
+}
+.rd-pool-done {
+  color: var(--rd-teal);
+  border-color: var(--rd-teal);
+}
+.rd-pool-edit:hover,
+.rd-pool-done:hover {
+  color: var(--rd-teal);
+  border-color: var(--rd-teal);
+}
 
 .rd-spin {
   animation: rd-spin 0.9s linear infinite;
