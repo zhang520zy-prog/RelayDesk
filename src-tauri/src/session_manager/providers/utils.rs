@@ -8,13 +8,41 @@ use serde_json::Value;
 /// Maximum number of characters for session titles (shared across providers).
 pub const TITLE_MAX_CHARS: usize = 80;
 
+/// Codex 新版会把旧 rollout 压缩成 `*.jsonl.zst`——文件名判定。
+pub fn is_zstd_jsonl(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".jsonl.zst"))
+}
+
+/// 打开可能是 zstd 压缩的文本文件的行读取器（`.jsonl.zst` 走流式解压）。
+pub fn open_text_lines(path: &Path) -> io::Result<Box<dyn BufRead>> {
+    let file = File::open(path)?;
+    if is_zstd_jsonl(path) {
+        let decoder = zstd::Decoder::new(BufReader::new(file))?;
+        Ok(Box::new(BufReader::new(decoder)))
+    } else {
+        Ok(Box::new(BufReader::new(file)))
+    }
+}
+
 /// Read the first `head_n` lines and last `tail_n` lines from a file.
 /// For small files (< 16 KB), reads all lines once to avoid unnecessary seeking.
+/// `.jsonl.zst` 压缩流不可 seek，统一全量解压后切 head/tail。
 pub fn read_head_tail_lines(
     path: &Path,
     head_n: usize,
     tail_n: usize,
 ) -> io::Result<(Vec<String>, Vec<String>)> {
+    if is_zstd_jsonl(path) {
+        let reader = open_text_lines(path)?;
+        let all: Vec<String> = reader.lines().map_while(Result::ok).collect();
+        let head = all.iter().take(head_n).cloned().collect();
+        let skip = all.len().saturating_sub(tail_n);
+        let tail = all.into_iter().skip(skip).collect();
+        return Ok((head, tail));
+    }
+
     let file = File::open(path)?;
     let file_len = file.metadata()?.len();
 

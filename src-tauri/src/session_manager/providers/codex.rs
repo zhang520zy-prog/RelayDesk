@@ -15,8 +15,8 @@ use crate::codex_state_db::codex_state_db_paths;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
-    extract_text, parse_timestamp_to_ms, path_basename, read_head_tail_lines, truncate_summary,
-    TITLE_MAX_CHARS,
+    extract_text, open_text_lines, parse_timestamp_to_ms, path_basename, read_head_tail_lines,
+    truncate_summary, TITLE_MAX_CHARS,
 };
 
 const PROVIDER_ID: &str = "codex";
@@ -202,8 +202,7 @@ fn load_thread_titles_from_db(db_path: &Path) -> HashMap<String, String> {
 }
 
 pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
-    let file = File::open(path).map_err(|e| format!("Failed to open session file: {e}"))?;
-    let reader = BufReader::new(file);
+    let reader = open_text_lines(path).map_err(|e| format!("Failed to open session file: {e}"))?;
     let mut messages = Vec::new();
 
     for line in reader.lines() {
@@ -530,8 +529,12 @@ fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             collect_jsonl_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
-            files.push(path);
+        } else {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            // 新版 codex 把旧会话压成 .jsonl.zst——必须一起收进扫描
+            if name.ends_with(".jsonl") || name.ends_with(".jsonl.zst") {
+                files.push(path);
+            }
         }
     }
 }
@@ -576,6 +579,33 @@ mod tests {
 
         assert!(ids.contains(&"active-id".to_string()));
         assert!(ids.contains(&"archived-id".to_string()));
+    }
+
+    #[test]
+    fn scan_and_load_messages_cover_zstd_rollouts() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().join("sessions");
+        std::fs::create_dir_all(&root).expect("sessions dir");
+
+        // 新版 codex 会把旧 rollout 压成 .jsonl.zst——历史会话全靠这条路径找回
+        let plain = concat!(
+            "{\"timestamp\":\"2026-03-06T21:50:12Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"zst-id\",\"cwd\":\"/tmp/project\"}}\n",
+            "{\"timestamp\":\"2026-03-06T21:50:13Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"Zst session\"}}\n"
+        );
+        let zst_path =
+            root.join("rollout-2026-03-06T21-50-12-00000000-0000-0000-0000-0000000000z1.jsonl.zst");
+        std::fs::write(
+            &zst_path,
+            zstd::encode_all(plain.as_bytes(), 0).expect("encode"),
+        )
+        .expect("write zst");
+
+        let sessions = scan_sessions_in_roots(&[root]);
+        let ids: Vec<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
+        assert!(ids.contains(&"zst-id".to_string()));
+
+        let messages = load_messages(&zst_path).expect("load zst");
+        assert!(messages.iter().any(|m| m.content.contains("Zst session")));
     }
 
     #[test]
