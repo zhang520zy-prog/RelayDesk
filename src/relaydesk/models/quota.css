@@ -292,6 +292,10 @@
   text-align: right;
 }
 
+.rd-route-live__row-stat--bad {
+  color: var(--rd-bad, #dc2626);
+}
+
 .rd-route-live__row-weight {
   width: 52px;
   height: 26px;

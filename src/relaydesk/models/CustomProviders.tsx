@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
+  ChevronUp,
   Download,
   Eye,
   EyeOff,
@@ -259,10 +260,10 @@ function AddProviderDialog({
   const { t } = useTranslation("relaydesk");
   const [name, setName] = useState(editing?.name ?? "");
   const [baseUrl, setBaseUrl] = useState(editing?.baseUrl ?? "");
-  const [apiKey, setApiKey] = useState(editing?.apiKey ?? "");
-  const [showKey, setShowKey] = useState(false);
-  // 附加 key：逐条管理（首 key 在 apiKey 字段），保存时物化为独立路由线路
-  const [extraKeys, setExtraKeys] = useState<string[]>(editing?.apiKeys ?? []);
+  // key 池：统一行列表管理，第 1 把为主 key（apiKey），其余为 apiKeys
+  const [keys, setKeys] = useState<string[]>(() =>
+    editing ? [editing.apiKey, ...(editing.apiKeys ?? [])].filter(Boolean) : [],
+  );
   const [newKey, setNewKey] = useState("");
   const [revealedKeys, setRevealedKeys] = useState<Set<number>>(new Set());
   const [model, setModel] = useState(() => {
@@ -310,7 +311,7 @@ function AddProviderDialog({
     mutationFn: async () => {
       const items = await universalApi.fetchProviderModels(
         baseUrl.trim().replace(/\/+$/, ""),
-        apiKey.trim() || extraKeys[0] || "",
+        keys[0] ?? "",
       );
       return items.map((m) => m.id).filter(Boolean);
     },
@@ -355,8 +356,8 @@ function AddProviderDialog({
           grok: targets.includes("grok"),
         },
         baseUrl: baseUrl.trim().replace(/\/+$/, ""),
-        apiKey: keys[0] ?? "",
-        apiKeys: keys.slice(1),
+        apiKey: keysDeduped[0] ?? "",
+        apiKeys: keysDeduped.slice(1),
         models: {
           claude: targets.includes("claude")
             ? {
@@ -385,19 +386,18 @@ function AddProviderDialog({
     onSettled: () => setLocked(false),
   });
 
-  // key 池 = 主 key + 附加 key 列表 + 输入框里尚未点"添加"的内容
-  // （保存必须兜底 flush newKey——用户截图实证：输入框有 key 直接保存会丢）
-  const keys = [
-    ...new Set([apiKey.trim(), ...extraKeys, newKey.trim()].filter(Boolean)),
+  // 保存时把输入框里未点"添加"的内容 flush 进池——输入框有 key 直接保存不许丢
+  const keysDeduped = [
+    ...new Set([...keys, newKey].map((k) => k.trim()).filter(Boolean)),
   ];
-  const keyCount = keys.length;
+  const keyCount = keysDeduped.length;
   const valid =
     name.trim() && baseUrl.trim() && keyCount > 0 && targets.length > 0;
 
   const maskKey = (k: string) =>
     k.length > 11 ? `${k.slice(0, 7)}…${k.slice(-4)}` : "••••";
 
-  // 加入附加 key：批次内去重 + 与主 key/已有条目去重；丢弃时明确提示而非静默
+  // 加入 key：批次内去重 + 与已有条目去重；丢弃时明确提示而非静默
   const addKeys = (raw: string) => {
     const parts = [
       ...new Set(
@@ -408,13 +408,25 @@ function AddProviderDialog({
       ),
     ];
     if (parts.length === 0) return;
-    const seen = new Set([apiKey.trim(), ...extraKeys]);
+    const seen = new Set(keys);
     const fresh = parts.filter((k) => !seen.has(k));
     const dropped = parts.length - fresh.length;
-    if (fresh.length > 0) setExtraKeys((cur) => [...cur, ...fresh]);
+    if (fresh.length > 0) setKeys((cur) => [...cur, ...fresh]);
     if (dropped > 0) toast.info(t("keysDeduped", { count: dropped }));
     setNewKey("");
   };
+
+  const moveKey = (i: number, dir: number) =>
+    setKeys((cur) => {
+      const j = i + dir;
+      if (j < 0 || j >= cur.length) return cur;
+      const next = [...cur];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+
+  const removeKey = (i: number) =>
+    setKeys((cur) => cur.filter((_, j) => j !== i));
 
   return (
     <Dialog
@@ -475,120 +487,103 @@ function AddProviderDialog({
               {latency.text}
             </p>
           )}
-          <label>
-            <span>{t("providerApiKey")}</span>
+          <div>
+            <span className="rd-field-label">{t("providerApiKey")}</span>
+            {keys.length > 0 && (
+              <ul className="rd-key-list">
+                {keys.map((k, i) => (
+                  <li key={i} className="rd-key-row">
+                    <span className="rd-key-row__idx">
+                      {t("providerKeyIndex", { n: i + 1 })}
+                      {i === 0 && (
+                        <em className="rd-key-row__primary">
+                          {t("primaryKey")}
+                        </em>
+                      )}
+                    </span>
+                    <code className="rd-key-row__val">
+                      {revealedKeys.has(i) ? k : maskKey(k)}
+                    </code>
+                    <button
+                      type="button"
+                      className="rd-icon-btn"
+                      disabled={i === 0}
+                      onClick={() => moveKey(i, -1)}
+                      aria-label={t("moveKeyUp")}
+                      title={t("moveKeyUp")}
+                    >
+                      <ChevronUp size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="rd-icon-btn"
+                      onClick={() =>
+                        setRevealedKeys((cur) => {
+                          const next = new Set(cur);
+                          if (next.has(i)) next.delete(i);
+                          else next.add(i);
+                          return next;
+                        })
+                      }
+                      aria-label={
+                        revealedKeys.has(i) ? t("hideKey") : t("showKey")
+                      }
+                      title={revealedKeys.has(i) ? t("hideKey") : t("showKey")}
+                    >
+                      {revealedKeys.has(i) ? (
+                        <EyeOff size={14} />
+                      ) : (
+                        <Eye size={14} />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="rd-icon-btn"
+                      onClick={() => removeKey(i)}
+                      aria-label={t("removeKey")}
+                      title={t("removeKey")}
+                    >
+                      <X size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             <div className="rd-inline-field">
               <Field
-                type={showKey ? "text" : "password"}
-                value={apiKey}
-                placeholder="sk-…"
-                onChange={(e) => setApiKey(e.target.value)}
+                type="text"
+                value={newKey}
+                placeholder={t("providerAddKeyHint")}
+                onChange={(e) => setNewKey(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addKeys(newKey);
+                  }
+                }}
                 onPaste={(e) => {
-                  // 整批粘贴到主 key：首把入主位，其余进附加池（单行 input 会把换行拼串）
                   const text = e.clipboardData.getData("text");
                   if (/[\n,;]/.test(text)) {
                     e.preventDefault();
-                    const parts = text
-                      .split(/[\n,;]+/)
-                      .map((k) => k.trim())
-                      .filter(Boolean);
-                    setApiKey(parts[0] ?? "");
-                    addKeys(parts.slice(1).join("\n"));
+                    addKeys(text);
                   }
                 }}
               />
-              <button
-                type="button"
-                className="rd-icon-btn"
-                onClick={() => setShowKey((v) => !v)}
-                aria-label={showKey ? t("hideKey") : t("showKey")}
-                title={showKey ? t("hideKey") : t("showKey")}
+              <Action
+                disabled={!newKey.trim()}
+                onClick={() => addKeys(newKey)}
+                aria-label={t("addKey")}
               >
-                {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
-              </button>
+                <Plus size={13} />
+                {t("addKey")}
+              </Action>
             </div>
-          </label>
-          {extraKeys.length > 0 && (
-            <ul className="rd-key-list">
-              {extraKeys.map((k, i) => (
-                <li key={i} className="rd-key-row">
-                  <span className="rd-key-row__idx">
-                    {t("providerKeyIndex", { n: i + 2 })}
-                  </span>
-                  <code className="rd-key-row__val">
-                    {revealedKeys.has(i) ? k : maskKey(k)}
-                  </code>
-                  <button
-                    type="button"
-                    className="rd-icon-btn"
-                    onClick={() =>
-                      setRevealedKeys((cur) => {
-                        const next = new Set(cur);
-                        if (next.has(i)) next.delete(i);
-                        else next.add(i);
-                        return next;
-                      })
-                    }
-                    aria-label={
-                      revealedKeys.has(i) ? t("hideKey") : t("showKey")
-                    }
-                    title={revealedKeys.has(i) ? t("hideKey") : t("showKey")}
-                  >
-                    {revealedKeys.has(i) ? (
-                      <EyeOff size={14} />
-                    ) : (
-                      <Eye size={14} />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className="rd-icon-btn"
-                    onClick={() =>
-                      setExtraKeys((cur) => cur.filter((_, j) => j !== i))
-                    }
-                    aria-label={t("removeKey")}
-                    title={t("removeKey")}
-                  >
-                    <X size={14} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="rd-inline-field">
-            <Field
-              type="text"
-              value={newKey}
-              placeholder={t("providerAddKeyHint")}
-              onChange={(e) => setNewKey(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  addKeys(newKey);
-                }
-              }}
-              onPaste={(e) => {
-                const text = e.clipboardData.getData("text");
-                if (/[\n,;]/.test(text)) {
-                  e.preventDefault();
-                  addKeys(text);
-                }
-              }}
-            />
-            <Action
-              disabled={!newKey.trim()}
-              onClick={() => addKeys(newKey)}
-              aria-label={t("addKey")}
-            >
-              <Plus size={13} />
-              {t("addKey")}
-            </Action>
+            {keyCount > 0 && (
+              <small className="rd-muted">
+                {t("providerKeyCount", { count: keyCount })}
+              </small>
+            )}
           </div>
-          {keyCount > 1 && (
-            <small className="rd-muted">
-              {t("providerKeyCount", { count: keyCount })}
-            </small>
-          )}
           <label>
             <span>{t("providerModel")}</span>
             <div className="rd-inline-field">

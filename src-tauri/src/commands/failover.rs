@@ -561,6 +561,8 @@ pub struct RoutingViewRow {
     pub sunk: bool,
     pub today_requests: i64,
     pub avg_latency_ms: Option<u64>,
+    /// 近 24h 成功率（0.0-1.0）；无请求记录时为 None，前端显 "—" 不误导
+    pub success_rate: Option<f32>,
     pub weight: u32,
     pub is_current: bool,
 }
@@ -651,12 +653,18 @@ pub async fn get_routing_view(
         .get_provider_request_counts_today(&app_type)
         .unwrap_or_default();
     let now = chrono::Utc::now().timestamp();
-    let latency: std::collections::HashMap<String, u64> = state
+    let stats = state
         .db
         .get_provider_stats(Some(now - 86_400), Some(now), Some(&app_type), None, None)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| (s.provider_id, s.avg_latency_ms))
+        .unwrap_or_default();
+    let latency: std::collections::HashMap<String, u64> = stats
+        .iter()
+        .map(|s| (s.provider_id.clone(), s.avg_latency_ms))
+        .collect();
+    let success: std::collections::HashMap<String, f32> = stats
+        .iter()
+        .filter(|s| s.request_count > 0)
+        .map(|s| (s.provider_id.clone(), s.success_rate))
         .collect();
 
     let router = state.proxy_service.provider_router().await;
@@ -692,6 +700,7 @@ pub async fn get_routing_view(
             sunk: sunk.contains(&pid),
             today_requests: counts.get(&pid).copied().unwrap_or(0),
             avg_latency_ms: latency.get(&pid).copied(),
+            success_rate: success.get(&pid).copied(),
             weight,
             provider_id: pid,
             provider_name: name,

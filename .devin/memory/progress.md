@@ -29,6 +29,14 @@
 - 验证：Rust 3003/3003（+universal 物化/收缩/入队/级联 15/15）、vitest 225、tsc、prettier、fmt 干净
 - "凭证消失"裁决：DB/settings 数据在（claude-test、opus5.5-Kiro），非删除——是凭据页在 session 失效时取不到站点 API key 列表，同源问题
 
+## 2026-11-03 16:20 — 丢 key 真实根因订正（a802bb30 的去重解释是猜的，错的）
+- 真实根因（测试复现证实）：「添加 key」输入框里未点添加的内容不在 keys 池，直接保存即丢——`saved[0].apiKeys` 缺第三把。修复=保存时 flush `newKey` 进池去重
+- 掩码不一致：新增输入框 type=password（全点）与已存行 head…tail 两种风格 → 统一为"输入框明文可核对、已存条目统一 head…tail + 逐条显隐"
+- 编辑入口已落地（同弹窗回填、同 id upsert+sync、不拉模型时保留 modelList）
+- 流程教训：改动验收必须"红→绿"实证——先写复现 bug 的失败测试再修，别拿编译绿当完成
+- 验证：tests/integration/CustomProviders.test.tsx 2/2（保存兜底+编辑回填替换）、全量 227/227、tsc、prettier
+- 提交：805526f8
+
 ## 2026-11-02 早前 — 本日已提交
 - d3c6ebf3 codex 账号线路 + smart 额度策略（2999 Rust/225 vitest）
 - fa746b0b 恢复被拒→密码表单自动展开+预填

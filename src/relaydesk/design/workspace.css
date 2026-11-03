@@ -617,6 +617,24 @@
   color: var(--rd-muted);
   flex-shrink: 0;
   min-width: 34px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rd-key-row__primary {
+  font-style: normal;
+  color: var(--rd-teal);
+  border: 1px solid var(--rd-teal);
+  border-radius: 999px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 14px;
+}
+.rd-field-label {
+  display: block;
+  font-size: var(--rd-font-caption);
+  color: var(--rd-muted);
+  margin-bottom: 4px;
 }
 .rd-key-row__val {
   flex: 1;

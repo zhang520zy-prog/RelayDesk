@@ -197,6 +197,14 @@ function AppRoutingCard({ app }: { app: string }) {
                   <span className="rd-route-live__row-stat">
                     {c.avgLatencyMs != null ? `~${c.avgLatencyMs}ms` : "—"}
                   </span>
+                  {c.successRate != null && (
+                    <span
+                      className={`rd-route-live__row-stat${c.successRate < 1 ? " rd-route-live__row-stat--bad" : ""}`}
+                      title={t("successRateHint")}
+                    >
+                      {`${t("successRate")} ${Math.round(c.successRate * 100)}%`}
+                    </span>
+                  )}
                   {c.sunk && (
                     <button
                       type="button"

@@ -786,6 +786,8 @@ export interface RoutingViewRow {
   sunk: boolean;
   todayRequests: number;
   avgLatencyMs: number | null;
+  /** 近 24h 成功率 0-1；null=无请求记录 */
+  successRate: number | null;
   weight: number;
   isCurrent: boolean;
 }

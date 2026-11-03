@@ -45,6 +45,9 @@ beforeEach(async () => {
   );
 });
 
+const addField = () => screen.getByPlaceholderText(/粘贴附加 key/);
+const addBtn = () => screen.getByRole("button", { name: /添加 key/ });
+
 describe("CustomProviders 多 key 保存", () => {
   it("添加输入框里有未入池的 key，直接保存也必须全部入库", async () => {
     const user = userEvent.setup();
@@ -58,23 +61,19 @@ describe("CustomProviders 多 key 保存", () => {
       screen.getByLabelText(/Base URL/),
       "https://api.example.test/v1",
     );
-    // 主 key
-    await user.type(screen.getByPlaceholderText("sk-…"), "sk-primary-0001");
-    // 第二把：输入→点"添加 key"入池
-    const addField = screen.getByPlaceholderText(/粘贴附加 key/);
-    await user.type(addField, "sk-extra-0002");
-    await user.click(screen.getByRole("button", { name: /添加 key/ }));
+    // key1/key2：输入→点"添加 key"入池
+    await user.type(addField(), "sk-primary-0001");
+    await user.click(addBtn());
+    await user.type(addField(), "sk-extra-0002");
+    await user.click(addBtn());
     // 第三把：只输入、不点添加——复现丢失场景
-    await user.type(addField, "sk-extra-0003");
+    await user.type(addField(), "sk-extra-0003");
     // 勾选 codex 目标
     await user.click(screen.getByRole("checkbox", { name: /codex/ }));
     await user.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() => expect(saved.length).toBe(1));
-    const p = saved[0] as {
-      apiKey: string;
-      apiKeys: string[];
-    };
+    const p = saved[0] as { apiKey: string; apiKeys: string[] };
     expect(p.apiKey).toBe("sk-primary-0001");
     expect(p.apiKeys).toEqual(["sk-extra-0002", "sk-extra-0003"]);
   });
@@ -101,14 +100,14 @@ describe("CustomProviders 多 key 保存", () => {
     await user.click(
       (await screen.findAllByRole("button", { name: /编辑供应商/ }))[0],
     );
-    // 回填：主 key + 1 条附加 key 行
-    expect(screen.getByLabelText(/API Key/)).toHaveValue("sk-primary-0001");
-    expect(screen.getByText(/sk-extr…0002/)).toBeInTheDocument();
+    // 回填：key1（主徽标）+ key2 行，统一 head…tail 掩码
+    expect(screen.getByText("sk-prim…0001")).toBeInTheDocument();
+    expect(screen.getByText("sk-extr…0002")).toBeInTheDocument();
     // 删 key2 → 输入 key3 → 保存
-    await user.click(screen.getByRole("button", { name: /删除此 key/ }));
-    const addField = screen.getByPlaceholderText(/粘贴附加 key/);
-    await user.type(addField, "sk-extra-0003");
-    await user.click(screen.getByRole("button", { name: /添加 key/ }));
+    const removeBtns = screen.getAllByRole("button", { name: /删除此 key/ });
+    await user.click(removeBtns[1]);
+    await user.type(addField(), "sk-extra-0003");
+    await user.click(addBtn());
     await user.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() => expect(saved.length).toBe(1));
@@ -116,5 +115,38 @@ describe("CustomProviders 多 key 保存", () => {
     expect(p.id).toBe("custom-abc");
     expect(p.apiKey).toBe("sk-primary-0001");
     expect(p.apiKeys).toEqual(["sk-extra-0003"]);
+  });
+
+  it("删主 key 后 key2 自动升为主 key", async () => {
+    const user = userEvent.setup();
+    const existing = {
+      id: "custom-abc",
+      name: "test",
+      providerType: "custom",
+      apps: { claude: false, codex: true, gemini: false, grok: false },
+      baseUrl: "https://api.example.test/v1",
+      apiKey: "sk-primary-0001",
+      apiKeys: ["sk-extra-0002"],
+      models: {},
+    };
+    server.use(
+      post("get_universal_providers", () =>
+        HttpResponse.json({ "custom-abc": existing }),
+      ),
+    );
+    mount();
+
+    await user.click(
+      (await screen.findAllByRole("button", { name: /编辑供应商/ }))[0],
+    );
+    // 删 key1（主）→ key2 应升为 apiKey
+    const removeBtns = screen.getAllByRole("button", { name: /删除此 key/ });
+    await user.click(removeBtns[0]);
+    await user.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(saved.length).toBe(1));
+    const p = saved[0] as { apiKey: string; apiKeys: string[] };
+    expect(p.apiKey).toBe("sk-extra-0002");
+    expect(p.apiKeys).toEqual([]);
   });
 });
