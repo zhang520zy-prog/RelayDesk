@@ -805,5 +805,7 @@
   "deletePool": "Delete pool",
   "confirmDeletePool": "Delete pool {{name}}? Member lanes are not affected",
   "addPoolMember": "+ Add lane",
+  "poolRelayGroups": "Relay groups",
+  "poolExistingLanes": "Existing lanes",
   "poolBadge": "pool·{{n}}"
 }

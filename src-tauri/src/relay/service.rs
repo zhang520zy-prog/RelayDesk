@@ -1133,6 +1133,44 @@ impl RelayService {
         .map_err(|e| AppError::Message(format!("应用任务执行失败: {e}")))?
     }
 
+    /// 确保中转分组在指定应用端物化为线路并返回 child_id。
+    /// 已物化（universal 存在）→ 仅重新同步，不触网、不重复建令牌；
+    /// 未物化 → 确保 `<group>` 令牌（复用 `relaydesk-<group>`）+ 建统一
+    /// 供应商（仅启用目标端）→ 同步。不切当前供应商、不写 live config。
+    pub async fn ensure_group_lane(
+        state: &AppState,
+        group: &str,
+        app_type: AppType,
+    ) -> Result<String, AppError> {
+        let universal_id = format!("{UNIVERSAL_ID_PREFIX}{group}");
+        if state.db.get_universal_provider(&universal_id)?.is_none() {
+            let mut account = require_account(state)?;
+            let client = RelayClient::for_account(&account);
+            let key = ensure_group_token(state, &client, &mut account, group).await?;
+            let prepared = account.group_tokens.get(group).cloned();
+            let account = Self::commit_session_update(state, &account, |current| {
+                if let Some(token) = prepared {
+                    current.group_tokens.insert(group.to_string(), token);
+                }
+            })?;
+
+            let mut universal = UniversalProvider::new(
+                universal_id.clone(),
+                format!("中转站 · {group}"),
+                "newapi".to_string(),
+                account.base_url.clone(),
+                key,
+            );
+            // 仅为目标端启用——分组只物化到它被加入的那张卡
+            universal.apps.claude = app_type == AppType::Claude;
+            universal.apps.codex = app_type == AppType::Codex;
+            universal.apps.gemini = app_type == AppType::Gemini;
+            universal.apps.grok = app_type == AppType::GrokBuild;
+            ProviderService::upsert_universal(state, universal)?;
+        }
+        ProviderService::sync_universal_to_app(state, &universal_id, app_type)
+    }
+
     /// 修复类功能（如 Codex 生图）在尚未应用任何模型时的凭据来源：
     /// 登录账号 base_url + 确保 `<group>` 分组令牌存在，返回 (base_url, sk- key)。
     /// 与 apply_model 的取 key 路径一致——复用已有 `relaydesk-<group>` 令牌，不重复建。
@@ -3083,6 +3121,40 @@ mod tests {
             Some(value) => std::env::set_var("RELAYDESK_TEST_HOME", value),
             None => std::env::remove_var("RELAYDESK_TEST_HOME"),
         }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn ensure_group_lane_resyncs_existing_universal_without_network() {
+        // universal 已存在 → 只走 sync，不读会话、不触网（session 为空也能跑通）
+        let temp = tempfile::tempdir().expect("isolated CLI home");
+        let previous_test_home = std::env::var_os("RELAYDESK_TEST_HOME");
+        std::env::set_var("RELAYDESK_TEST_HOME", temp.path());
+        crate::settings::reload_settings().unwrap();
+
+        let db = Arc::new(Database::memory().unwrap());
+        let state = AppState::new(db.clone());
+        let mut universal = UniversalProvider::new(
+            "relay-vip".into(),
+            "中转站 · vip".into(),
+            "newapi".into(),
+            "https://relay.test".into(),
+            "sk-vip".into(),
+        );
+        universal.apps.codex = true;
+        ProviderService::upsert_universal(&state, universal).unwrap();
+
+        let child_id = crate::relay::RelayService::ensure_group_lane(&state, "vip", AppType::Codex)
+            .await
+            .unwrap();
+        assert_eq!(child_id, "universal-codex-relay-vip");
+        assert!(db.get_provider_by_id(&child_id, "codex").unwrap().is_some());
+
+        match previous_test_home {
+            Some(value) => std::env::set_var("RELAYDESK_TEST_HOME", value),
+            None => std::env::remove_var("RELAYDESK_TEST_HOME"),
+        }
+        crate::settings::reload_settings().unwrap();
     }
 }
 

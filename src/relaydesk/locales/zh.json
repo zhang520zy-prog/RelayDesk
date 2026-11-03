@@ -805,5 +805,7 @@
   "deletePool": "删除分组",
   "confirmDeletePool": "删除分组 {{name}}？成员线路不受影响",
   "addPoolMember": "＋ 添加线路",
+  "poolRelayGroups": "中转分组",
+  "poolExistingLanes": "已有线路",
   "poolBadge": "组·{{n}}"
 }

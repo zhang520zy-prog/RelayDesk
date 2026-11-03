@@ -1671,6 +1671,7 @@ pub fn run() {
             commands::create_route_pool,
             commands::update_route_pool,
             commands::delete_route_pool,
+            commands::add_relay_group_to_pool,
             commands::launch_session_terminal,
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,

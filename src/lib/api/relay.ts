@@ -627,6 +627,19 @@ export const relayApi = {
     return await invoke("delete_route_pool", { appType, poolId });
   },
 
+  /** 把中转站分组物化为该端线路并加入路由分组（幂等，不切当前供应商） */
+  async addRelayGroupToPool(
+    appType: string,
+    poolId: string,
+    group: string,
+  ): Promise<RoutePoolView> {
+    return await invoke("add_relay_group_to_pool", {
+      appType,
+      poolId,
+      group,
+    });
+  },
+
   /** PII 脱敏：off(默认) / mask / warn / block */
   async getPiiMode(): Promise<string> {
     return await invoke("get_pii_mode");

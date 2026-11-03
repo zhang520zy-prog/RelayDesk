@@ -945,3 +945,46 @@ pub async fn delete_route_pool(
     crate::services::route_pool::delete_route_pool(&state.db, &app_type, &pool_id)
         .map_err(|e| e.to_string())
 }
+
+/// 把中转站分组物化为该端线路并加入路由分组（幂等：已物化只同步；
+/// 不切当前供应商、不写 live config）
+#[tauri::command]
+pub async fn add_relay_group_to_pool(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    pool_id: String,
+    group: String,
+) -> Result<crate::services::route_pool::RoutePoolView, String> {
+    require_failover_app(&app_type)?;
+    let app = crate::app_config::AppType::from_str(&app_type).map_err(|e| e.to_string())?;
+    let lane_id = crate::relay::RelayService::ensure_group_lane(&state, &group, app)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // 追加成员（幂等去重靠 sanitize_members 的顺序去重语义）
+    let pool = state
+        .db
+        .get_provider_by_id(&pool_id, &app_type)
+        .map_err(|e| e.to_string())?
+        .filter(|p| p.is_route_pool())
+        .ok_or_else(|| "路由分组不存在".to_string())?;
+    let mut member_ids = crate::services::route_pool::pool_member_ids(&pool);
+    if !member_ids.iter().any(|id| id == &lane_id) {
+        member_ids.push(lane_id);
+    }
+    crate::services::route_pool::update_route_pool(
+        &state.db,
+        &app_type,
+        &pool_id,
+        None,
+        Some(&member_ids),
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+
+    crate::services::route_pool::list_route_pools(&state.db, &app_type)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|v| v.id == pool_id)
+        .ok_or_else(|| "路由分组不存在".to_string())
+}

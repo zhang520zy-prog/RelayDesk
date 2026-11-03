@@ -50,3 +50,11 @@
 - 验证：3 个新测试（plain 改写保其他行字节不变 / zst 重压缩 / already-current+no-binding 跳过）session_manager 95/95；vitest 228/228、tsc、prettier、fmt 全绿
 - 残留：~/.codex/config.toml 里的 [model_providers.custom] 别名仍保留作过渡，token 轮换后老会话走迁移而非别名
 - 待办：非 user_self 端点 Set-Cookie 不回写 vault（投机性大重构，挂起）；用户对 PAT 登录路径的决定
+
+## 2026-11-03 19:00 — 路由分组 RoutePool（ee871c71）
+- 需求：用户要"自由圈选线路成组、组内自定策略、整组作为路由单元"——把分组指派与路由功能打通（自有多key/中继分组线都可当成员）
+- 实现：Provider meta.provider_type="route_pool"+settings_config{poolMembers,poolStrategy}；池=providers 行进队列占一格；select_providers 遇池就地展开成员（逐成员 failover 校验+熔断+与已选去重），组内策略独立（rotate/weight 游标按 pool:{id} 隔离）；禁嵌套、成员须同端
+- UI：路由页每端卡片加"路由分组"块（新建/改名/策略选择/成员 chip 增删/加入队列/删除）；队列分组行显 pool·N 徽标+成员名 tooltip
+- 坑：claude seed circuit_failure_threshold=8（非默认4），测试压满失败次数须≥8
+- 验证：router 池展开/去重/组内 rotate/成员熔断跳过/当前=池展开 5 测试 + service 校验 2 测试全绿；vitest 228/228；tsc/prettier/fmt 干净
+- 待办：分组指派页显示自定义分组 chip（打通感知的第二步，用户提过）；模型级路由（pool 按 model 名匹配，更大工程，用户表示先看编队版）

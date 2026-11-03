@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronUp, Plus, RefreshCw, X } from "lucide-react";
 import {
   relayApi,
+  type RelayGroup,
   type RoutePoolView,
   type RoutingView,
 } from "@/lib/api/relay";
@@ -44,6 +45,7 @@ function AppRoutingCard({ app }: { app: string }) {
   const [allLanes, setAllLanes] = useState<
     { id: string; name: string; isPool: boolean }[]
   >([]);
+  const [relayGroups, setRelayGroups] = useState<RelayGroup[]>([]);
   const refresh = () => {
     relayApi
       .getRoutingView(app)
@@ -64,6 +66,11 @@ function AppRoutingCard({ app }: { app: string }) {
       .getAllLanes(app)
       .then(setAllLanes)
       .catch(() => {});
+    // 中转分组列表需登录态；未登录时成员选择器只显示已有线路
+    relayApi
+      .listGroups()
+      .then(setRelayGroups)
+      .catch(() => setRelayGroups([]));
   };
   useEffect(() => {
     refresh();
@@ -284,27 +291,57 @@ function AppRoutingCard({ app }: { app: string }) {
                     value=""
                     aria-label={t("addPoolMember")}
                     onChange={(e) => {
-                      const id = e.target.value;
-                      if (!id) return;
-                      void write(() =>
-                        relayApi.updateRoutePool(app, pool.id, {
-                          memberIds: [...pool.members.map((x) => x.id), id],
-                        }),
-                      );
+                      const v = e.target.value;
+                      if (!v) return;
+                      if (v.startsWith("group:")) {
+                        void write(() =>
+                          relayApi.addRelayGroupToPool(
+                            app,
+                            pool.id,
+                            v.slice(6),
+                          ),
+                        );
+                      } else {
+                        void write(() =>
+                          relayApi.updateRoutePool(app, pool.id, {
+                            memberIds: [...pool.members.map((x) => x.id), v],
+                          }),
+                        );
+                      }
                       e.target.value = "";
                     }}
                   >
                     <option value="">{t("addPoolMember")}</option>
-                    {allLanes
-                      .filter(
-                        (l) =>
-                          !l.isPool && !pool.members.some((m) => m.id === l.id),
-                      )
-                      .map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.name}
-                        </option>
-                      ))}
+                    {relayGroups.length > 0 && (
+                      <optgroup label={t("poolRelayGroups")}>
+                        {relayGroups
+                          .filter(
+                            (g) =>
+                              !pool.members.some(
+                                (m) =>
+                                  m.id === `universal-${app}-relay-${g.name}`,
+                              ),
+                          )
+                          .map((g) => (
+                            <option key={g.name} value={`group:${g.name}`}>
+                              {g.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={t("poolExistingLanes")}>
+                      {allLanes
+                        .filter(
+                          (l) =>
+                            !l.isPool &&
+                            !pool.members.some((m) => m.id === l.id),
+                        )
+                        .map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}
+                          </option>
+                        ))}
+                    </optgroup>
                   </select>
                 </div>
               </div>
