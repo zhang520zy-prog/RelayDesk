@@ -17,62 +17,6 @@ fn require_failover_app(app_type: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 队列为空时，把该应用全部可故障转移的供应商自动入队。
-/// 顺序 = 供应商 sort_index（当前供应商提到首位）。返回实际入队的 provider id 序。
-fn seed_queue_if_empty(
-    db: &crate::database::Database,
-    app_type: &str,
-) -> Result<Vec<String>, String> {
-    let all_providers = db.get_all_providers(app_type).map_err(|e| e.to_string())?;
-    let queue_nonempty = db
-        .get_failover_queue(app_type)
-        .map_err(|e| e.to_string())?
-        .iter()
-        .any(|item| {
-            all_providers
-                .get(&item.provider_id)
-                .is_some_and(|provider| {
-                    crate::proxy::provider_router::provider_supports_failover(app_type, provider)
-                })
-        });
-    if queue_nonempty {
-        return Ok(Vec::new());
-    }
-
-    let app_enum = crate::app_config::AppType::from_str(app_type)
-        .map_err(|e| format!("无效的应用类型: {e}"))?;
-    let current_id = crate::settings::get_effective_current_provider(db, &app_enum)
-        .map_err(|e| e.to_string())?;
-
-    let mut providers: Vec<_> = all_providers
-        .values()
-        .filter(|provider| {
-            crate::proxy::provider_router::provider_supports_failover(app_type, provider)
-        })
-        .collect();
-    providers.sort_by_key(|p| (p.sort_index.unwrap_or(usize::MAX), p.id.clone()));
-    let mut candidates: Vec<String> = providers.into_iter().map(|p| p.id.clone()).collect();
-
-    if let Some(current) = &current_id {
-        if let Some(pos) = candidates.iter().position(|id| id == current) {
-            candidates.remove(pos);
-            candidates.insert(0, current.clone());
-        }
-    }
-    if candidates.is_empty() {
-        return Err("该应用没有可加入故障转移的供应商，请先添加供应商".to_string());
-    }
-
-    for provider_id in &candidates {
-        db.add_to_failover_queue(app_type, provider_id)
-            .map_err(|e| e.to_string())?;
-    }
-    // add 不写 sort_index——显式按候选顺序落位，保证 P1=当前供应商
-    db.reorder_failover_queue(app_type, &candidates)
-        .map_err(|e| e.to_string())?;
-    Ok(candidates)
-}
-
 /// 为每个托管 ChatGPT 账号物化一条"账号线路" provider（meta 绑定
 /// account_id，请求时由 CodexOAuthManager 注入该账号 token），并在
 /// 故障转移已开时把缺失线路补入队尾。幂等：按 account_id 绑定查重。
@@ -147,12 +91,10 @@ fn require_failover_provider(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        require_failover_app, require_failover_provider, seed_queue_if_empty,
-        sync_codex_account_lanes,
-    };
+    use super::{require_failover_app, require_failover_provider, sync_codex_account_lanes};
     use crate::database::Database;
     use crate::provider::{AuthBinding, AuthBindingSource, Provider, ProviderMeta};
+    use crate::proxy::provider_router::seed_queue_if_empty;
     use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use serde_json::json;
 
@@ -787,17 +729,6 @@ pub async fn set_auto_failover_enabled(
         "[Failover] Setting auto_failover_enabled: app_type='{app_type}', enabled={enabled}"
     );
 
-    // 读取当前配置
-    let mut config = state
-        .db
-        .get_proxy_config_for_app(&app_type)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if enabled && !config.enabled {
-        return Err("需要先启用该应用的代理接管，再开启故障转移".to_string());
-    }
-
     // codex：先把托管 ChatGPT 账号物化为线路 provider，让随后的
     // 播种/入队能看见它们
     if enabled && app_type == "codex" {
@@ -807,82 +738,28 @@ pub async fn set_auto_failover_enabled(
         }
     }
 
-    // 队列为空时把全部可转移供应商自动入队（当前供应商排首位），
-    // 避免"必须先手动加队列才能开启"的死锁
-    let mut auto_added_provider_ids: Vec<String> = Vec::new();
+    // 开启：队列播种 → 未接管时自动接管 → 切 P1 → 置位开关，全在
+    // ProxyService::enable_failover_for_app 内完成；任一步失败都不会留下
+    // “开关开了但流量未走代理”的脏状态。
     let p1_provider_id = if enabled {
-        let all_providers = state
-            .db
-            .get_all_providers(&app_type)
-            .map_err(|e| e.to_string())?;
-        let mut queue = state
-            .db
-            .get_failover_queue(&app_type)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter(|item| {
-                all_providers
-                    .get(&item.provider_id)
-                    .is_some_and(|provider| {
-                        crate::proxy::provider_router::provider_supports_failover(
-                            &app_type, provider,
-                        )
-                    })
-            })
-            .collect::<Vec<_>>();
-
-        if queue.is_empty() {
-            auto_added_provider_ids = seed_queue_if_empty(&state.db, &app_type)?;
-
-            queue = state
-                .db
-                .get_failover_queue(&app_type)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .filter(|item| {
-                    all_providers
-                        .get(&item.provider_id)
-                        .is_some_and(|provider| {
-                            crate::proxy::provider_router::provider_supports_failover(
-                                &app_type, provider,
-                            )
-                        })
-                })
-                .collect();
-        }
-
-        queue
-            .first()
-            .map(|item| item.provider_id.clone())
-            .ok_or_else(|| "故障转移队列为空，无法开启故障转移".to_string())?
+        state
+            .proxy_service
+            .enable_failover_for_app(&app_type)
+            .await?
     } else {
+        let mut config = state
+            .db
+            .get_proxy_config_for_app(&app_type)
+            .await
+            .map_err(|e| e.to_string())?;
+        config.auto_failover_enabled = false;
+        state
+            .db
+            .update_proxy_config_for_app(config)
+            .await
+            .map_err(|e| e.to_string())?;
         String::new()
     };
-
-    // 开启前先切到 P1。只有切换成功后才写入 auto_failover_enabled=true，
-    // 避免 P1 不可切换（例如 official provider）时留下“开关已开但目标未切”的脏状态。
-    if enabled {
-        if let Err(e) = state
-            .proxy_service
-            .switch_proxy_target(&app_type, &p1_provider_id)
-            .await
-        {
-            for provider_id in &auto_added_provider_ids {
-                let _ = state.db.remove_from_failover_queue(&app_type, provider_id);
-            }
-            return Err(e);
-        }
-    }
-
-    // 更新 auto_failover_enabled 字段
-    config.auto_failover_enabled = enabled;
-
-    // 写回数据库
-    state
-        .db
-        .update_proxy_config_for_app(config)
-        .await
-        .map_err(|e| e.to_string())?;
 
     if enabled {
         // 发射 provider-switched 事件（让前端刷新当前供应商）

@@ -3043,7 +3043,10 @@ impl ProxyService {
             .map_err(|e| format!("读取 {app_type} 备份失败: {e}"))?
             .is_some();
         let live_taken_over = self.detect_takeover_in_live_config_for_app(&app_type_enum);
-        let should_sync_backup = has_backup || live_taken_over;
+        // 路由分组是虚拟线路、没有凭据：跳过备份/Live 的供应商配置同步，
+        // 让两者保留上一条真实线路的快照，逻辑 current 仍指向分组本身。
+        let provider_is_pool = provider.is_route_pool();
+        let should_sync_backup = (has_backup || live_taken_over) && !provider_is_pool;
         let outgoing_live_auth_guard =
             if should_sync_backup && matches!(app_type_enum, AppType::Codex) {
                 match outgoing_managed_codex_account_id.as_deref() {
@@ -3106,7 +3109,11 @@ impl ProxyService {
                 }
             }
 
-            if has_backup && !live_taken_over && matches!(app_type_enum, AppType::Codex) {
+            if has_backup
+                && !live_taken_over
+                && matches!(app_type_enum, AppType::Codex)
+                && !provider_is_pool
+            {
                 let effective_provider =
                     build_effective_provider_for_live_with_codex_oauth_manager(
                         self.db.as_ref(),
@@ -3440,6 +3447,93 @@ impl ProxyService {
             log::debug!("代理模式：{app_type} 已对齐到目标供应商 {provider_id}");
         }
         Ok(())
+    }
+
+    /// 一键开启故障转移（与托盘 Auto 模式同一条路径）：
+    /// 队列为空先把全部可转移线路自动入队 → 接管未开时先执行代理接管 →
+    /// 热切换到队列 P1 → 最后置位 auto_failover_enabled。
+    ///
+    /// 任一步失败都不留半开状态：接管/切换失败时 failover 保持关闭，且
+    /// 回滚播种时临时入队的线路；关闭故障转移不清空队列（队列供下次开启
+    /// 复用）由调用方负责，此处只处理开启路径。
+    ///
+    /// 返回实际切到的 P1 provider id（供调用方发事件/刷新 UI）。
+    pub async fn enable_failover_for_app(&self, app_type: &str) -> Result<String, String> {
+        let app = AppType::from_str(app_type).map_err(|e| format!("无效的应用类型: {e}"))?;
+        if !app.supports_local_proxy() {
+            return Err(format!("{} 不支持故障转移", app.as_str()));
+        }
+
+        // 队列为空时把全部可转移供应商自动入队（当前供应商排首位），
+        // 避免"必须先手动加队列才能开启"的死锁
+        let all_providers = self
+            .db
+            .get_all_providers(app_type)
+            .map_err(|e| e.to_string())?;
+        let capable_queue =
+            |db: &Database| -> Result<Vec<crate::database::FailoverQueueItem>, String> {
+                Ok(db
+                    .get_failover_queue(app_type)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .filter(|item| {
+                        all_providers
+                            .get(&item.provider_id)
+                            .is_some_and(|provider| {
+                                crate::proxy::provider_router::provider_supports_failover(
+                                    app_type, provider,
+                                )
+                            })
+                    })
+                    .collect())
+            };
+        let mut queue = capable_queue(&self.db)?;
+
+        let mut auto_added_provider_ids: Vec<String> = Vec::new();
+        if queue.is_empty() {
+            auto_added_provider_ids =
+                crate::proxy::provider_router::seed_queue_if_empty(&self.db, app_type)?;
+            queue = capable_queue(&self.db)?;
+        }
+
+        let p1_provider_id = queue
+            .first()
+            .map(|item| item.provider_id.clone())
+            .ok_or_else(|| "故障转移队列为空，无法开启故障转移".to_string())?;
+
+        // 接管：未开时备份 Live、把应用配置改指本地代理；已开时是幂等
+        // 快速路径，同时兜住"标志开但代理进程没在跑"的边界（start 是
+        // 无条件前置步骤）。失败时报真实接管错误（如配置文件缺失），
+        // failover 保持关闭。
+        if let Err(e) = self.set_takeover_for_app(app_type, true).await {
+            for provider_id in &auto_added_provider_ids {
+                let _ = self.db.remove_from_failover_queue(app_type, provider_id);
+            }
+            return Err(e);
+        }
+
+        // 开启前先切到 P1。只有切换成功后才写入 auto_failover_enabled=true，
+        // 避免 P1 不可切换（例如 official provider）时留下“开关已开但目标未切”的脏状态。
+        if let Err(e) = self.switch_proxy_target(app_type, &p1_provider_id).await {
+            for provider_id in &auto_added_provider_ids {
+                let _ = self.db.remove_from_failover_queue(app_type, provider_id);
+            }
+            return Err(e);
+        }
+
+        // 重新读行再写：接管/切换期间可能更新过 proxy_config 其他字段
+        let mut config = self
+            .db
+            .get_proxy_config_for_app(app_type)
+            .await
+            .map_err(|e| e.to_string())?;
+        config.auto_failover_enabled = true;
+        self.db
+            .update_proxy_config_for_app(config)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        Ok(p1_provider_id)
     }
 
     // ==================== Live 配置读写辅助方法 ====================
@@ -10775,5 +10869,254 @@ experimental_bearer_token = "PROXY_MANAGED"
             .expect("read backup")
             .expect("backup exists");
         assert_eq!(backup.original_config, original_backup);
+    }
+
+    fn claude_lane(id: &str, key: &str) -> Provider {
+        Provider::with_id(
+            id.to_string(),
+            format!("Lane {id}"),
+            json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": key,
+                    "ANTHROPIC_BASE_URL": format!("https://{id}.example"),
+                }
+            }),
+            None,
+        )
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn enable_failover_auto_takes_over_and_switches_to_p1() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        crate::settings::update_settings(crate::settings::AppSettings::default())
+            .expect("reset settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+
+        db.save_provider("claude", &claude_lane("a", "a-key"))
+            .expect("save a");
+        db.save_provider("claude", &claude_lane("b", "b-key"))
+            .expect("save b");
+        db.set_current_provider("claude", "a").expect("set current");
+        crate::settings::set_current_provider(&AppType::Claude, Some("a"))
+            .expect("set local current");
+        service
+            .write_claude_live(&json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": "a-key",
+                    "ANTHROPIC_BASE_URL": "https://a.example",
+                }
+            }))
+            .expect("seed live");
+
+        let p1 = service
+            .enable_failover_for_app("claude")
+            .await
+            .expect("enable failover without prior takeover");
+        assert_eq!(p1, "a", "seeded queue keeps current provider first");
+
+        let config = db
+            .get_proxy_config_for_app("claude")
+            .await
+            .expect("read proxy config");
+        assert!(
+            config.enabled,
+            "failover enable must auto-activate takeover"
+        );
+        assert!(config.auto_failover_enabled, "failover flag must be set");
+
+        let live = service.read_claude_live().expect("read live");
+        let base_url = live
+            .get("env")
+            .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            base_url.contains("127.0.0.1"),
+            "live must point at the local proxy, got {base_url}"
+        );
+
+        let backup = db
+            .get_live_backup("claude")
+            .await
+            .expect("read backup")
+            .expect("backup exists after takeover");
+        assert!(
+            backup.original_config.contains("a-key"),
+            "backup must keep the pre-takeover lane snapshot"
+        );
+
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+            Some("a"),
+            "logical current must be the queue P1"
+        );
+        let queue = db.get_failover_queue("claude").expect("read queue");
+        assert_eq!(queue.len(), 2, "seed must enqueue both lanes");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn enable_failover_fails_without_live_and_stays_off() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        crate::settings::update_settings(crate::settings::AppSettings::default())
+            .expect("reset settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+
+        db.save_provider("claude", &claude_lane("a", "a-key"))
+            .expect("save a");
+        db.set_current_provider("claude", "a").expect("set current");
+        crate::settings::set_current_provider(&AppType::Claude, Some("a"))
+            .expect("set local current");
+        // 故意不写 Live 配置：接管必须失败，且 failover 不许留下半开状态
+
+        let err = service
+            .enable_failover_for_app("claude")
+            .await
+            .expect_err("missing live config must fail takeover");
+        assert!(
+            err.contains("Claude 配置文件不存在"),
+            "error should surface the real takeover cause, got: {err}"
+        );
+
+        let config = db
+            .get_proxy_config_for_app("claude")
+            .await
+            .expect("read proxy config");
+        assert!(!config.enabled, "failed takeover must not mark enabled");
+        assert!(
+            !config.auto_failover_enabled,
+            "failed enable must not leave failover flag on"
+        );
+        assert!(
+            db.get_live_backup("claude")
+                .await
+                .expect("read backup")
+                .is_none(),
+            "failed takeover must not leave a backup"
+        );
+        assert!(
+            db.get_failover_queue("claude")
+                .expect("read queue")
+                .is_empty(),
+            "auto-seeded queue rows must roll back on takeover failure"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn enable_failover_idempotent_when_already_taken_over() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        crate::settings::update_settings(crate::settings::AppSettings::default())
+            .expect("reset settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+
+        db.save_provider("claude", &claude_lane("a", "a-key"))
+            .expect("save a");
+        db.save_provider("claude", &claude_lane("b", "b-key"))
+            .expect("save b");
+        db.set_current_provider("claude", "a").expect("set current");
+        crate::settings::set_current_provider(&AppType::Claude, Some("a"))
+            .expect("set local current");
+        service
+            .write_claude_live(&json!({
+                "env": { "ANTHROPIC_API_KEY": "a-key" }
+            }))
+            .expect("seed live");
+        service
+            .set_takeover_for_app("claude", true)
+            .await
+            .expect("pre-activate takeover");
+
+        let p1 = service
+            .enable_failover_for_app("claude")
+            .await
+            .expect("enable failover on taken-over app");
+        assert_eq!(p1, "a");
+
+        let config = db
+            .get_proxy_config_for_app("claude")
+            .await
+            .expect("read proxy config");
+        assert!(config.enabled);
+        assert!(config.auto_failover_enabled);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn enable_failover_points_current_at_pool_p1_and_keeps_backup() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        crate::settings::update_settings(crate::settings::AppSettings::default())
+            .expect("reset settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+
+        let lane = claude_lane("a", "a-key");
+        db.save_provider("claude", &lane).expect("save a");
+        db.set_current_provider("claude", "a").expect("set current");
+        crate::settings::set_current_provider(&AppType::Claude, Some("a"))
+            .expect("set local current");
+        service
+            .write_claude_live(&json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": "a-key",
+                    "ANTHROPIC_BASE_URL": "https://a.example",
+                }
+            }))
+            .expect("seed live");
+
+        let pool = crate::services::route_pool::create_route_pool(db.as_ref(), "claude", "分组1")
+            .expect("create pool");
+        db.add_to_failover_queue("claude", &pool.id)
+            .expect("enqueue pool as P1");
+
+        let p1 = service
+            .enable_failover_for_app("claude")
+            .await
+            .expect("enable failover with pool P1");
+        assert_eq!(p1, pool.id);
+
+        assert_eq!(
+            crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+            Some(pool.id.as_str()),
+            "logical current must point at the pool lane"
+        );
+        let backup = db
+            .get_live_backup("claude")
+            .await
+            .expect("read backup")
+            .expect("backup exists");
+        assert!(
+            backup.original_config.contains("a-key")
+                && !backup.original_config.contains("poolMembers"),
+            "pool switch must not write pool internals into the live backup: {}",
+            backup.original_config
+        );
+        // Live 仍是接管后的代理配置：分组无凭据，不该被写成上游
+        let live = service.read_claude_live().expect("read live");
+        let base_url = live
+            .get("env")
+            .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            base_url.contains("127.0.0.1"),
+            "pool switch must keep the proxy takeover live fields, got {base_url}"
+        );
     }
 }

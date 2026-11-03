@@ -105,3 +105,13 @@
   3. 非 user_self 端点 Set-Cookie 不回写 vault（残留洞，投机性大重构，低优先）
   4. ~/.codex/config.toml 的 [model_providers.custom] 别名：迁移功能跑过后可删，过渡残留
 - 坑速查：claude seed circuit_threshold=8；usize::MAX 不可做 JS 哨兵；relay::service 私有走 crate::relay::RelayService；zstd 流不可 seek 需全量解压
+
+## 2026-11-03 21:05 — 一键开启故障转移：自动接管（magpie 式 UX 差距闭合）
+- 背景：路由页勾「故障转移」报「需要先启用该应用的代理接管」——用户要求 magpie 式一键介入，不该跨页找接管开关
+- 落地：`ProxyService::enable_failover_for_app(app_type)` 编排全链路——队列空播种（seed_queue_if_empty）→ `set_takeover_for_app(true)` 无条件调（自带 start() + 已接管幂等快速路径，还兜住"标志开但代理没跑"）→ `switch_proxy_target(P1)` → 置位 auto_failover_enabled。任一步失败 failover 保持关闭且回滚播种行，接管失败报真实原因（如 "Claude 配置文件不存在"）
+- 命令层 `set_auto_failover_enabled` 收敛为薄壳：codex lane sync → service 调用 → emit + 托盘刷新；关闭路径只写 flag=false（不清队列、不动接管）
+- 连带堵住的洞：P1 是分组时 `switch_proxy_target` 原会把 `{poolMembers}` 同步进 live 备份/claude live——`hot_switch_provider_inner` 现在对 `provider.is_route_pool()` 跳过全部 provider 配置同步（备份保留上一条真实线路快照，逻辑 current 仍可指向分组）
+- `seed_queue_if_empty` 从 commands/failover.rs 挪到 `proxy::provider_router.rs`（pub(crate)，与 provider_supports_failover 同域）；托盘 Auto 路径未动（它的保守播种语义：只入队当前供应商 vs 路由页全量播种——行为差异是有意的）
+- i18n failoverToggleHint 改为"未接管时自动完成接管"，不再要求用户手动两步
+- 验证：Rust lib 3025/3025（+4：无接管自动接管+切P1/无live失败不留半开/已接管幂等/池P1不写备份）、integration 全绿、vitest routingPage 7/7、tsc/prettier/fmt 干净
+- 坑：set_takeover_for_app 是无条件前置 start() 的幂等入口，别再加 enabled 标志判断绕过它；分组是虚拟线路无凭据，任何把 provider.settings_config 落到 live/备份的路径都要对 is_route_pool 设防

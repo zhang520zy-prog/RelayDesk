@@ -39,6 +39,57 @@ pub(crate) fn provider_supports_failover(app_type: &str, provider: &Provider) ->
         .is_some_and(|account_id| !account_id.trim().is_empty())
 }
 
+/// 队列为空时，把该应用全部可故障转移的供应商自动入队。
+/// 顺序 = 供应商 sort_index（当前供应商提到首位）。返回实际入队的 provider id 序。
+pub(crate) fn seed_queue_if_empty(
+    db: &crate::database::Database,
+    app_type: &str,
+) -> Result<Vec<String>, String> {
+    let all_providers = db.get_all_providers(app_type).map_err(|e| e.to_string())?;
+    let queue_nonempty = db
+        .get_failover_queue(app_type)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|item| {
+            all_providers
+                .get(&item.provider_id)
+                .is_some_and(|provider| provider_supports_failover(app_type, provider))
+        });
+    if queue_nonempty {
+        return Ok(Vec::new());
+    }
+
+    let app_enum = AppType::from_str(app_type).map_err(|e| format!("无效的应用类型: {e}"))?;
+    let current_id = crate::settings::get_effective_current_provider(db, &app_enum)
+        .map_err(|e| e.to_string())?;
+
+    let mut providers: Vec<_> = all_providers
+        .values()
+        .filter(|provider| provider_supports_failover(app_type, provider))
+        .collect();
+    providers.sort_by_key(|p| (p.sort_index.unwrap_or(usize::MAX), p.id.clone()));
+    let mut candidates: Vec<String> = providers.into_iter().map(|p| p.id.clone()).collect();
+
+    if let Some(current) = &current_id {
+        if let Some(pos) = candidates.iter().position(|id| id == current) {
+            candidates.remove(pos);
+            candidates.insert(0, current.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return Err("该应用没有可加入故障转移的供应商，请先添加供应商".to_string());
+    }
+
+    for provider_id in &candidates {
+        db.add_to_failover_queue(app_type, provider_id)
+            .map_err(|e| e.to_string())?;
+    }
+    // add 不写 sort_index——显式按候选顺序落位，保证 P1=当前供应商
+    db.reorder_failover_queue(app_type, &candidates)
+        .map_err(|e| e.to_string())?;
+    Ok(candidates)
+}
+
 /// 供应商路由器
 pub struct ProviderRouter {
     /// 数据库连接

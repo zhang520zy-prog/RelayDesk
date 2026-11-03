@@ -158,7 +158,7 @@ describe("RoutingPage queue management", () => {
   it("shows the backend error when failover toggle is rejected", async () => {
     server.use(
       post("set_auto_failover_enabled", () =>
-        HttpResponse.json("需要先启用该应用的代理接管，再开启故障转移", {
+        HttpResponse.json("Claude 配置文件不存在，无法接管", {
           status: 500,
         }),
       ),
@@ -171,7 +171,7 @@ describe("RoutingPage queue management", () => {
     const toggle = toggles[0];
     await user.click(toggle);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "需要先启用该应用的代理接管",
+      "Claude 配置文件不存在",
     );
   });
 
