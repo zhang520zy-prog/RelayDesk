@@ -87,6 +87,12 @@
 - 验证：Rust 3021/3021（+6：glob 语义/清洗/空表匹配/不匹配跳格/全不匹配报错/关转移当前池不匹配）、vitest 229/229（+1 编辑模型过滤）、tsc、prettier、fmt 干净
 - 待办同前：PAT 登录路径等用户走一遍；非 user_self 端点 Set-Cookie 回写；config.toml custom 别名清理
 
+## 2026-11-03 20:25 — config.toml custom 别名清理核验 [DONE]
+- 结论：待办 #4 无需再做——config.toml 只有 `model_provider="relaydesk"` + `[model_providers.relaydesk]`，custom 别名已不存在
+- 实证：~/.codex/sessions 0 个 custom 绑定；archived_sessions 42 个 rollout 的**首个** session_meta 全部 = "relaydesk"（迁移已跑过）；9 个文件残留的 "custom" 全在 fork 父会话的第二条 session_meta / thread_settings 事件里——历史记录非活跃绑定，codex resume 只读首个 meta → 全部可恢复
+- 判定边界：父会话 meta 不该改写（篡改历史），app migrate 也只动首个 meta——语义一致
+- 剩 2 项均非代码可做：① PAT 登录走查（登录页"访问令牌登录"，等用户真机过一遍验证免疫 web 互踢）② 非 user_self 端点 Set-Cookie 回写（投机性重构，且已实证 new-api 只在 refresh 轮换 refresh cookie——大概率非问题，建议直接砍掉待办）
+
 ## 2026-11-03 19:45 — 会话交接（新会话从这里读）
 - 仓库：/Users/ilaohuyo/Documents/projects/RelayDesk/cc-switch，分支 devin/ui-motion-logo
 - 运行态：pnpm dev:beta 后台跑着（vite :3000 + target/debug/relaydesk，beta 配置 ~/.relaydesk-beta）；前端热更新、Rust 改动自动重编译
