@@ -209,6 +209,33 @@ fn delete_session_with_roots(
     ))
 }
 
+/// 会话迁移：把会话文件里绑定的 provider 名改写为当前线路。
+/// 目前只有 codex 的 rollout 存 `model_provider` 绑定（切换中转后会话
+/// 打不开就因为这个）；其他应用端会话无此字段，如实返回无需迁移。
+pub fn migrate_sessions(provider_id: &str) -> Result<codex::SessionMigrationReport, String> {
+    if provider_id != "codex" {
+        return Ok(codex::SessionMigrationReport {
+            provider: provider_id.to_string(),
+            supported: false, // 该端会话无 provider 绑定，前端显示无需迁移
+            ..Default::default()
+        });
+    }
+
+    let config_text = crate::codex_config::read_codex_config_text().unwrap_or_default();
+    let doc = config_text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("config.toml 解析失败: {e}"))?;
+    let target = doc
+        .get("model_provider")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "config.toml 未设置 model_provider，无可迁移目标".to_string())?
+        .to_string();
+
+    Ok(codex::migrate_sessions_to_provider(&target))
+}
+
 fn provider_roots(provider_id: &str) -> Result<Vec<PathBuf>, String> {
     let roots = match provider_id {
         "codex" => codex::session_roots(),

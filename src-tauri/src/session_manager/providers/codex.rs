@@ -15,8 +15,8 @@ use crate::codex_state_db::codex_state_db_paths;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
-    extract_text, open_text_lines, parse_timestamp_to_ms, path_basename, read_head_tail_lines,
-    truncate_summary, TITLE_MAX_CHARS,
+    extract_text, is_zstd_jsonl, open_text_lines, parse_timestamp_to_ms, path_basename,
+    read_head_tail_lines, truncate_summary, TITLE_MAX_CHARS,
 };
 
 const PROVIDER_ID: &str = "codex";
@@ -537,6 +537,129 @@ fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
             }
         }
     }
+}
+
+// ---------- 会话迁移：rollout 里绑定的 model_provider 改写为当前线路 ----------
+
+/// `"model_provider":"custom"` —— 只替换字符串值，其余字节原样保留
+static MODEL_PROVIDER_FIELD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"("model_provider"\s*:\s*")([^"]*)(")"#).unwrap());
+
+#[derive(Debug, Default, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMigrationReport {
+    pub provider: String,
+    pub target_provider: String,
+    /// 该应用端的会话文件是否存 provider 绑定（目前仅 codex）
+    #[serde(default)]
+    pub supported: bool,
+    /// 扫描到的会话文件总数
+    pub scanned: usize,
+    /// 改写成功的文件数
+    pub migrated: usize,
+    /// 已绑定当前 provider、无需改写的文件数
+    pub already_current: usize,
+    /// 文件里没有 model_provider 绑定的文件数（走 config 默认，不受影响）
+    pub no_binding: usize,
+    pub errors: Vec<String>,
+}
+
+enum MigrateOutcome {
+    Migrated,
+    AlreadyCurrent,
+    NoBinding,
+}
+
+/// 老会话的 session_meta.model_provider 记录着创建时的 provider 名
+///（如 cc-switch 时代的 `custom`）；重开会话时 codex 按它解析 config.toml
+/// 的 provider，名字已死则整个会话打不开。逐文件把该字段改写为当前线路。
+/// `.jsonl.zst` 走解压→改写→重压缩；写回用同目录临时文件 + rename 原子替换。
+pub fn migrate_sessions_to_provider(target_provider: &str) -> SessionMigrationReport {
+    let mut report = SessionMigrationReport {
+        provider: PROVIDER_ID.to_string(),
+        target_provider: target_provider.to_string(),
+        supported: true,
+        ..Default::default()
+    };
+
+    let mut files = Vec::new();
+    for root in session_roots() {
+        collect_jsonl_files(&root, &mut files);
+    }
+    report.scanned = files.len();
+
+    for path in files {
+        match migrate_session_file(&path, target_provider) {
+            Ok(MigrateOutcome::Migrated) => report.migrated += 1,
+            Ok(MigrateOutcome::AlreadyCurrent) => report.already_current += 1,
+            Ok(MigrateOutcome::NoBinding) => report.no_binding += 1,
+            Err(e) => report.errors.push(format!("{}: {e}", path.display())),
+        }
+    }
+    report
+}
+
+fn migrate_session_file(path: &Path, target: &str) -> Result<MigrateOutcome, String> {
+    let reader = open_text_lines(path).map_err(|e| format!("读取失败: {e}"))?;
+    let mut lines = Vec::new();
+    for line in reader.lines() {
+        lines.push(line.map_err(|e| format!("读取失败: {e}"))?);
+    }
+
+    // session_meta 只有一个；找到它的 model_provider 绑定
+    let mut meta_idx: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        if !line.contains("session_meta") || !line.contains("model_provider") {
+            continue;
+        }
+        let is_meta = serde_json::from_str::<Value>(line)
+            .ok()
+            .and_then(|v| {
+                v.get("type")
+                    .and_then(Value::as_str)
+                    .map(|s| s == "session_meta")
+            })
+            .unwrap_or(false);
+        if is_meta {
+            meta_idx = Some(i);
+            break;
+        }
+    }
+    let Some(idx) = meta_idx else {
+        return Ok(MigrateOutcome::NoBinding);
+    };
+
+    let caps = MODEL_PROVIDER_FIELD_RE
+        .captures(&lines[idx])
+        .ok_or_else(|| "session_meta 行缺少 model_provider 字段".to_string())?;
+    if caps.get(2).map(|m| m.as_str()) == Some(target) {
+        return Ok(MigrateOutcome::AlreadyCurrent);
+    }
+
+    lines[idx] = MODEL_PROVIDER_FIELD_RE
+        .replace(&lines[idx], |c: &regex::Captures| {
+            format!("{}{}{}", &c[1], target, &c[3])
+        })
+        .into_owned();
+
+    let mut content = lines.join("\n");
+    content.push('\n');
+
+    let tmp = path.with_file_name(format!(
+        "{}.rdtmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("session")
+    ));
+    if is_zstd_jsonl(path) {
+        let encoded =
+            zstd::encode_all(content.as_bytes(), 3).map_err(|e| format!("压缩失败: {e}"))?;
+        std::fs::write(&tmp, encoded).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    } else {
+        std::fs::write(&tmp, content.as_bytes()).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    }
+    std::fs::rename(&tmp, path).map_err(|e| format!("替换原文件失败: {e}"))?;
+    Ok(MigrateOutcome::Migrated)
 }
 
 #[cfg(test)]
@@ -1072,5 +1195,73 @@ mod tests {
         assert_eq!(msgs[0].role, "user");
         assert_eq!(msgs[0].content, "修复空指针崩溃");
         assert_eq!(msgs[1].role, "assistant");
+    }
+
+    // ---------- migrate_session_file ----------
+
+    const MIGRATE_META: &str = "{\"timestamp\":\"2026-03-06T21:50:12Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"mig-id\",\"cwd\":\"/tmp/project\",\"model_provider\":\"custom\"}}";
+    const MIGRATE_MSG: &str = "{\"timestamp\":\"2026-03-06T21:50:13Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"hi\"}}";
+
+    #[test]
+    fn migrate_rewrites_plain_jsonl_provider_binding() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("session.jsonl");
+        std::fs::write(&path, format!("{MIGRATE_META}\n{MIGRATE_MSG}\n")).expect("write");
+
+        let outcome = migrate_session_file(&path, "relaydesk").expect("migrate");
+        assert!(matches!(outcome, MigrateOutcome::Migrated));
+
+        let lines: Vec<String> = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(lines.len(), 2);
+        // 绑定已改写、其余行字节级不变
+        assert!(lines[0].contains("\"model_provider\":\"relaydesk\""));
+        assert!(!lines[0].contains("\"model_provider\":\"custom\""));
+        assert_eq!(lines[1], MIGRATE_MSG);
+    }
+
+    #[test]
+    fn migrate_rewrites_zst_rollout_and_recompresses() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("rollout-x.jsonl.zst");
+        std::fs::write(
+            &path,
+            zstd::encode_all(format!("{MIGRATE_META}\n{MIGRATE_MSG}\n").as_bytes(), 0)
+                .expect("encode"),
+        )
+        .expect("write zst");
+
+        let outcome = migrate_session_file(&path, "relaydesk").expect("migrate");
+        assert!(matches!(outcome, MigrateOutcome::Migrated));
+
+        // 仍是合法 zstd 流，解出来绑定已改
+        let decoded =
+            zstd::decode_all(std::fs::read(&path).expect("read").as_slice()).expect("decode");
+        let text = String::from_utf8(decoded).expect("utf8");
+        assert!(text.contains("\"model_provider\":\"relaydesk\""));
+        assert!(text.contains(MIGRATE_MSG));
+    }
+
+    #[test]
+    fn migrate_skips_already_current_and_no_binding() {
+        let temp = tempdir().expect("tempdir");
+
+        let current = temp.path().join("current.jsonl");
+        let current_meta = MIGRATE_META.replace("\"custom\"", "\"relaydesk\"");
+        std::fs::write(&current, format!("{current_meta}\n")).expect("write");
+        assert!(matches!(
+            migrate_session_file(&current, "relaydesk").expect("migrate"),
+            MigrateOutcome::AlreadyCurrent
+        ));
+
+        let no_binding = temp.path().join("none.jsonl");
+        std::fs::write(&no_binding, format!("{MIGRATE_MSG}\n")).expect("write");
+        assert!(matches!(
+            migrate_session_file(&no_binding, "relaydesk").expect("migrate"),
+            MigrateOutcome::NoBinding
+        ));
     }
 }

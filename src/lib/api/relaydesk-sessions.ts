@@ -18,6 +18,22 @@ export interface RelaySessionMessage {
   ts?: number;
 }
 
+export interface SessionMigrationReport {
+  provider: string;
+  targetProvider: string;
+  /** 该端会话是否存 provider 绑定（目前仅 codex） */
+  supported: boolean;
+  /** 扫描到的会话文件总数 */
+  scanned: number;
+  /** 改写成功的文件数 */
+  migrated: number;
+  /** 已绑定当前 provider、无需改写 */
+  alreadyCurrent: number;
+  /** 无 provider 绑定的文件数 */
+  noBinding: number;
+  errors: string[];
+}
+
 export const relaydeskSessionApi = {
   list: () => invoke<RelaySessionMeta[]>("list_sessions"),
 
@@ -33,6 +49,11 @@ export const relaydeskSessionApi = {
       sessionId,
       sourcePath,
     }),
+
+  /** 批量把会话文件里绑定的 provider 名改写为当前线路。
+   *  切换中转后老会话打不开就是因为 rollout 里存的是旧名。 */
+  migrate: (providerId: string) =>
+    invoke<SessionMigrationReport>("migrate_sessions", { providerId }),
 
   launchTerminal: (command: string, cwd?: string | null) =>
     invoke<boolean>("launch_session_terminal", {

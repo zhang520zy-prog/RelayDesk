@@ -42,3 +42,11 @@
 - fa746b0b 恢复被拒→密码表单自动展开+预填
 - ed1f9bfa 分组 apply 置顶入队+分组徽标
 - 20c730d2 new-api refresh 协议（旧代重放撤销语义）
+
+## 2026-11-03 17:50 — 会话 provider 迁移（内置批量修复）82f1cfc2
+- 背景：老 codex rollout 的 session_meta.model_provider="custom"（cc-switch 时代名）；重开会话按该名查 config.toml provider → 全部打不开。实证 114 个会话文件全带此绑定；claude/gemini 会话无此字段
+- 落地：codex.rs `migrate_sessions_to_provider` —— 逐文件找 session_meta 行，正则只换 `"model_provider":"X"` 的值；.jsonl.zst 解压→改写→重压缩；同目录 .rdtmp + rename 原子写；mod.rs `migrate_sessions` 读 config.toml 当前 model_provider 为目标（非 codex 返回 supported=false）；命令 `migrate_sessions` + 会话页 codex 组头部"迁移会话"按钮（confirm→toast 报告）
+- 防呆：usize::MAX 哨兵会序列化成 1.8e19 ≠ MAX_SAFE_INTEGER → 改 supported bool 字段
+- 验证：3 个新测试（plain 改写保其他行字节不变 / zst 重压缩 / already-current+no-binding 跳过）session_manager 95/95；vitest 228/228、tsc、prettier、fmt 全绿
+- 残留：~/.codex/config.toml 里的 [model_providers.custom] 别名仍保留作过渡，token 轮换后老会话走迁移而非别名
+- 待办：非 user_self 端点 Set-Cookie 不回写 vault（投机性大重构，挂起）；用户对 PAT 登录路径的决定

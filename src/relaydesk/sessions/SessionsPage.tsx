@@ -19,6 +19,7 @@ import {
   Copy,
   Check,
   TerminalSquare,
+  Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
 import { copyText } from "@/lib/clipboard";
@@ -116,6 +117,7 @@ export function SessionsPage() {
   const [selected, setSelected] = useState<RelaySessionMeta | null>(null);
   const [search, setSearch] = useState("");
   const [resumeBusy, setResumeBusy] = useState(false);
+  const [migrateBusy, setMigrateBusy] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
 
   // 各目标桌面端安装状态——决定"在桌面端打开"是否可用
@@ -195,6 +197,43 @@ export function SessionsPage() {
       await client.invalidateQueries({ queryKey: ["relaydesk", "sessions"] });
     } catch {
       toast.error(t("deleteSessionFailed"));
+    }
+  };
+
+  const handleMigrate = async (providerId: string) => {
+    if (migrateBusy) return;
+    if (
+      !window.confirm(
+        t("confirmMigrateSessions", { provider: providerLabel(providerId) }),
+      )
+    )
+      return;
+    setMigrateBusy(true);
+    try {
+      const report = await relaydeskSessionApi.migrate(providerId);
+      if (!report.supported) {
+        toast.info(t("migrateSessionsUnsupported"));
+      } else if (report.errors.length > 0) {
+        toast.error(
+          t("migrateSessionsFailed") +
+            ` (${report.errors.length}/${report.scanned})`,
+        );
+      } else if (report.migrated > 0) {
+        toast.success(
+          t("migrateSessionsDone", {
+            migrated: report.migrated,
+            target: report.targetProvider,
+            current: report.alreadyCurrent,
+          }),
+        );
+      } else {
+        toast.success(t("migrateSessionsNone"));
+      }
+      await client.invalidateQueries({ queryKey: ["relaydesk", "sessions"] });
+    } catch {
+      toast.error(t("migrateSessionsFailed"));
+    } finally {
+      setMigrateBusy(false);
     }
   };
 
@@ -287,6 +326,18 @@ export function SessionsPage() {
                   <AiToolIcon id={providerId} />
                   {providerLabel(providerId)}
                   <span className="rd-muted">{sessions.length}</span>
+                  {providerId === "codex" && (
+                    <button
+                      type="button"
+                      className="rd-session-migrate"
+                      title={t("migrateSessionsHint")}
+                      disabled={migrateBusy}
+                      onClick={() => void handleMigrate(providerId)}
+                    >
+                      <Wrench size={12} aria-hidden="true" />
+                      {t("migrateSessions")}
+                    </button>
+                  )}
                 </h2>
                 <ul>
                   {sessions.map((session) => (

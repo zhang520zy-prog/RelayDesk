@@ -862,6 +862,26 @@
   font-size: var(--rd-font-caption);
   font-weight: var(--rd-weight-regular);
 }
+.rd-session-migrate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--rd-border);
+  border-radius: var(--rd-radius-sm);
+  background: var(--rd-bg-elevated);
+  color: var(--rd-text-muted);
+  font-size: var(--rd-font-caption);
+  cursor: pointer;
+}
+.rd-session-migrate:hover:not(:disabled) {
+  color: var(--rd-accent);
+  border-color: var(--rd-accent);
+}
+.rd-session-migrate:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .rd-session-provider ul {
   list-style: none;
   margin: 0;

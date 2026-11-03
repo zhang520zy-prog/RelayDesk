@@ -377,11 +377,7 @@ export function LoginPage({
                       {t(tokenMode ? "backToPasswordLogin" : "useTokenLogin")}
                     </button>
                   )}
-                  <a
-                    href={RELAY_SIGN_UP_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
+                  <a href={RELAY_SIGN_UP_URL} target="_blank" rel="noreferrer">
                     {t("register")}
                   </a>
                   <a

@@ -117,3 +117,15 @@ pub async fn delete_sessions(
         .await
         .map_err(|e| format!("Failed to delete sessions: {e}"))
 }
+
+/// 批量把某应用端会话文件里绑定的 provider 名改写为当前线路
+///（典型场景：切换中转后老会话打不开——rollout 里存的是旧 provider 名）。
+#[tauri::command]
+pub async fn migrate_sessions(
+    providerId: String,
+) -> Result<session_manager::providers::codex::SessionMigrationReport, String> {
+    let provider_id = providerId.clone();
+    tauri::async_runtime::spawn_blocking(move || session_manager::migrate_sessions(&provider_id))
+        .await
+        .map_err(|e| format!("Failed to migrate sessions: {e}"))?
+}
