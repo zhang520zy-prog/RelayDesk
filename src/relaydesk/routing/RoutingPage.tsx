@@ -77,6 +77,20 @@ function AppRoutingCard({ app }: { app: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app]);
 
+  // 路由实况每 5s 轻量自刷：让"最近使用"徽标跟上实际流量
+  useEffect(() => {
+    const id = setInterval(() => {
+      relayApi
+        .getRoutingView(app)
+        .then((v) => {
+          setView(v);
+          setError(false);
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => clearInterval(id);
+  }, [app]);
+
   const write = async (fn: () => Promise<unknown>) => {
     try {
       setActionError(null);
@@ -100,6 +114,17 @@ function AppRoutingCard({ app }: { app: string }) {
         ids.map((id, i) => ({ id, sortIndex: i + 1 })),
       ),
     );
+  };
+
+  const newestUsedAt = Math.max(
+    0,
+    ...(view?.candidates ?? []).map((c) => c.lastUsedAt ?? 0),
+  );
+  const fmtTime = (ts: number) => {
+    const d = new Date(ts * 1000);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(
+      d.getMinutes(),
+    ).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
   };
 
   return (
@@ -179,6 +204,11 @@ function AppRoutingCard({ app }: { app: string }) {
           <div className="rd-pool-block">
             <div className="rd-pool-head">
               <span className="rd-pool-title">{t("routePools")}</span>
+              {!view.failoverEnabled && pools.length > 0 && (
+                <span className="rd-pool-offhint">
+                  {t("poolFailoverOffHint")}
+                </span>
+              )}
               <button
                 type="button"
                 className="rd-pool-new"
@@ -233,19 +263,17 @@ function AppRoutingCard({ app }: { app: string }) {
                   {pool.inQueue ? (
                     <span className="rd-pool-inq">{t("poolInQueue")}</span>
                   ) : (
-                    view.failoverEnabled && (
-                      <button
-                        type="button"
-                        className="rd-pool-inq-btn"
-                        onClick={() =>
-                          void write(() =>
-                            relayApi.addToFailoverQueue(app, pool.id),
-                          )
-                        }
-                      >
-                        {t("enqueuePool")}
-                      </button>
-                    )
+                    <button
+                      type="button"
+                      className="rd-pool-inq-btn"
+                      onClick={() =>
+                        void write(() =>
+                          relayApi.addToFailoverQueue(app, pool.id),
+                        )
+                      }
+                    >
+                      {t("enqueuePool")}
+                    </button>
                   )}
                   <button
                     type="button"
@@ -393,6 +421,20 @@ function AppRoutingCard({ app }: { app: string }) {
                     className={`rd-route-live__row-dot rd-route-live__row-dot--${c.circuit}`}
                     title={t(`circuit_${c.circuit}`)}
                   />
+                  {c.lastUsedAt != null && (
+                    <span
+                      className={`rd-route-live__row-stat rd-route-live__row-last${
+                        c.lastUsedAt === newestUsedAt
+                          ? " rd-route-live__row-last--live"
+                          : ""
+                      }`}
+                      title={t("lastUsedHint")}
+                    >
+                      {c.lastUsedAt === newestUsedAt
+                        ? t("lastUsedLive", { t: fmtTime(c.lastUsedAt) })
+                        : fmtTime(c.lastUsedAt)}
+                    </span>
+                  )}
                   <span className="rd-route-live__row-stat">
                     {t("todayCount", { n: c.todayRequests })}
                   </span>

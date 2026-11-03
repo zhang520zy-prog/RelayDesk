@@ -571,6 +571,9 @@ pub struct RoutingViewRow {
     /// 分组内策略（非分组为 None）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pool_strategy: Option<String>,
+    /// 该线路最后一次实际处理请求的时间戳（秒）；从未服务过为 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
 }
 
 #[derive(serde::Serialize)]
@@ -658,6 +661,10 @@ pub async fn get_routing_view(
         .db
         .get_provider_request_counts_today(&app_type)
         .unwrap_or_default();
+    let last_used = state
+        .db
+        .get_provider_last_used(&app_type)
+        .unwrap_or_default();
     let now = chrono::Utc::now().timestamp();
     let stats = state
         .db
@@ -728,10 +735,11 @@ pub async fn get_routing_view(
             avg_latency_ms: latency.get(&pid).copied(),
             success_rate: success.get(&pid).copied(),
             weight,
-            provider_id: pid,
+            provider_id: pid.clone(),
             provider_name: name,
             pool_members,
             pool_strategy,
+            last_used_at: last_used.get(&pid).copied(),
         });
     }
 

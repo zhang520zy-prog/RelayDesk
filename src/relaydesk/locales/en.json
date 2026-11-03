@@ -807,5 +807,8 @@
   "addPoolMember": "+ Add lane",
   "poolRelayGroups": "Relay groups",
   "poolExistingLanes": "Existing lanes",
-  "poolBadge": "pool·{{n}}"
+  "poolBadge": "pool·{{n}}",
+  "poolFailoverOffHint": "Failover is off — the pool is queued but won't route until enabled",
+  "lastUsedHint": "When this lane last handled a request",
+  "lastUsedLive": "live {{t}}"
 }

@@ -807,5 +807,8 @@
   "addPoolMember": "＋ 添加线路",
   "poolRelayGroups": "中转分组",
   "poolExistingLanes": "已有线路",
-  "poolBadge": "组·{{n}}"
+  "poolBadge": "组·{{n}}",
+  "poolFailoverOffHint": "故障转移未开启——分组已入队，开启后才参与路由",
+  "lastUsedHint": "该线路最近一次实际处理请求的时间",
+  "lastUsedLive": "最近 {{t}}"
 }

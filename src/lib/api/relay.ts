@@ -852,6 +852,8 @@ export interface RoutingViewRow {
   poolMembers?: { id: string; name: string }[];
   /** 分组内策略（非分组 undefined） */
   poolStrategy?: string;
+  /** 该线路最后一次实际处理请求的时间（秒）；从未服务过为 undefined */
+  lastUsedAt?: number;
 }
 
 export interface RoutePoolView {

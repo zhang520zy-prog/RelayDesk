@@ -238,6 +238,31 @@ impl Database {
         Ok(map)
     }
 
+    /// 各线路最后一次实际处理请求的 created_at（路由实况"最近使用"标识）
+    pub fn get_provider_last_used(
+        &self,
+        app_type: &str,
+    ) -> Result<std::collections::HashMap<String, i64>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT provider_id, MAX(created_at) FROM proxy_request_logs
+                 WHERE app_type = ?1 GROUP BY provider_id",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([app_type], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (k, v) = row.map_err(|e| AppError::Database(e.to_string()))?;
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+
     /// 获取应用级代理配置
     pub async fn get_proxy_config_for_app(
         &self,

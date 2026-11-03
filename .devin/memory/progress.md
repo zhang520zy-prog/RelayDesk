@@ -58,3 +58,16 @@
 - 坑：claude seed circuit_failure_threshold=8（非默认4），测试压满失败次数须≥8
 - 验证：router 池展开/去重/组内 rotate/成员熔断跳过/当前=池展开 5 测试 + service 校验 2 测试全绿；vitest 228/228；tsc/prettier/fmt 干净
 - 待办：分组指派页显示自定义分组 chip（打通感知的第二步，用户提过）；模型级路由（pool 按 model 名匹配，更大工程，用户表示先看编队版）
+
+## 2026-11-03 19:20 — 中转分组直接进路由分组（追加）
+- 用户纠偏：分组成员不是"已有线路"，要能直接圈**中转站自己的分组**（ClaudeMax/低价-GPT 等），不用先去分组指派
+- 落地：`RelayService::ensure_group_lane`（universal 存在→幂等 sync 不触网；否则 ensure_group_token 复用 relaydesk-<group> 令牌→建 universal 仅启用目标端→sync，不切当前/不写 live）+ `add_relay_group_to_pool` 命令；成员选择器改 optgroup：中转分组 + 已有线路；已入池分组按 lane id universal-<app>-relay-<group> 过滤
+- 验证：ensure_group_lane 幂等测试通过（无 session 也跑通）；cargo 3015/3015、vitest 228/228
+- 坑：relay::service 是私有模块，对外走 crate::relay::RelayService re-export
+
+## 2026-11-03 19:25 — 路由分组可感知化（生效判定+最近使用）
+- 用户缺口：分组加成员后无"生效"信号；无法判断路由是否在工作、当前对话走哪条 key（对照 magpie 动画）
+- A 生效判定：update_route_pool 成员非空即自动 add_to_failover_queue（幂等）；入队按钮常显不再藏在 failoverEnabled 后；分组块头部 failover 关时显式提示"已入队，开启后才参与"
+- B 最近使用：复用 proxy_request_logs（不建新表）——DAO get_provider_last_used（MAX(created_at) GROUP BY provider_id）→ RoutingViewRow.last_used_at → 行内 HH:MM:SS，最新行"最近 HH:MM:SS"高亮；AppRoutingCard 每 5s 轻量轮询 getRoutingView
+- 语义边界：日志只记完成的请求，标"最近使用"不宣称"正在处理"
+- 验证：route_pool 2/2、vitest 228/228、tsc/prettier/fmt 干净；全 lib 编译过（3027 测试二进制）

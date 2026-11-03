@@ -489,6 +489,18 @@
   padding: 2px 6px;
   font-size: var(--rd-font-caption, 12px);
 }
+.rd-pool-offhint {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-warn, #b45309);
+}
+.rd-route-live__row-last {
+  color: var(--rd-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.rd-route-live__row-last--live {
+  color: var(--rd-teal);
+  font-weight: 600;
+}
 
 .rd-spin {
   animation: rd-spin 0.9s linear infinite;

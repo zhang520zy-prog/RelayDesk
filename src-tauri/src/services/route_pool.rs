@@ -139,6 +139,12 @@ pub fn update_route_pool(
         pool.settings_config["poolStrategy"] = json!(strategy);
     }
     db.save_provider(app_type, &pool)?;
+
+    // 有成员即入队：分组加了人却不入队=保存了个寂寞，用户无法感知生效。
+    // add_to_failover_queue 幂等（已在队列的只置标志位）。
+    if !pool_member_ids(&pool).is_empty() && !pool.in_failover_queue {
+        db.add_to_failover_queue(app_type, &pool.id)?;
+    }
     Ok(pool)
 }
 
