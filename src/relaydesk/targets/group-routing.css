@@ -279,6 +279,14 @@
   border-color: var(--rd-warn, #b45309);
 }
 
+.rd-group-chip.is-pool {
+  border: 1px solid var(--rd-line);
+  border-radius: 7px;
+  color: var(--rd-text);
+  background: var(--rd-soft);
+  box-shadow: inset 3px 0 0 var(--rd-teal);
+}
+
 .rd-group-chip__tag {
   font-size: 10px;
   color: var(--rd-teal);

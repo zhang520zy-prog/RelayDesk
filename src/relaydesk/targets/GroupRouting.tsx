@@ -1,14 +1,16 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Loader2, RefreshCw, X } from "lucide-react";
 import {
   inferDeployTools,
   inferRelayTargets,
+  relayApi,
   type RelayApplyApps,
   type RelayGroup,
   type RelayTarget,
+  type RoutePoolView,
 } from "@/lib/api/relay";
-import { targetIds, targetLabels } from "../state/useRelayApply";
+import { targetIds, targetLabels, toAppId } from "../state/useRelayApply";
 import { Action } from "../ui";
 import "./group-routing.css";
 
@@ -82,6 +84,7 @@ function GroupChip({
 function ToolGroupRow({
   tool,
   groups,
+  pools,
   others,
   apps,
   busy,
@@ -90,6 +93,7 @@ function ToolGroupRow({
 }: {
   tool: RelayTarget;
   groups: { group: RelayGroup; explicit: boolean }[];
+  pools: RoutePoolView[];
   others: RelayGroup[];
   apps: RelayApplyApps;
   busy: boolean;
@@ -111,6 +115,18 @@ function ToolGroupRow({
             busy={busy || saving.has(group.name)}
             onUnassign={() => onSave(group.name, "auto")}
           />
+        ))}
+        {pools.map((pool) => (
+          <span
+            key={pool.id}
+            className="rd-group-chip is-pool"
+            title={pool.members.map((m) => m.name).join(" · ")}
+          >
+            {pool.name}
+            <span className="rd-group-chip__tag">
+              {t("poolBadge", { n: pool.members.length })}
+            </span>
+          </span>
         ))}
         {(groups.some((g) => saving.has(g.group.name)) ||
           [...saving.values()].some((sel) => sel === tool)) && (
@@ -171,6 +187,25 @@ export function GroupRouting({
   const { t } = useTranslation("relaydesk");
   const headingId = useId();
   const [saving, setSaving] = useState<Map<string, Selection>>(new Map());
+  // 各端的路由分组（路由页管理，这里只读展示绑定关系）
+  const [poolsByApp, setPoolsByApp] = useState<Record<string, RoutePoolView[]>>(
+    {},
+  );
+  useEffect(() => {
+    let alive = true;
+    for (const tool of targetIds) {
+      relayApi
+        .listRoutePools(toAppId(tool))
+        .then((pools) => {
+          if (alive && pools.length)
+            setPoolsByApp((prev) => ({ ...prev, [tool]: pools }));
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [failed, setFailed] = useState<{
     group: string;
     sel: Selection;
@@ -263,6 +298,7 @@ export function GroupRouting({
                   key={tool}
                   tool={tool}
                   groups={byTool.get(tool) ?? []}
+                  pools={poolsByApp[tool] ?? []}
                   others={groups.filter((g) => {
                     const b = bucketOf(g, groupTargets[g.name]);
                     return (
