@@ -540,15 +540,34 @@ pub struct RoutingViewRow {
     pub last_used_at: Option<i64>,
 }
 
+/// 最近一条代理请求的路由回放行（"这条请求走了谁"）
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentRequestView {
+    pub provider_id: String,
+    /// 已解析为显示名；provider 已删时回退 id
+    pub provider_name: String,
+    /// 客户端请求的模型名
+    pub request_model: Option<String>,
+    /// 实际发往上游的模型名（经线路改写）
+    pub upstream_model: Option<String>,
+    pub status_code: i64,
+    pub error_message: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub created_at: i64,
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingView {
     pub strategy: String,
     pub sink_enabled: bool,
     pub failover_enabled: bool,
-    /// 路由策略实际生效：故障转移开启且队列 ≥2 家
+    /// 路由策略实际生效：故障转移开启且有效线路 ≥2 条
     pub strategy_active: bool,
     pub candidates: Vec<RoutingViewRow>,
+    /// 最近几条代理请求回放（倒序）
+    pub recent_requests: Vec<RecentRequestView>,
 }
 
 /// 路由实况视图：候选顺序 + 每行熔断/沉底/用量/延迟/权重。
@@ -790,12 +809,36 @@ pub async fn get_routing_view(
         })
         .sum();
 
+    let recent_requests = state
+        .db
+        .get_recent_request_logs(&app_type, 8)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|log| {
+            let provider_name = all_providers
+                .get(&log.provider_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| log.provider_id.clone());
+            RecentRequestView {
+                provider_id: log.provider_id,
+                provider_name,
+                request_model: log.request_model,
+                upstream_model: log.upstream_model,
+                status_code: log.status_code,
+                error_message: log.error_message,
+                duration_ms: log.duration_ms,
+                created_at: log.created_at,
+            }
+        })
+        .collect();
+
     Ok(RoutingView {
         strategy,
         sink_enabled,
         failover_enabled,
         strategy_active: failover_enabled && effective_lanes >= 2,
         candidates,
+        recent_requests,
     })
 }
 

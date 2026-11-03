@@ -13,6 +13,21 @@ use super::super::{lock_conn, Database};
 pub(crate) const PRICING_SOURCE_RESPONSE: &str = "response";
 pub(crate) const PRICING_SOURCE_REQUEST: &str = "request";
 
+/// 单条代理请求日志（路由实况回放用，字段是 proxy_request_logs 列子集）
+#[derive(Debug, Clone)]
+pub struct RecentRequestLog {
+    pub request_id: String,
+    pub provider_id: String,
+    /// 客户端请求的模型名
+    pub request_model: Option<String>,
+    /// 实际发往上游的模型名
+    pub upstream_model: Option<String>,
+    pub status_code: i64,
+    pub error_message: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub created_at: i64,
+}
+
 pub(crate) fn validate_cost_multiplier(value: &str) -> Result<Decimal, AppError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -261,6 +276,41 @@ impl Database {
             map.insert(k, v);
         }
         Ok(map)
+    }
+
+    /// 最近 N 条代理请求日志（路由实况回放：客户端模型→服务线路→状态/耗时）。
+    /// 只含代理实流（data_source='proxy'），按 created_at 倒序。
+    pub fn get_recent_request_logs(
+        &self,
+        app_type: &str,
+        limit: i64,
+    ) -> Result<Vec<crate::database::RecentRequestLog>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT request_id, provider_id, request_model, model, status_code,
+                        error_message, duration_ms, created_at
+                 FROM proxy_request_logs
+                 WHERE app_type = ?1 AND data_source = 'proxy'
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params![app_type, limit], |row| {
+                Ok(crate::database::RecentRequestLog {
+                    request_id: row.get(0)?,
+                    provider_id: row.get(1)?,
+                    request_model: row.get(2)?,
+                    upstream_model: row.get(3)?,
+                    status_code: row.get(4)?,
+                    error_message: row.get(5)?,
+                    duration_ms: row.get(6)?,
+                    created_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))
     }
 
     /// 获取应用级代理配置

@@ -873,12 +873,28 @@ export interface RoutePoolView {
   inQueue: boolean;
 }
 
+/** 最近一条代理请求的路由回放行 */
+export interface RecentRequest {
+  providerId: string;
+  providerName: string;
+  /** 客户端请求的模型名 */
+  requestModel?: string;
+  /** 实际发往上游的模型名 */
+  upstreamModel?: string;
+  statusCode: number;
+  errorMessage?: string;
+  durationMs?: number;
+  createdAt: number;
+}
+
 export interface RoutingView {
   strategy: string;
   sinkEnabled: boolean;
   failoverEnabled: boolean;
   strategyActive: boolean;
   candidates: RoutingViewRow[];
+  /** 最近几条代理请求回放（倒序） */
+  recentRequests?: RecentRequest[];
 }
 
 export interface UniversalProvider {

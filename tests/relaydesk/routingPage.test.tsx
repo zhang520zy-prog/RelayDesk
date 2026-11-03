@@ -49,6 +49,26 @@ const claudeView: RoutingView = {
       isCurrent: false,
     },
   ],
+  recentRequests: [
+    {
+      providerId: "p1",
+      providerName: "P-One",
+      requestModel: "claude-sonnet-4-5",
+      upstreamModel: "claude-sonnet-4-5",
+      statusCode: 200,
+      durationMs: 9500,
+      createdAt: 1_763_700_000,
+    },
+    {
+      providerId: "p2",
+      providerName: "P-Two",
+      requestModel: "claude-haiku-4-5",
+      statusCode: 429,
+      errorMessage: "rate limited",
+      durationMs: 300,
+      createdAt: 1_763_699_000,
+    },
+  ],
 };
 
 const emptyView: RoutingView = {
@@ -193,6 +213,16 @@ describe("RoutingPage queue management", () => {
     // mock 对所有应用卡生效，多张卡渲染同一状态行
     const rows = await screen.findAllByText(/已开启 · 线路 0 条/);
     expect(rows.length).toBeGreaterThan(0);
+  });
+
+  it("replays recent requests with lane, status and duration", async () => {
+    render(<RoutingPage />, { wrapper });
+    expect(
+      await screen.findByText("claude-sonnet-4-5"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("P-One")).toBeInTheDocument();
+    expect(screen.getByText("429")).toBeInTheDocument();
+    expect(screen.getByText("9.5s")).toBeInTheDocument();
   });
 
   it("labels relay-group lanes with a group badge", async () => {

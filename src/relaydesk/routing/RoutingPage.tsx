@@ -644,6 +644,48 @@ function AppRoutingCard({ app }: { app: string }) {
               ))}
             </div>
           )}
+          {(view.recentRequests?.length ?? 0) > 0 && (
+            <div className="rd-route-recent" aria-label={t("recentRequests")}>
+              <span className="rd-route-recent__title">
+                {t("recentRequests")}
+              </span>
+              {view.recentRequests!.map((r, i) => (
+                <div
+                  key={`${r.providerId}-${r.createdAt}-${i}`}
+                  className="rd-route-recent__row"
+                >
+                  <span className="rd-route-recent__time">
+                    {fmtTime(r.createdAt)}
+                  </span>
+                  <span
+                    className="rd-route-recent__model"
+                    title={
+                      r.upstreamModel && r.upstreamModel !== r.requestModel
+                        ? t("recentRequestVia", { model: r.upstreamModel })
+                        : undefined
+                    }
+                  >
+                    {r.requestModel ?? "—"}
+                  </span>
+                  <span className="rd-route-recent__arrow">→</span>
+                  <span className="rd-route-recent__lane">{r.providerName}</span>
+                  <span
+                    className={`rd-route-recent__status${
+                      r.statusCode >= 400 ? " rd-route-recent__status--bad" : ""
+                    }`}
+                    title={r.errorMessage ?? undefined}
+                  >
+                    {r.statusCode}
+                  </span>
+                  <span className="rd-route-recent__dur">
+                    {r.durationMs != null
+                      ? `${(r.durationMs / 1000).toFixed(1)}s`
+                      : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
           {view.failoverEnabled && available.length > 0 && (
             <select
               className="rd-select rd-route-live__add"

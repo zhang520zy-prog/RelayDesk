@@ -766,6 +766,8 @@
   "routingStatusActive": "Active · {{lanes}} lanes · {{count}} today",
   "routingStatusLastAt": "last {{time}}",
   "routingStatusWaiting": "On · {{lanes}} lanes · awaiting first request",
+  "recentRequests": "Recent requests",
+  "recentRequestVia": "via {{model}}",
   "circuit_closed": "Circuit closed (healthy)",
   "circuit_half_open": "Half-open (probing)",
   "circuit_open": "Circuit open",
