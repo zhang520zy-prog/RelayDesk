@@ -694,6 +694,24 @@ impl ProviderRouter {
         self.db.get_setting(key).ok().flatten()
     }
 
+    /// 「自动检测代理已降级直连」的冷却期时长（秒）。
+    /// 冷却内重启跳过系统代理检测直接直连；到期后重新检测（代理可能已自愈）。
+    pub const AUTO_PROXY_BYPASS_SECS: i64 = 3600;
+    pub const AUTO_PROXY_BYPASS_KEY: &'static str = "auto_proxy_bypass_until";
+
+    /// 持久化自动代理降级冷却截止时间（epoch 秒）。内存态降级标记重启即丢，
+    /// 落盘让下次启动直接绕开坏代理跳，而不是再付一整轮传输层失败的学费。
+    pub fn mark_auto_proxy_bypass(&self) {
+        let until = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+            + Self::AUTO_PROXY_BYPASS_SECS;
+        if let Err(e) = self.db.set_setting(Self::AUTO_PROXY_BYPASS_KEY, &until.to_string()) {
+            log::warn!("[GlobalProxy] 降级冷却期落盘失败: {e}");
+        }
+    }
+
     /// 记录会话 → provider 钉住关系（forwarder 在请求成功后调用）。
     pub async fn record_sticky(&self, session_key: &str, provider_id: &str) {
         let mut map = self.sticky_sessions.write().await;
@@ -963,6 +981,31 @@ mod tests {
 
         let breaker = router.get_or_create_circuit_breaker("claude:test").await;
         assert!(breaker.allow_request().await.allowed);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_auto_proxy_bypass_persisted_in_future() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let router = ProviderRouter::new(db.clone());
+
+        router.mark_auto_proxy_bypass();
+
+        let stored = db
+            .get_setting(ProviderRouter::AUTO_PROXY_BYPASS_KEY)
+            .unwrap()
+            .expect("bypass key persisted");
+        let until: i64 = stored.parse().expect("epoch seconds");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!(until > now, "bypass deadline must be in the future");
+        assert!(
+            until <= now + ProviderRouter::AUTO_PROXY_BYPASS_SECS,
+            "bypass deadline exceeds cooldown"
+        );
     }
 
     #[tokio::test]

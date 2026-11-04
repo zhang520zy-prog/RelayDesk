@@ -31,7 +31,9 @@ static AUTO_PROXY_DEMOTED: AtomicBool = AtomicBool::new(false);
 /// 连续传输层失败达到该阈值后，自动检测的代理降级为直连。
 /// 取 3：覆盖「队列里全部 lane 在同一死路上各超时一次」的典型场景，
 /// 又对偶发抖动足够宽容。
-const AUTO_DEMOTE_THRESHOLD: u32 = 3;
+/// 每次传输层失败可能代表一整次「首包超时」级别的等待（实测本机代理
+/// 隧道上限 ~180s），等太久用户体验崩坏；2 次足够区分抖动与死路。
+const AUTO_DEMOTE_THRESHOLD: u32 = 2;
 
 /// RelayDesk 代理服务器当前监听的端口
 static RELAYDESK_PROXY_PORT: OnceCell<RwLock<u16>> = OnceCell::new();
@@ -294,7 +296,7 @@ fn demote_auto_proxy_to_direct() {
                 }
             }
             log::warn!(
-                "[GlobalProxy] 自动检测的代理 {} 连续 {AUTO_DEMOTE_THRESHOLD} 次传输层失败，已降级为直连（下次启动重新检测）",
+                "[GlobalProxy] 自动检测的代理 {} 连续 {AUTO_DEMOTE_THRESHOLD} 次传输层失败，已降级为直连（冷却期持久化，重启不重新踩坑）",
                 mask_url(&demoted)
             );
         }

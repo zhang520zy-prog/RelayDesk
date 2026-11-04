@@ -1149,6 +1149,11 @@ impl RequestForwarder {
                                     | ProxyError::ProviderUnhealthy(_)
                             ) {
                                 super::http_client::note_transport_failure();
+                                // 降级标记在内存里，重启即丢；落盘冷却期让下次
+                                // 启动直接绕开坏代理跳（幂等覆写，代价可忽略）。
+                                if super::http_client::auto_proxy_demoted() {
+                                    self.router.mark_auto_proxy_bypass();
+                                }
                             } else if matches!(e, ProxyError::UpstreamError { .. }) {
                                 super::http_client::note_upstream_responded();
                             }

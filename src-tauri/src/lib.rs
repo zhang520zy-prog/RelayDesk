@@ -1181,6 +1181,27 @@ pub fn run() {
                 // 公司内网等必须走代理的环境里，浏览器能访问而应用直连必败。
                 let mut auto_detected = false;
                 let proxy_url = db.get_global_proxy_url().ok().flatten().or_else(|| {
+                    // 自动检测代理的降级冷却期：上次会话实测此路不通并落盘，
+                    // 冷却内直接直连，不再为同一个坏代理跳重付失败学费。
+                    // 到期自动重新检测（本机代理工具可能已恢复）。
+                    if let Some(until) = db
+                        .get_setting(crate::proxy::provider_router::ProviderRouter::AUTO_PROXY_BYPASS_KEY)
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.parse::<i64>().ok())
+                    {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        if until > now {
+                            log::info!(
+                                "[GlobalProxy] 自动检测代理处于降级冷却期（剩余 {}s），本次启动直连",
+                                until - now
+                            );
+                            return None;
+                        }
+                    }
                     let detected = commands::env_doctor::detect_system_proxy()?;
                     // 排除 RelayDesk 自身代理端口，避免自回环
                     let own = format!(":{}", crate::proxy::http_client::get_proxy_port());
