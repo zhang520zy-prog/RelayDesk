@@ -195,3 +195,52 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 ### 遗留
 - 单请求 latency 180s ≈ 单次超时——疑似 failover 未逐线路尝试（或尝试次数=1 路径）。需逐尝试日志证实/证伪。
 - periodic_backup / 会话用量同步仍被 m1 gate 关掉（未确认是有意）。
+
+## 2026-11-04 — magpie 路由审计 vs RelayDesk（进行中）
+- 目标：列全 magpie 路由/智能路由功能优劣 → 对比 RelayDesk → 出 1:1 复刻路径
+- 一手来源已读：magpie docs/subsystems/gateway-routing.md 全文（1254 行）、internal/routes/{routes,strategies,fastest,round}.go、internal/provider/{group,grouprule}.go、internal/gateway/sink.go；RelayDesk provider_router.rs、circuit_breaker.rs、route_pool.rs、forwarder.rs 候选环+错误分类、usage_cache.rs、git log
+- RelayDesk 已证实无：Retry-After 解析（沉底固定60s）、patience/replan、并发车道/RPM、分组规则/分类器、嵌套分组、持久化亲和/休息、per-model 休息梯、后台探测、非 codex 账号额度信号入路由、FirstToken 组超时
+- RelayDesk 已有：队列故障转移、route_pool（7策略+poolModels glob+rd/别名直通）、smart(codex额度)/usage/sticky/rotate/weight/fast、熔断器、429沉底60s、流式语义priming故障转移、in-flight徽标、请求回放、一键接管、空队列回退、多key物化-kN
+
+## 2026-11-04 — magpie 路由审计完成，对比报告已交付 [DONE]
+- 交付物：需求文档/RelayDesk-路由对标magpie-差距分析与复刻路径-20261104.md（334 行，全一手来源锚点）
+- 复刻波次：P0=失败分类学休息引擎(rest表+双语正则+Retry-After+续窗解除+probeOne，与熔断器定优先级) + 缓存感知auto亲和(读usage log的cache_read/write字段+affinity.json落盘)；P1=分组Patience+客户端保活注入+车道并发/RPM；P2=smart泛化(UsageData.remaining钱包语义+三档)+fast升级(衰减TTFT/TPS+探测)+weight平滑轮询+慢启动梯+roomy预检；P3=规则引擎(先纯条件pause/time/folder后intent分类器)+成员Off/Pick/Weights+Codex侧调用跟随+决策回放
+- 不抄清单：strict/turn/session亲和模式、嵌套分组、决策组、远端级联、插件点、厂商特例正则全库（按真实流量生长）
+- 关键设计裁决：熔断=硬安全闸管"线路坏"，rest=排序层管"有原因的失败"；rest键=凭据指纹防同key跨线路传染；只有亲和落盘（丢亲和=丢钱、丢rest=多一次探测）
+- 待用户确认：max_attempts默认4截断长队列；intent分类器是否排期（唯一有配置成本项）；是否需要UnrestAll
+
+## 2026-11-04 — 对比基准澄清：报告对象为 beta 线（已证实）
+- 用户指令：对比对象为 beta 测试版，非正式版。证据：tauri.beta.conf.json 在工作树内（com.relaydesk.beta / 3.25.0-beta.0 / ~/.relaydesk-beta）；beta 线=devin/ui-motion-logo @ 269cc881；main @ v3.24.1=正式版；git diff main...HEAD 路由文件净增 +2504 行
+- 上一轮报告所读文件即工作树文件→对比本来就是 beta，结论不变；报告已补"对比基准"锚定段
+- 新发现：工作树未提交改动 http_client.rs——自动检测系统代理传输层连败 ≥3 次降级直连（显式配置永不降级），传输层韧性，已记入现状盘点
+- 无第二处 cc-switch checkout；无未跟踪文件
+
+## 2026-11-04 — 走偏评定：骨架对、3处语义误读、次序风险
+- 判定：beta 路由未根本性走偏（队列+分组同构 magpie 组模型、failover 字节边界正确、-kN 对应 per-key seat、熔断器/priming/一键接管是正当超前）
+- 误读1(最重)：sticky 是策略而非正交层——选它即放弃其他排序；magpie auto 亲和是常开层。修正：亲和提为常开层（cache_read/write 数据链路现成）
+- 误读2：排除机制增殖——熔断+sunk 两套用户可见概念；rest 表落地必须让 sunk 并入（class:rate 别名），UI 只留一个"休息中"词汇
+- 误读3：同名策略语义浅+默认 order（provider_router.rs:361）；默认切 smart 要等 P2 泛化后，现在切对中转用户无感
+- 次序风险：概念预算已超支（beta≈5 概念 vs magpie≈2）；下一功能必须"默认生效"形式，新开关=真走偏。P0 前置结论不变且理由更硬
+
+## 2026-11-04 — Handoff 已生成（剔除评定，第三方视角）
+- 需求文档/RelayDesk-路由对标magpie-Handoff-20261104.md：需求+方法+magpie功能清单+beta现状+对比矩阵+复刻路径+排查项+验证+待确认+接续入口；走偏评定结论未写入
+
+## 2026-11-04 16:45 JST — 503 真根因定位 + 自动代理降级 + About 身份修复 + 事故恢复
+
+### 根因实锤（用户 magpie 对照证伪"上游全灭"论）
+- RelayDesk 把**系统自动检测的 macOS 代理 127.0.0.1:1082** 烧进所有上游 reqwest 调用（lib.rs `detect_system_proxy` → `http_client::init`）。magpie 直连（其日志显示网络耗时 1.5ms）。
+- 15:01–15:18 该本地代理工具抽风 → 三条 lane 在**同一跳**集体首包超时 60s（provider_health 表逐 lane 失败记录证实 failover 确实逐条尝试了），客户端 503。
+- 直连首包 2.2s vs 经 1082 首包 6.6s——平时就白付 3 倍延迟。
+- 产品缺口：DB `global_proxy_url` 空 = 自动检测，UI「清空」= 删除 key = 下次启动重新检测——**无法表达"直连"**。
+
+### 修复（已提交，4 个 http_client 测试）
+- 代理来源分显式/自动检测；传输层失败（Timeout/ForwardFailed/StreamIdleTimeout）连续 3 次 → 自动检测代理降级为 no_proxy 直连客户端（本会话内，重启重新检测）；显式配置永不降级；上游任何 HTTP 应答（含 4xx/5xx）清零计数。
+- AboutPage 改读 `@tauri-apps/api/app` 的 getName/getVersion——beta 构建显示 "RelayDesk Beta 3.25.0-beta.x"。隔离机制权威出处：commit 89dfea3d（数据目录+bundle 身份）+ 4c747afb（dev:beta 用 beta 配置）+ `tauri.beta.conf.json` + package.json dev:beta/build:beta 脚本。
+
+### 事故记录（用户手动 run 裸二进制）
+- 用户手动跑 `target/debug/relaydesk`（无 RELAYDESK_CONFIG_DIR）→ 连到**正式版 ~/.relaydesk** 库，清掉 codex 占位符+删了 release 备份，且 dev 构建缺 vite → 白屏。
+- 恢复：杀进程 → `pnpm dev:beta` 重启 → 16:39 启动恢复链完整（接管补齐 + SRV-001 + codex live base_url 回填 15721）→ `rd/分组 1` 探针 200/3.2s。
+- **教训：beta 开发必须走 `pnpm dev:beta`，裸跑二进制会落错数据目录且前端空白。已记入此文件。**
+
+### 验证
+- http_client 12/12 测试绿；tsc --noEmit 绿；运行时端到端 200。
