@@ -186,12 +186,24 @@ impl ProviderRouter {
     /// 其他策略可传 None。
     /// `request_model`：请求体/URI 中的模型名，供路由分组的模型过滤；
     /// 无模型名的请求（模型列表等端点）传 None，分组不做过滤。
+    /// 特殊语义：`rd/<分组名>` 别名直通——请求模型名即路由目标，直接展开
+    /// 该分组成员，跳过队列顺序与当前供应商（模型名=路由，客户端选模型
+    /// 即选分组，不再需要先「应用」某条线路）。
     pub async fn select_providers(
         &self,
         app_type: &str,
         session_key: Option<&str>,
         request_model: Option<&str>,
     ) -> Result<Vec<Provider>, AppError> {
+        if let Some(alias) = request_model
+            .map(str::trim)
+            .and_then(|m| m.strip_prefix("rd/"))
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            return self.select_pool_by_alias(app_type, alias, session_key).await;
+        }
+
         let mut result = Vec::new();
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
@@ -367,6 +379,57 @@ impl ProviderRouter {
             self.apply_sunk(&mut result).await;
         }
 
+        Ok(result)
+    }
+
+    /// `rd/<别名>` 直通：按分组名（大小写不敏感）或分组 id 定位分组，
+    /// 展开其成员作为候选。别名显式点名即视为承接请求——忽略该分组的
+    /// 模型模式过滤（模式是为「队列里被动命中」设计的，点名不需要再匹配）。
+    /// 找不到分组或成员全熔断时如实报错，不静默落到队列上。
+    async fn select_pool_by_alias(
+        &self,
+        app_type: &str,
+        alias: &str,
+        session_key: Option<&str>,
+    ) -> Result<Vec<Provider>, AppError> {
+        let all_providers = self.db.get_all_providers(app_type)?;
+        let alias_lower = alias.to_lowercase();
+        let pool = all_providers.values().find(|provider| {
+            provider.is_route_pool()
+                && (provider.name.trim().eq_ignore_ascii_case(alias)
+                    || provider.name.trim().to_lowercase() == alias_lower
+                    || provider.id == alias)
+        });
+
+        let Some(pool) = pool else {
+            log::warn!("[{app_type}] rd/ 别名 {alias:?} 未匹配到任何路由分组");
+            return Err(AppError::NoProvidersConfigured);
+        };
+
+        let mut result = Vec::new();
+        let mut total_providers = 0usize;
+        let mut circuit_open_count = 0usize;
+        self.expand_pool(
+            app_type,
+            pool,
+            &all_providers,
+            session_key,
+            None,
+            &mut result,
+            &mut std::collections::HashSet::new(),
+            &mut total_providers,
+            &mut circuit_open_count,
+        )
+        .await;
+
+        if result.is_empty() {
+            if total_providers > 0 && circuit_open_count == total_providers {
+                log::warn!("[{app_type}] rd/ 别名 {alias:?} 分组 {} 成员全部熔断", pool.id);
+                return Err(AppError::AllProvidersCircuitOpen);
+            }
+            log::warn!("[{app_type}] rd/ 别名 {alias:?} 分组 {} 无可用成员", pool.id);
+            return Err(AppError::NoProvidersConfigured);
+        }
         Ok(result)
     }
 
@@ -1795,5 +1858,101 @@ mod tests {
             vec!["m1", "m2"],
             "空队列 + 当前=分组时应展开成员而不是全灭"
         );
+    }
+
+
+    /// `rd/<分组名>` 直通：跳过队列顺序与当前供应商，直接展开分组成员。
+    /// 即使故障转移关闭也应生效——客户端模型名即路由目标。
+    #[tokio::test]
+    #[serial]
+    async fn rd_alias_expands_named_pool_bypassing_queue() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        let m1 = Provider::with_id("m1".to_string(), "Member1".to_string(), json!({}), None);
+        let m2 = Provider::with_id("m2".to_string(), "Member2".to_string(), json!({}), None);
+        let other =
+            Provider::with_id("other".to_string(), "Other".to_string(), json!({}), None);
+        db.save_provider("claude", &m1).unwrap();
+        db.save_provider("claude", &m2).unwrap();
+        db.save_provider("claude", &other).unwrap();
+        // 当前供应商是 other，队列里也只有 other——别名点名仍应只给分组成员
+        db.set_current_provider("claude", "other").unwrap();
+        db.add_to_failover_queue("claude", "other").unwrap();
+
+        let pool = crate::services::route_pool::create_route_pool(db.as_ref(), "claude", "分组A")
+            .unwrap();
+        crate::services::route_pool::update_route_pool(
+            db.as_ref(),
+            "claude",
+            &pool.id,
+            None,
+            Some(&["m1".to_string(), "m2".to_string()]),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let router = ProviderRouter::new(db);
+        let providers = router
+            .select_providers("claude", None, Some("rd/分组A"))
+            .await
+            .unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["m1", "m2"],
+            "rd/ 别名应直接展开被点名分组的成员"
+        );
+    }
+
+    /// 别名点名不受分组模型模式过滤约束：poolModels 是队列被动命中用的，
+    /// 用户显式选了 rd/X 就是明确承接。
+    #[tokio::test]
+    #[serial]
+    async fn rd_alias_ignores_pool_model_filter() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        let m1 = Provider::with_id("m1".to_string(), "Member1".to_string(), json!({}), None);
+        db.save_provider("claude", &m1).unwrap();
+
+        let pool = crate::services::route_pool::create_route_pool(db.as_ref(), "claude", "窄组")
+            .unwrap();
+        crate::services::route_pool::update_route_pool(
+            db.as_ref(),
+            "claude",
+            &pool.id,
+            None,
+            Some(&["m1".to_string()]),
+            None,
+            Some(&["gpt-*".to_string()]),
+        )
+        .unwrap();
+
+        let router = ProviderRouter::new(db);
+        // 模型过滤是 gpt-*，但 rd/ 点名仍然要服务
+        let providers = router
+            .select_providers("claude", None, Some("rd/窄组"))
+            .await
+            .unwrap();
+        assert_eq!(providers[0].id, "m1");
+    }
+
+    /// 未知别名如实报错：不能静默落到队列去服务一个用户没选的线。
+    #[tokio::test]
+    #[serial]
+    async fn rd_alias_unknown_pool_errors() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let m1 = Provider::with_id("m1".to_string(), "Member1".to_string(), json!({}), None);
+        db.save_provider("claude", &m1).unwrap();
+        db.add_to_failover_queue("claude", "m1").unwrap();
+
+        let router = ProviderRouter::new(db);
+        let err = router
+            .select_providers("claude", None, Some("rd/不存在"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), AppError::NoProvidersConfigured.to_string());
     }
 }

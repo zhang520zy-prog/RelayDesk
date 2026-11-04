@@ -1721,6 +1721,36 @@ impl RequestForwarder {
             mapped_body
         };
 
+        // `rd/<分组名>` 是 RelayDesk 内部路由别名：选路层用它点名分组，
+        // 但上游网关不认识这个名字。原生 Responses 透传路径不做任何模型
+        // 改写（chat/anthropic 转换路径已由 apply_codex_upstream_model 覆
+        // 盖），所以必须在发送前把别名改写成所选线路自己的上游模型名。
+        if matches!(app_type, AppType::Codex | AppType::GrokBuild)
+            && request_body
+                .get("model")
+                .and_then(|v| v.as_str())
+                .is_some_and(|m| m.trim_start().starts_with("rd/"))
+        {
+            match super::providers::codex_provider_upstream_model(provider) {
+                Some(upstream_model) => {
+                    log::info!(
+                        "[{}] rd/ 别名模型改写: {} → {upstream_model} (provider={})",
+                        app_type.as_str(),
+                        request_body["model"].as_str().unwrap_or(""),
+                        provider.id
+                    );
+                    request_body["model"] = Value::String(upstream_model);
+                }
+                None => {
+                    log::warn!(
+                        "[{}] rd/ 别名请求命中无上游模型配置的线路 provider={}，别名原样转发",
+                        app_type.as_str(),
+                        provider.id
+                    );
+                }
+            }
+        }
+
         // Native Responses passthrough to a strict third-party gateway (xAI).
         // One gate so rebase conflicts stay here plus the isolate file, not
         // scattered across sanitizers. Flatten namespaces first; then apply

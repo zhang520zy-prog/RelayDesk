@@ -47,7 +47,7 @@ use super::{
     ProxyError,
 };
 use crate::app_config::AppType;
-use crate::database::PRICING_SOURCE_REQUEST;
+use crate::database::{Database, PRICING_SOURCE_REQUEST};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
 use futures::StreamExt;
@@ -85,7 +85,9 @@ pub async fn get_status(State(state): State<ProxyState>) -> Result<Json<ProxySta
 /// Only serves the catalog when the live config.toml still references the
 /// relaydesk–owned `model_catalog_json`, using the same path ownership rules as
 /// Codex live-setting import.
-pub async fn handle_models() -> Result<Json<Value>, ProxyError> {
+pub async fn handle_models(
+    State(state): State<ProxyState>,
+) -> Result<Json<Value>, ProxyError> {
     let config_dir = crate::codex_config::get_codex_config_dir();
     let active_catalog_path = match crate::codex_config::read_codex_config_text() {
         Ok(config_text) => {
@@ -94,7 +96,7 @@ pub async fn handle_models() -> Result<Json<Value>, ProxyError> {
         Err(_) => None,
     };
 
-    let catalog = if let Some(catalog_path) =
+    let mut catalog = if let Some(catalog_path) =
         active_catalog_path.as_ref().filter(|path| path.exists())
     {
         match crate::codex_config::read_codex_model_catalog_text(catalog_path) {
@@ -112,7 +114,69 @@ pub async fn handle_models() -> Result<Json<Value>, ProxyError> {
         }
         json!({"models": []})
     };
+    inject_route_pool_aliases(&mut catalog, &state.db, "codex");
     Ok(Json(catalog))
+}
+
+/// 把路由分组注入模型目录为 `rd/<分组名>` 别名条目——客户端把分组当模型选，
+/// 请求体 model=rd/X 时 select_providers 直通该分组。
+/// 复用目录首条目的字段形状（reasoning levels 等必填字段照抄），只改
+/// slug/display_name/description，避免缺字段被客户端丢弃。
+fn inject_route_pool_aliases(catalog: &mut Value, db: &Database, app_type: &str) {
+    let pool_names: Vec<String> = db
+        .get_all_providers(app_type)
+        .map(|providers| {
+            providers
+                .values()
+                .filter(|provider| provider.is_route_pool())
+                .map(|provider| provider.name.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if pool_names.is_empty() {
+        return;
+    }
+
+    if !catalog.get("models").is_some_and(|m| m.is_array()) {
+        catalog["models"] = json!([]);
+    }
+    let models = catalog["models"]
+        .as_array_mut()
+        .expect("models is an array after normalization");
+    let template = models.first().cloned().unwrap_or_else(|| {
+        json!({
+            "slug": "",
+            "display_name": "",
+            "description": "",
+            "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [
+                {"effort": "low", "description": ""},
+                {"effort": "medium", "description": ""},
+                {"effort": "high", "description": ""}
+            ]
+        })
+    });
+    for name in pool_names {
+        let alias = format!("rd/{name}");
+        if models.iter().any(|m| {
+            m.get("slug").and_then(|v| v.as_str()) == Some(alias.as_str())
+                || m.get("id").and_then(|v| v.as_str()) == Some(alias.as_str())
+        }) {
+            continue;
+        }
+        let mut entry = template.clone();
+        entry["slug"] = json!(alias);
+        if let Some(obj) = entry.as_object_mut() {
+            obj.remove("id");
+            obj.insert("display_name".to_string(), json!(format!("{name}（路由分组）")));
+            obj.insert(
+                "description".to_string(),
+                json!("RelayDesk 路由分组：按组内策略在多线路上分流/故障转移"),
+            );
+        }
+        models.push(entry);
+    }
 }
 
 // ============================================================================
@@ -3651,5 +3715,43 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         assert_eq!(body["error"]["provider"], "HCAI");
         assert_eq!(body["error"]["model"], "gpt-5.5");
         assert_eq!(body["error"]["endpoint"], "/responses");
+    }
+
+    #[test]
+    fn route_pool_aliases_injected_into_models_catalog() {
+        let db = crate::database::Database::memory().expect("init db");
+        crate::services::route_pool::create_route_pool(&db, "codex", "分组 1")
+            .expect("create pool");
+
+        let mut catalog = serde_json::json!({
+            "models": [{
+                "slug": "gpt-6.1-sol",
+                "display_name": "Sol",
+                "default_reasoning_level": "medium",
+                "supported_reasoning_levels": [{"effort": "high"}]
+            }]
+        });
+        super::inject_route_pool_aliases(&mut catalog, &db, "codex");
+
+        let models = catalog["models"].as_array().expect("models array");
+        assert_eq!(models.len(), 2);
+        let alias = &models[1];
+        assert_eq!(alias["slug"], "rd/分组 1");
+        // 条目形状照抄目录首条：必填字段不能缺，否则客户端可能丢条目
+        assert_eq!(alias["default_reasoning_level"], "medium");
+        assert!(alias.get("supported_reasoning_levels").is_some());
+    }
+
+    #[test]
+    fn route_pool_alias_injection_is_idempotent() {
+        let db = crate::database::Database::memory().expect("init db");
+        crate::services::route_pool::create_route_pool(&db, "codex", "稳定组")
+            .expect("create pool");
+
+        let mut catalog = serde_json::json!({"models": [{"slug": "m1"}]});
+        super::inject_route_pool_aliases(&mut catalog, &db, "codex");
+        super::inject_route_pool_aliases(&mut catalog, &db, "codex");
+        let models = catalog["models"].as_array().expect("models array");
+        assert_eq!(models.len(), 2, "重复注入不能制造重复条目");
     }
 }
