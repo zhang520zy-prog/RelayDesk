@@ -7,6 +7,7 @@
 //! 4. 对每个启用应用执行 switch（未激活时）写入 live 配置
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
@@ -124,6 +125,16 @@ fn run_target_plan(
             group: group.to_string(),
             model: model.to_string(),
         });
+        // 按成功目标端各记一条——不同 app 各自持有自己的"已应用"状态
+        for result in results.iter().filter(|r| r.ok) {
+            account.applied_models.insert(
+                result.app.clone(),
+                RelayAppliedModel {
+                    group: group.to_string(),
+                    model: model.to_string(),
+                },
+            );
+        }
         account.updated_at = now_ts();
     }
     results
@@ -242,6 +253,7 @@ impl RelayService {
             group_targets: Default::default(),
             group_tokens: Default::default(),
             last_applied: None,
+            applied_models: HashMap::new(),
             updated_at: now_ts(),
         };
         Self::commit_login(state, account)
@@ -291,6 +303,7 @@ impl RelayService {
             group_targets: Default::default(),
             group_tokens: Default::default(),
             last_applied: None,
+            applied_models: HashMap::new(),
             updated_at: now_ts(),
         };
         Self::commit_login(state, account)
@@ -509,6 +522,7 @@ impl RelayService {
             group_targets: Default::default(),
             group_tokens: Default::default(),
             last_applied: None,
+            applied_models: HashMap::new(),
             updated_at: now_ts(),
         };
         let mut persisted = account.clone();
@@ -1392,9 +1406,11 @@ fn apply_model_blocking(
 
     let any_success = results.iter().any(|result| result.ok);
     let applied = account.last_applied.clone();
+    let applied_models = account.applied_models.clone();
     RelayService::commit_session_update(state, &expected_session, move |current| {
         if any_success {
             current.last_applied = applied;
+            current.applied_models = applied_models;
             current.updated_at = now_ts();
         }
     })?;
@@ -2213,6 +2229,7 @@ mod tests {
                 group: "old-group".to_string(),
                 model: "old-model".to_string(),
             }),
+            applied_models: HashMap::new(),
             updated_at: 1,
         }
     }
@@ -2292,6 +2309,38 @@ mod tests {
         let applied = account.last_applied.unwrap();
         assert_eq!(applied.group, "paid");
         assert_eq!(applied.model, "gpt-next");
+    }
+
+    #[test]
+    fn applying_to_one_app_preserves_other_apps_applied_models() {
+        // 用户场景：claude 应用模型 A 后，再给 codex 应用模型 B——
+        // claude 的「已应用」不能被 codex 的应用顶掉（不同 live 文件，天然共存）
+        let mut account = account_with_apps(RelayApplyApps::default());
+        run_target_plan(&mut account, vec![AppType::Claude], "paid", "claude-pro", |app| {
+            result(app.as_str(), true)
+        });
+        run_target_plan(&mut account, vec![AppType::Codex], "paid", "gpt-next", |app| {
+            result(app.as_str(), true)
+        });
+
+        assert_eq!(
+            account.applied_models["claude"].model, "claude-pro",
+            "claude 的已应用记录必须保留"
+        );
+        assert_eq!(account.applied_models["codex"].model, "gpt-next");
+        assert!(!account.applied_models.contains_key("gemini"));
+    }
+
+    #[test]
+    fn failed_apply_does_not_touch_app_applied_model() {
+        let mut account = account_with_apps(RelayApplyApps::default());
+        run_target_plan(&mut account, vec![AppType::Claude], "paid", "claude-pro", |app| {
+            result(app.as_str(), true)
+        });
+        run_target_plan(&mut account, vec![AppType::Claude], "paid", "broken", |app| {
+            result(app.as_str(), false)
+        });
+        assert_eq!(account.applied_models["claude"].model, "claude-pro");
     }
 
     #[test]

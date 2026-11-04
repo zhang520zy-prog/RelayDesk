@@ -51,6 +51,8 @@ export interface RelayAccountInfo extends RelayCurrencyConfig {
   applyApps: RelayApplyApps;
   groupTargets: Record<string, RelayTarget>;
   lastApplied?: RelayAppliedModel;
+  /** 各应用端各自的应用状态（app → {group, model}） */
+  appliedModels?: Record<string, RelayAppliedModel>;
   updatedAt: number;
 }
 

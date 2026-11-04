@@ -124,6 +124,10 @@ pub struct RelayAccount {
     /// 最近一次应用的模型
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_applied: Option<RelayAppliedModel>,
+    /// 各应用端各自的应用状态 {app: {group, model}}——
+    /// 每端写各自的 live config，互不覆盖；"已应用"徽标按端展示
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub applied_models: HashMap<String, RelayAppliedModel>,
     #[serde(default)]
     pub updated_at: i64,
 }
@@ -148,6 +152,7 @@ impl RelayAccount {
             apply_apps: self.apply_apps.clone(),
             group_targets: self.group_targets.clone(),
             last_applied: self.last_applied.clone(),
+            applied_models: self.applied_models.clone(),
             updated_at: self.updated_at,
         }
     }
@@ -181,6 +186,8 @@ pub struct RelayAccountInfo {
     pub group_targets: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_applied: Option<RelayAppliedModel>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub applied_models: HashMap<String, RelayAppliedModel>,
     pub updated_at: i64,
 }
 

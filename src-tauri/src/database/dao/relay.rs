@@ -83,6 +83,7 @@ impl Database {
                 stored.group_targets = current.group_targets;
                 stored.group_tokens = current.group_tokens;
                 stored.last_applied = current.last_applied;
+                stored.applied_models = current.applied_models;
             }
         }
         stored.access_token.clear();
@@ -198,6 +199,7 @@ mod tests {
             group_targets: HashMap::new(),
             group_tokens: HashMap::new(),
             last_applied: None,
+            applied_models: HashMap::new(),
             updated_at: 1,
         }
     }
