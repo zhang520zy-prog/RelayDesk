@@ -3043,6 +3043,23 @@ impl ProxyService {
             .map_err(|e| format!("读取 {app_type} 备份失败: {e}"))?
             .is_some();
         let live_taken_over = self.detect_takeover_in_live_config_for_app(&app_type_enum);
+        // 是否按「接管样式」写 Live 的判定 = 接管意图（DB enabled）∧ 代理可用。
+        // Live 文件里的接管特征只是残留证据：enabled=0 时文件可能是残留接管，
+        // 不能据此继续写代理地址；enabled=1 但代理没在跑时先尝试拉起一次，
+        // 拉不起（端口被占等）就退化为直连写，避免把死端口地址写回 Live。
+        let takeover_intended = self
+            .db
+            .get_proxy_config_for_app(app_type)
+            .await
+            .map(|config| config.enabled)
+            .unwrap_or(false);
+        let effective_takeover = (live_taken_over || takeover_intended) && {
+            if !self.is_running().await {
+                takeover_intended && self.start().await.is_ok()
+            } else {
+                true
+            }
+        };
         // 路由分组是虚拟线路、没有凭据：跳过备份/Live 的供应商配置同步，
         // 让两者保留上一条真实线路的快照，逻辑 current 仍指向分组本身。
         let provider_is_pool = provider.is_route_pool();
@@ -3093,24 +3110,24 @@ impl ProxyService {
                 )
                 .await?;
 
-                if matches!(app_type_enum, AppType::Claude) {
+                if effective_takeover && matches!(app_type_enum, AppType::Claude) {
                     self.sync_claude_live_from_provider_while_proxy_active(&provider)
                         .await?;
-                } else if live_taken_over && matches!(app_type_enum, AppType::Codex) {
+                } else if effective_takeover && matches!(app_type_enum, AppType::Codex) {
                     self.sync_codex_live_from_provider_while_proxy_active_guarded(
                         &provider,
                         outgoing_managed_codex_account_id.as_deref(),
                         outgoing_live_auth_guard.as_ref(),
                     )
                     .await?;
-                } else if live_taken_over && matches!(app_type_enum, AppType::GrokBuild) {
+                } else if effective_takeover && matches!(app_type_enum, AppType::GrokBuild) {
                     self.sync_grok_live_from_provider_while_proxy_active(&provider)
                         .await?;
                 }
             }
 
             if has_backup
-                && !live_taken_over
+                && !effective_takeover
                 && matches!(app_type_enum, AppType::Codex)
                 && !provider_is_pool
             {
@@ -3152,6 +3169,17 @@ impl ProxyService {
                     crate::codex_config::record_codex_managed_oauth_live_auth(auth, account_id)
                         .map_err(|error| format!("记录 Codex 托管认证标记失败: {error}"))?;
                 }
+            }
+
+            // Claude 自愈对称分支：备份在但接管无效（意图关闭/代理拉不起）时，
+            // 把残留的接管地址从 live 清掉，写回目标供应商的直连配置。
+            if has_backup
+                && !effective_takeover
+                && matches!(app_type_enum, AppType::Claude)
+                && !provider_is_pool
+            {
+                let effective_provider = self.claude_provider_with_effective_settings(&provider)?;
+                self.write_claude_live(&effective_provider.settings_config)?;
             }
 
             if should_sync_backup && matches!(app_type_enum, AppType::Codex) {
@@ -4268,6 +4296,30 @@ mod tests {
         db.update_proxy_config(proxy_config)
             .await
             .expect("set test proxy config to an ephemeral port");
+    }
+
+    /// 种一个真实接管态：per-app enabled=1 + 代理实际运行（ephemeral 端口）。
+    /// 接管式 live 写入的判定 = 接管意图 ∧ 代理可用，两者都得种出来。
+    /// 返回实际监听端口，供断言 live 里的 base_url。
+    async fn seed_running_takeover(
+        service: &ProxyService,
+        db: &Arc<Database>,
+        app: &str,
+    ) -> u16 {
+        use_ephemeral_proxy_port(db).await;
+        let mut config = db
+            .get_proxy_config_for_app(app)
+            .await
+            .expect("get app proxy config");
+        config.enabled = true;
+        db.update_proxy_config_for_app(config)
+            .await
+            .expect("mark app takeover enabled");
+        service
+            .start()
+            .await
+            .expect("start test proxy server")
+            .port
     }
 
     async fn seed_distinct_app_proxy_configs(db: &Database) -> Vec<Value> {
@@ -7800,6 +7852,8 @@ model = "gpt-5.1-codex"
                 "permissions": { "allow": ["Bash"] }
             }))
             .expect("seed taken-over live file");
+        // 接管式写入需要真实接管态：接管意图（enabled）+ 代理实际运行
+        let proxy_port = seed_running_takeover(&service, &db, "claude").await;
 
         service
             .hot_switch_provider("claude", "b")
@@ -7823,7 +7877,7 @@ model = "gpt-5.1-codex"
             live.get("env")
                 .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
                 .and_then(|v| v.as_str()),
-            Some("http://127.0.0.1:15721"),
+            Some(format!("http://127.0.0.1:{proxy_port}")).as_deref(),
             "takeover proxy URL should remain active"
         );
         assert!(
@@ -7893,6 +7947,93 @@ model = "gpt-5.1-codex"
             .expect("backup exists");
         let expected = serde_json::to_string(&provider_b.settings_config).expect("serialize");
         assert_eq!(backup.original_config, expected);
+    }
+
+    /// 回归：残留接管 live（文件指向代理）+ 无接管意图（enabled=0）+ 代理未运行
+    /// → 热切换必须写回目标供应商的直连配置，而不是把死端口地址留在 live。
+    /// 这是「重启后代理没起来 → 模型应用一次 → live 被打回死端口」的修复断言。
+    #[tokio::test]
+    #[serial]
+    async fn hot_switch_degrades_stale_takeover_live_to_direct_when_intent_off() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db.clone());
+
+        let provider_a = Provider::with_id(
+            "a".to_string(),
+            "A".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": "a-key",
+                    "ANTHROPIC_BASE_URL": "https://api.a.example",
+                    "ANTHROPIC_MODEL": "claude-old"
+                }
+            }),
+            None,
+        );
+        let provider_b = Provider::with_id(
+            "b".to_string(),
+            "B".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_API_KEY": "b-key",
+                    "ANTHROPIC_BASE_URL": "https://api.b.example",
+                    "ANTHROPIC_MODEL": "claude-new"
+                }
+            }),
+            None,
+        );
+
+        db.save_provider("claude", &provider_a)
+            .expect("save provider a");
+        db.save_provider("claude", &provider_b)
+            .expect("save provider b");
+        db.set_current_provider("claude", "a")
+            .expect("set current provider");
+        crate::settings::set_current_provider(&AppType::Claude, Some("a"))
+            .expect("set local current provider");
+        db.save_live_backup(
+            "claude",
+            &serde_json::to_string(&provider_a.settings_config).expect("serialize provider a"),
+        )
+        .await
+        .expect("seed live backup");
+        // 残留接管 live：指向代理地址 + 占位符，但 proxy_config.enabled=0 且代理未运行
+        service
+            .write_claude_live(&json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
+                    "ANTHROPIC_API_KEY": PROXY_TOKEN_PLACEHOLDER
+                }
+            }))
+            .expect("seed stale taken-over live file");
+
+        service
+            .hot_switch_provider("claude", "b")
+            .await
+            .expect("hot switch provider");
+
+        let live = service.read_claude_live().expect("read live config");
+        assert_eq!(
+            live.get("env")
+                .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
+                .and_then(|v| v.as_str()),
+            Some("https://api.b.example"),
+            "stale takeover residue must heal to the provider's direct endpoint"
+        );
+        assert_eq!(
+            live.get("env")
+                .and_then(|env| env.get("ANTHROPIC_API_KEY"))
+                .and_then(|v| v.as_str()),
+            Some("b-key"),
+            "direct write must use the provider's real credential, not the proxy placeholder"
+        );
+        assert!(
+            !service.is_running().await,
+            "no takeover intent must not spawn a proxy listener"
+        );
     }
 
     #[tokio::test]
@@ -8808,6 +8949,8 @@ requires_openai_auth = true
 "#
             }))
             .expect("seed taken-over Codex live config");
+        // 接管式写入需要真实接管态：接管意图（enabled）+ 代理实际运行
+        let proxy_port = seed_running_takeover(&service, &db, "codex").await;
 
         service
             .hot_switch_provider("codex", "b")
@@ -8872,7 +9015,7 @@ requires_openai_auth = true
                 .and_then(|v| v.get("aihubmix"))
                 .and_then(|v| v.get("base_url"))
                 .and_then(|v| v.as_str()),
-            Some("http://127.0.0.1:15721/v1"),
+            Some(format!("http://127.0.0.1:{proxy_port}/v1")).as_deref(),
             "taken-over live config should stay pointed at the local proxy"
         );
 
@@ -8983,6 +9126,8 @@ requires_openai_auth = true
 "#
             }))
             .expect("seed taken-over Codex live config");
+        // 接管式写入需要真实接管态：接管意图（enabled）+ 代理实际运行
+        let proxy_port = seed_running_takeover(&service, &db, "codex").await;
 
         service
             .hot_switch_provider("codex", "b")
@@ -9014,7 +9159,7 @@ requires_openai_auth = true
                 .and_then(|v| v.get("deepseek"))
                 .and_then(|v| v.get("base_url"))
                 .and_then(|v| v.as_str()),
-            Some("http://127.0.0.1:15721/v1")
+            Some(format!("http://127.0.0.1:{proxy_port}/v1")).as_deref()
         );
         assert_eq!(
             parsed_live.get("model").and_then(|v| v.as_str()),

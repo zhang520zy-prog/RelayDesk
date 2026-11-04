@@ -147,3 +147,21 @@
 - 成功率 10000%：get_provider_stats 返回 0–100，RoutingViewRow 契约 0–1 → 前端 *100 双重缩放；后端两处归一化（普通行 + 分组聚合行）。首个真实流量才暴露
 - 跨端互删（用户确认 B 现象）：apply_model_blocking 用 account.apply_apps 整体覆盖 universal.apps 四开关——对 codex apply 时 apply_apps.claude=false → 共享父供应商 claude 标记被写死 → 后续 sync_universal_to_apps（复数同步会物理删除 enabled=false 的子线路）→ claude 线路+模型没了。修复：|= 只增不删，仅目标端置位；移除走显式指派路径
 - 测试：relay 80 + provider 123 全绿
+
+## 2026-11-04 14:50 — Codex 503 根因实锤并修复（m1 gate 砍掉启动恢复）
+- 目标：解释"codex 正常→开路由→503"复发；本轮交付运行时验证过的修复
+- 已确认事实（一手证据）：
+  - `relaydesk_m1_mode()` 硬编码 `true`（lib.rs:313）→ lib.rs:1220 整个启动恢复 spawn 被跳过
+  - 4 次重启（13:44/13:47/14:36/14:38）日志均无 SRV-001、无恢复行；lsof 15721 空
+  - proxy_config.codex enabled=1 且 updated_at=04:38:19 UTC=13:38:19 JST（唯一一次写，来源是用户手动重勾开关）
+  - config.toml 残留指向 127.0.0.1:15721；14:26 hot_switch 在代理已死情况下仍重写接管 URL（detect_takeover_in_live_config 只看 live 文件，不查 is_running）
+  - 请求日志 13:43:30 后零记录 = 代理根本没收到请求（死端口，非上游故障）
+- 已排除：lane 凭据完好（key/base_url/model 均在 DB 验证）；队列完好（4 项 in_failover_queue=1）；熔断无新 panic（crash.log 02:48 旧档）
+- 决策：拆分 spawn——崩溃恢复+片段提取+restore_proxy_state_on_startup 所有模式无条件跑；备份/定时器/session 同步保留 m1 gate（未证实误伤的不动）
+- 验证：14:46 重启日志首次出现「检测到上次代理状态需要恢复」+ SRV-001 + 重新接管补齐 Live；lsof 确认 LISTEN；curl /v1/models 200；POST /v1/responses 探测经队列 P1=fast不降智 → shenlanqaq 200 落请求日志
+- commit: d25266b3
+- 遗留观察（未修，已记录）：
+  a) hot_switch_provider 写代理 URL 前不校验 is_running()——代理中段死亡时会把死 URL 重写进 live（下次重启自愈，但可加固）
+  b) m1 gate 还关了 periodic_backup + session 用量 60s 同步 + webdav/s3——备份停摆是数据风险，待用户确认是否有意
+  c) 上游失败仍无请求级错误落盘（DEBUG 级），真上游 503 时的诊断还靠猜——建议后续把 attempt 级 error 提到 INFO/WARN
+- 同步交付：per-app applied_models（commit 82f0ed68，relay 33 测试绿）修复「只有一个卡片显示已应用」
