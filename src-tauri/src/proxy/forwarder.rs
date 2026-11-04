@@ -620,6 +620,9 @@ impl RequestForwarder {
                 .await
             {
                 Ok((response, claude_api_format, outbound_model)) => {
+                    // 上游已应答 → 代理通路健康，清零自动代理降级计数
+                    super::http_client::note_upstream_responded();
+
                     // 成功：普通闭合熔断状态异步记录，避免阻塞流式首包返回；
                     // HalfOpen 探测仍同步等待，保证 permit 与熔断状态及时释放。
                     self.record_success_result(&provider.id, app_type_str, used_half_open_permit)
@@ -1136,6 +1139,20 @@ impl RequestForwarder {
 
                     match category {
                         ErrorCategory::Retryable => {
+                            // 传输层失败（超时/建连失败/首包超时）计入自动代理降级计数；
+                            // 上游返回了 HTTP 状态说明代理通路无恙，清零。
+                            if matches!(
+                                e,
+                                ProxyError::Timeout(_)
+                                    | ProxyError::ForwardFailed(_)
+                                    | ProxyError::StreamIdleTimeout(_)
+                                    | ProxyError::ProviderUnhealthy(_)
+                            ) {
+                                super::http_client::note_transport_failure();
+                            } else if matches!(e, ProxyError::UpstreamError { .. }) {
+                                super::http_client::note_upstream_responded();
+                            }
+
                             // 可重试：真正的 provider 故障 → 记录失败并更新熔断器/DB 健康度
                             let _ = self
                                 .router

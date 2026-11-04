@@ -16,7 +16,8 @@ import {
   endUpdateInstall,
   updateInstallInFlight,
 } from "@/lib/api/updateInstall";
-import { version } from "../../../package.json";
+import { getName, getVersion } from "@tauri-apps/api/app";
+import { version as pkgVersion } from "../../../package.json";
 import { Action } from "../ui";
 import { DeclarationGate } from "../legal/DeclarationGate";
 
@@ -115,6 +116,15 @@ export function AboutPage() {
     downloaded: number;
     total?: number;
   } | null>(null);
+  // 读当前 bundle 的真实身份：beta 构建应显示 "RelayDesk Beta / 3.25.0-beta.x"，
+  // 而不是 package.json 里的正式版版本号（隔离构建时两者不同）。
+  const [appIdentity, setAppIdentity] = useState({ name: "RelayDesk", version: pkgVersion });
+
+  useEffect(() => {
+    void Promise.all([getName(), getVersion()])
+      .then(([name, ver]) => setAppIdentity({ name, version: ver }))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const unlisten = listen<{ downloaded: number; total?: number }>(
@@ -187,11 +197,11 @@ export function AboutPage() {
         </div>
         <div className="rd-setting-row">
           <span>{t("aboutAppName")}</span>
-          <strong>RelayDesk</strong>
+          <strong>{appIdentity.name}</strong>
         </div>
         <div className="rd-setting-row">
           <span>{t("currentVersion")}</span>
-          <code>{version}</code>
+          <code>{appIdentity.version}</code>
         </div>
         <div className="rd-setting-row">
           <span>{t("projectHome")}</span>
@@ -220,7 +230,7 @@ export function AboutPage() {
         <div className="rd-about-head">
           <h2>{t("releaseUpdate")}</h2>
           <span className="rd-muted rd-small">
-            {t("currentVersion")} {version}
+            {t("currentVersion")} {appIdentity.version}
           </span>
         </div>
         <div className="rd-setting-row">

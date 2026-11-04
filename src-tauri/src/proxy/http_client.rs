@@ -7,6 +7,7 @@ use once_cell::sync::OnceCell;
 use reqwest::Client;
 use std::env;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -15,6 +16,22 @@ static GLOBAL_CLIENT: OnceCell<RwLock<Client>> = OnceCell::new();
 
 /// 当前代理 URL（用于日志和状态查询）
 static CURRENT_PROXY_URL: OnceCell<RwLock<Option<String>>> = OnceCell::new();
+
+/// 当前代理是否来自系统自动检测（而非用户显式配置）。
+/// 自动检测的代理可信度低于显式配置——它可能只是本机某个恰好监听中的
+/// 代理工具，抽风时会让所有上游请求在同一跳上集体超时。
+static PROXY_AUTO_DETECTED: OnceCell<RwLock<bool>> = OnceCell::new();
+
+/// 连续传输层失败计数（上游返回了任何 HTTP 状态即清零——说明代理通路健康）
+static TRANSPORT_FAIL_STREAK: AtomicU32 = AtomicU32::new(0);
+
+/// 自动代理是否已被降级为直连
+static AUTO_PROXY_DEMOTED: AtomicBool = AtomicBool::new(false);
+
+/// 连续传输层失败达到该阈值后，自动检测的代理降级为直连。
+/// 取 3：覆盖「队列里全部 lane 在同一死路上各超时一次」的典型场景，
+/// 又对偶发抖动足够宽容。
+const AUTO_DEMOTE_THRESHOLD: u32 = 3;
 
 /// RelayDesk 代理服务器当前监听的端口
 static RELAYDESK_PROXY_PORT: OnceCell<RwLock<u16>> = OnceCell::new();
@@ -105,6 +122,9 @@ pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 /// * `proxy_url` - 代理 URL，None 或空字符串表示直连
 pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
+    // 用户显式动作（设置或清空）：此后代理来源不再算自动检测，
+    // 不参与传输层失败自动降级。
+    set_proxy_auto_detected(false);
     let new_client = build_client(effective_url)?;
 
     // 更新客户端
@@ -212,9 +232,85 @@ pub fn is_proxy_enabled() -> bool {
     get_current_proxy_url().is_some()
 }
 
-/// 构建 HTTP 客户端
-fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
-    let mut builder = Client::builder()
+/// 标记当前代理来源：true = 系统自动检测；false = 用户显式配置。
+/// 只有自动检测的代理才会被传输层失败降级——显式配置永远尊重用户选择。
+pub fn set_proxy_auto_detected(auto: bool) {
+    if let Some(lock) = PROXY_AUTO_DETECTED.get() {
+        if let Ok(mut flag) = lock.write() {
+            *flag = auto;
+        }
+    } else {
+        let _ = PROXY_AUTO_DETECTED.set(RwLock::new(auto));
+    }
+    if auto {
+        AUTO_PROXY_DEMOTED.store(false, Ordering::Relaxed);
+    }
+}
+
+/// 当前生效代理是否为自动检测来源
+fn is_auto_detected_proxy_active() -> bool {
+    get_current_proxy_url().is_some()
+        && PROXY_AUTO_DETECTED
+            .get()
+            .and_then(|l| l.read().ok())
+            .map(|f| *f)
+            .unwrap_or(false)
+}
+
+/// 上游返回了任意 HTTP 响应（哪怕 4xx/5xx）——代理通路健康，清零计数。
+pub fn note_upstream_responded() {
+    TRANSPORT_FAIL_STREAK.store(0, Ordering::Relaxed);
+}
+
+/// 传输层失败（连接超时/建连失败/首包超时——上游一个字节都没回）。
+/// 连续失败达阈值且当前代理是自动检测来源时，降级为直连：
+/// 这类代理往往只是本机某个恰好监听中的工具，抽风时整组 lane
+/// 会堵死在同一跳，换 lane 毫无意义——死的不是上游，是代理跳。
+pub fn note_transport_failure() {
+    if !is_auto_detected_proxy_active() {
+        return;
+    }
+    let streak = TRANSPORT_FAIL_STREAK.fetch_add(1, Ordering::Relaxed) + 1;
+    if streak >= AUTO_DEMOTE_THRESHOLD {
+        demote_auto_proxy_to_direct();
+    }
+}
+
+fn demote_auto_proxy_to_direct() {
+    if AUTO_PROXY_DEMOTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let demoted = get_current_proxy_url().unwrap_or_default();
+    match base_builder().no_proxy().build() {
+        Ok(client) => {
+            if let Some(lock) = GLOBAL_CLIENT.get() {
+                if let Ok(mut guard) = lock.write() {
+                    *guard = client;
+                }
+            }
+            if let Some(lock) = CURRENT_PROXY_URL.get() {
+                if let Ok(mut guard) = lock.write() {
+                    *guard = None;
+                }
+            }
+            log::warn!(
+                "[GlobalProxy] 自动检测的代理 {} 连续 {AUTO_DEMOTE_THRESHOLD} 次传输层失败，已降级为直连（下次启动重新检测）",
+                mask_url(&demoted)
+            );
+        }
+        Err(e) => log::error!("[GlobalProxy] 降级为直连失败: {e}"),
+    }
+}
+
+/// 自动检测的代理是否已被降级为直连（供状态查询/诊断展示）
+pub fn auto_proxy_demoted() -> bool {
+    AUTO_PROXY_DEMOTED.load(Ordering::Relaxed)
+}
+
+/// 共享的客户端构造参数（超时/连接池/手动解压）。
+/// `build_client`（跟随/指定代理）与降级直连路径共用。
+fn base_builder() -> reqwest::ClientBuilder {
+    Client::builder()
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(10)
@@ -224,7 +320,12 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
         .no_gzip()
         .no_brotli()
         .no_deflate()
-        .no_zstd();
+        .no_zstd()
+}
+
+/// 构建 HTTP 客户端
+fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
+    let mut builder = base_builder();
 
     // 有代理地址则使用代理，否则跟随系统代理
     if let Some(url) = proxy_url {
@@ -461,5 +562,99 @@ mod tests {
         for key in &keys {
             std::env::remove_var(key);
         }
+    }
+
+    /// 复位所有代理降级相关的全局状态（OnceCell 静态量在进程内持久，
+    /// 测试间必须显式清理，避免互相污染）。
+    fn reset_demote_state() {
+        TRANSPORT_FAIL_STREAK.store(0, Ordering::Relaxed);
+        AUTO_PROXY_DEMOTED.store(false, Ordering::Relaxed);
+        if let Some(lock) = PROXY_AUTO_DETECTED.get() {
+            *lock.write().unwrap() = false;
+        }
+        if let Some(lock) = CURRENT_PROXY_URL.get() {
+            *lock.write().unwrap() = None;
+        }
+    }
+
+    fn force_proxy_url(url: Option<&str>) {
+        match CURRENT_PROXY_URL.get() {
+            Some(lock) => *lock.write().unwrap() = url.map(str::to_string),
+            None => {
+                let _ = CURRENT_PROXY_URL.set(RwLock::new(url.map(str::to_string)));
+            }
+        }
+    }
+
+    fn force_auto_flag(auto: bool) {
+        match PROXY_AUTO_DETECTED.get() {
+            Some(lock) => *lock.write().unwrap() = auto,
+            None => {
+                let _ = PROXY_AUTO_DETECTED.set(RwLock::new(auto));
+            }
+        }
+    }
+
+    #[test]
+    fn auto_detected_proxy_demotes_after_threshold() {
+        let _guard = env_lock().lock().unwrap();
+        reset_demote_state();
+        force_proxy_url(Some("http://127.0.0.1:1082"));
+        force_auto_flag(true);
+
+        for _ in 0..AUTO_DEMOTE_THRESHOLD {
+            note_transport_failure();
+        }
+        assert!(auto_proxy_demoted());
+        assert_eq!(get_current_proxy_url(), None, "降级后应变为直连");
+        reset_demote_state();
+    }
+
+    #[test]
+    fn upstream_response_resets_transport_streak() {
+        let _guard = env_lock().lock().unwrap();
+        reset_demote_state();
+        force_proxy_url(Some("http://127.0.0.1:1082"));
+        force_auto_flag(true);
+
+        for _ in 0..AUTO_DEMOTE_THRESHOLD - 1 {
+            note_transport_failure();
+        }
+        note_upstream_responded();
+        for _ in 0..AUTO_DEMOTE_THRESHOLD - 1 {
+            note_transport_failure();
+        }
+        assert!(!auto_proxy_demoted(), "中途有上游应答应重置计数");
+        assert_eq!(get_current_proxy_url().as_deref(), Some("http://127.0.0.1:1082"));
+        reset_demote_state();
+    }
+
+    #[test]
+    fn explicit_proxy_never_demotes() {
+        let _guard = env_lock().lock().unwrap();
+        reset_demote_state();
+        force_proxy_url(Some("http://127.0.0.1:1082"));
+        force_auto_flag(false);
+
+        for _ in 0..10 {
+            note_transport_failure();
+        }
+        assert!(!auto_proxy_demoted());
+        assert_eq!(get_current_proxy_url().as_deref(), Some("http://127.0.0.1:1082"));
+        reset_demote_state();
+    }
+
+    #[test]
+    fn no_proxy_at_all_never_demotes() {
+        let _guard = env_lock().lock().unwrap();
+        reset_demote_state();
+        force_proxy_url(None);
+        force_auto_flag(true);
+
+        for _ in 0..10 {
+            note_transport_failure();
+        }
+        assert!(!auto_proxy_demoted());
+        reset_demote_state();
     }
 }
