@@ -381,11 +381,11 @@ pub async fn get_routing_strategy(
         .get_setting(&format!("routing_strategy:{app_type}"))
         .ok()
         .flatten()
-        .unwrap_or_else(|| "order".to_string());
-    Ok(if raw == "sticky" {
-        "order".to_string()
-    } else {
-        raw
+        .unwrap_or_else(|| "smart".to_string());
+    // §8.4/D5：sticky/fast/usage 归一为 smart
+    Ok(match raw.as_str() {
+        "sticky" | "fast" | "usage" => "smart".to_string(),
+        other => other.to_string(),
     })
 }
 
@@ -401,13 +401,18 @@ pub async fn set_routing_strategy(
     require_failover_app(&app_type)?;
     if !matches!(
         strategy.as_str(),
-        "order" | "usage" | "rotate" | "weight" | "fast"
+        "smart" | "order" | "rotate" | "weight"
     ) {
         return Err(format!("未知路由策略: {strategy}"));
     }
     state
         .db
         .set_setting(&format!("routing_strategy:{app_type}"), &strategy)
+        .map_err(|e| e.to_string())?;
+    // §8.4 用户显式改过策略后，迁移不再把 order 升级成 smart
+    state
+        .db
+        .set_setting(&format!("routing_strategy_user_set:{app_type}"), "1")
         .map_err(|e| e.to_string())
 }
 
@@ -512,6 +517,12 @@ pub struct RoutingViewRow {
     /// 分组内策略（非分组为 None）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pool_strategy: Option<String>,
+    /// §8.5 首字节衰减平均（ms）；无测量值为 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_byte_ms: Option<u64>,
+    /// §8.5 分组倍率（relay 分组线路）；无读数为 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_ratio: Option<f64>,
     /// 该线路最后一次实际处理请求的时间戳（秒）；从未服务过为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<i64>,
@@ -633,13 +644,24 @@ pub async fn get_routing_view(
         .iter()
         .map(|s| (s.provider_id.clone(), s.avg_latency_ms))
         .collect();
-    let success: std::collections::HashMap<String, f32> = stats
+    let mut success: std::collections::HashMap<String, f32> = stats
         .iter()
         .filter(|s| s.request_count > 0)
         .map(|s| (s.provider_id.clone(), s.success_rate))
         .collect();
+    // §8.5 优先用尝试表口径（逐次上游尝试，含被切换掉的失败）
+    if let Ok(attempt_rates) = state.db.attempt_success_rates(&app_type, now - 86_400) {
+        if !attempt_rates.is_empty() {
+            for (pid, rate) in attempt_rates {
+                success.insert(pid, rate as f32 * 100.0);
+            }
+        }
+    }
 
     let router = state.proxy_service.provider_router().await;
+    if let Some(r) = &router {
+        r.ensure_signals_rebuilt(&app_type);
+    }
     let resting: std::collections::HashMap<String, crate::proxy::rest::RestView> =
         match &router {
             Some(r) => r
@@ -706,6 +728,13 @@ pub async fn get_routing_view(
             pool_members,
             pool_models,
             pool_strategy,
+            first_byte_ms: router
+                .as_ref()
+                .and_then(|r| r.route_signals.first_byte_avg(&pid))
+                .map(|v| v.round() as u64),
+            group_ratio: crate::proxy::route_signals::RouteSignals::group_ratio(
+                &state.db, &pid,
+            ),
             last_used_at: last_used.get(&pid).copied(),
             in_flight: false,
             in_flight_names: Vec::new(),

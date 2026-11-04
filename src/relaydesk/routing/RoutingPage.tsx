@@ -23,13 +23,17 @@ function relayGroupOf(providerId: string): string | null {
   return m ? m[1] : null;
 }
 
-const STRATEGIES = [
+// §8.5/D5 应用级"高级"只保留 smart/order/rotate/weight；
+// fast/usage/sticky 已迁移为 smart（8.4）。
+const STRATEGIES = ["smart", "order", "rotate", "weight"] as const;
+// 分组内策略保持完整集合（D5 只约束应用级）
+const POOL_STRATEGIES = [
   "order",
-  "smart",
   "usage",
   "rotate",
   "weight",
   "fast",
+  "smart",
 ] as const;
 
 function AppRoutingCard({ app }: { app: string }) {
@@ -212,26 +216,32 @@ function AppRoutingCard({ app }: { app: string }) {
               {actionError}
             </p>
           )}
-          <div className="rd-setting-row">
-            <label htmlFor={`rd-strategy-${app}`}>{t("routingStrategy")}</label>
-            <select
-              id={`rd-strategy-${app}`}
-              className="rd-select"
-              value={view.strategy}
-              onChange={(e) =>
-                void write(() =>
-                  relayApi.setRoutingStrategy(app, e.target.value),
-                )
-              }
-              title={t("routingStrategyHint")}
-            >
-              {STRATEGIES.map((s) => (
-                <option key={s} value={s}>
-                  {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
-                </option>
-              ))}
-            </select>
-          </div>
+          <p className="rd-routing-desc">{t(`routingDesc_${view.strategy}`)}</p>
+          <details className="rd-advanced">
+            <summary>{t("advancedSettings")}</summary>
+            <div className="rd-setting-row">
+              <label htmlFor={`rd-strategy-${app}`}>
+                {t("routingStrategy")}
+              </label>
+              <select
+                id={`rd-strategy-${app}`}
+                className="rd-select"
+                value={view.strategy}
+                onChange={(e) =>
+                  void write(() =>
+                    relayApi.setRoutingStrategy(app, e.target.value),
+                  )
+                }
+                title={t("routingStrategyHint")}
+              >
+                {STRATEGIES.map((s) => (
+                  <option key={s} value={s}>
+                    {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </details>
           <div className="rd-pool-block">
             <div className="rd-pool-head">
               <span className="rd-pool-title">{t("routePools")}</span>
@@ -309,7 +319,7 @@ function AppRoutingCard({ app }: { app: string }) {
                           )
                         }
                       >
-                        {STRATEGIES.map((s) => (
+                        {POOL_STRATEGIES.map((s) => (
                           <option key={s} value={s}>
                             {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
                           </option>
@@ -579,6 +589,22 @@ function AppRoutingCard({ app }: { app: string }) {
                   <span className="rd-route-live__row-stat">
                     {c.avgLatencyMs != null ? `~${c.avgLatencyMs}ms` : "—"}
                   </span>
+                  {c.firstByteMs != null && (
+                    <span
+                      className="rd-route-live__row-stat"
+                      title={t("firstByteHint")}
+                    >
+                      {t("firstByte", { ms: Math.round(c.firstByteMs) })}
+                    </span>
+                  )}
+                  {c.groupRatio != null && (
+                    <span
+                      className="rd-route-live__row-stat"
+                      title={t("groupRatioHint")}
+                    >
+                      {t("groupRatio", { r: c.groupRatio })}
+                    </span>
+                  )}
                   {c.successRate != null && (
                     <span
                       className={`rd-route-live__row-stat${c.successRate < 1 ? " rd-route-live__row-stat--bad" : ""}`}

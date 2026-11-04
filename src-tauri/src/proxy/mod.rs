@@ -28,6 +28,7 @@ pub mod provider_router;
 pub mod providers;
 pub mod response_processor;
 pub mod rest;
+pub mod route_signals;
 pub(crate) mod server;
 pub mod session;
 pub(crate) mod sse;

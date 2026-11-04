@@ -301,4 +301,20 @@ describe("RoutingPage queue management", () => {
       models: ["gpt-5*", "claude-haiku"],
     });
   });
+
+  it("keeps the strategy select inside the collapsed advanced section (§8.5)", async () => {
+    render(<RoutingPage />, { wrapper });
+    const select = (
+      await screen.findAllByLabelText(/路由策略|Routing strategy/i)
+    ).find((el) => el.tagName === "SELECT")!;
+    expect(select).toBeTruthy();
+    const details = select.closest("details");
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute("open");
+    // 主界面一行路由说明（mock 策略 order → 队列顺序说明）
+    expect(document.querySelector(".rd-routing-desc")).not.toBeNull();
+    expect(document.querySelector(".rd-routing-desc")?.textContent).toMatch(
+      /队列顺序|queue order/i,
+    );
+  });
 });

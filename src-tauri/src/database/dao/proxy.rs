@@ -977,6 +977,53 @@ impl Database {
     // ==================== Attempt Logs (设计稿 4.3) ====================
 
     /// 批量写入一次请求的逐次尝试记录。失败不阻断请求链路（调用方只记 warn）。
+    /// §8.1 启动重建：近 24h 成功尝试的首字节样本（升序）。
+    /// 返回 (provider_id, first_token_ms, started_at)。
+    pub fn attempt_first_byte_samples(
+        &self,
+        app_type: &str,
+        since_epoch: i64,
+    ) -> Result<Vec<(String, i64, i64)>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT provider_id, first_token_ms, started_at FROM proxy_attempt_logs
+                 WHERE app_type = ? AND outcome = 'success' AND first_token_ms IS NOT NULL
+                   AND started_at >= ? ORDER BY started_at",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params![app_type, since_epoch], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            })
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// §8.5 近 24h 各线路成功率：provider_id -> 成功比例。
+    pub fn attempt_success_rates(
+        &self,
+        app_type: &str,
+        since_epoch: i64,
+    ) -> Result<std::collections::HashMap<String, f64>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT provider_id, COUNT(*), SUM(CASE WHEN outcome='success' THEN 1 ELSE 0 END)
+                 FROM proxy_attempt_logs WHERE app_type = ? AND started_at >= ?
+                 GROUP BY provider_id",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params![app_type, since_epoch], |r| {
+                let total: i64 = r.get(1)?;
+                let ok: i64 = r.get(2)?;
+                Ok((r.get::<_, String>(0)?, ok as f64 / total.max(1) as f64))
+            })
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(rows.flatten().collect())
+    }
+
     pub fn insert_attempt_logs(
         &self,
         request_id: &str,

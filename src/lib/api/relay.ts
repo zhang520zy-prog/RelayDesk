@@ -862,6 +862,10 @@ export interface RoutingViewRow {
   inFlight?: boolean;
   /** 分组行：正在服务的成员线路名 */
   inFlightNames?: string[];
+  /** §8.5 首字节衰减平均（ms）；无测量值为空 */
+  firstByteMs?: number;
+  /** §8.5 分组倍率（relay 分组线路）；无读数为空 */
+  groupRatio?: number;
 }
 
 export interface RoutePoolView {

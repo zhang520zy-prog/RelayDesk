@@ -227,9 +227,12 @@ pub fn relay_logout(state: State<'_, AppState>) -> Result<bool, String> {
 /// 用户可用分组（含倍率）
 #[tauri::command]
 pub async fn relay_list_groups(state: State<'_, AppState>) -> Result<Vec<RelayGroup>, String> {
-    RelayService::groups(state.inner())
+    let groups = RelayService::groups(state.inner())
         .await
-        .map_err(|e| safe_relay_error(&e, false))
+        .map_err(|e| safe_relay_error(&e, false))?;
+    // §8.1 分组倍率落 settings，供 smart 选路离线使用
+    crate::proxy::route_signals::RouteSignals::persist_group_ratios(&state.db, &groups);
+    Ok(groups)
 }
 
 /// 按分组聚合的可用模型（含倍率/能力标签）

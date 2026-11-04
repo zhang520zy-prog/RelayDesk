@@ -38,7 +38,6 @@ export function ModelTargetQuickBar({
   // 路由实况：选中支持路由策略的程序时载入视图（策略/沉底/候选状态一处取齐）
   const ROUTED_APPS = new Set(["claude", "codex", "gemini", "grokbuild"]);
   const [view, setView] = useState<RoutingView | null>(null);
-  const strategy = view?.strategy ?? null;
   const refreshView = (app: string) => {
     void relayApi
       .getRoutingView(app)
@@ -64,15 +63,6 @@ export function ModelTargetQuickBar({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [program]);
-
-  const onStrategy = async (value: string) => {
-    if (!program) return;
-    try {
-      await relayApi.setRoutingStrategy(program, value);
-    } finally {
-      refreshView(program);
-    }
-  };
 
   const fmtClock = (ts: number) => {
     const d = new Date(ts * 1000);
@@ -161,25 +151,6 @@ export function ModelTargetQuickBar({
           );
         })}
       </div>
-      {strategy != null && (
-        <>
-          <select
-            className="rd-strategy-select"
-            value={strategy}
-            onChange={(e) => void onStrategy(e.target.value)}
-            disabled={busy}
-            aria-label={t("routingStrategy")}
-            title={t("routingStrategyHint")}
-          >
-            <option value="order">{t("strategyOrder")}</option>
-            <option value="usage">{t("strategyUsage")}</option>
-            <option value="rotate">{t("strategyRotate")}</option>
-            <option value="weight">{t("strategyWeight")}</option>
-            <option value="fast">{t("strategyFast")}</option>
-          </select>
-          <></>
-        </>
-      )}
       {view?.failoverEnabled && (
         <p className="rd-route-live__status rd-route-live__status--on">
           {t("routingTakeoverNote")}

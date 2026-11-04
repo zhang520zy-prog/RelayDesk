@@ -14,7 +14,8 @@ use crate::services::subscription::SubscriptionQuota;
 pub struct UsageCache {
     subscription: RwLock<HashMap<AppType, SubscriptionQuota>>,
     codex_oauth: RwLock<HashMap<String, SubscriptionQuota>>,
-    script: RwLock<HashMap<(AppType, String), UsageResult>>,
+    /// (UsageResult, 获取时间 epoch 秒)——§8.1 余额读数 >30min 视为无读数
+    script: RwLock<HashMap<(AppType, String), (UsageResult, i64)>>,
 }
 
 impl UsageCache {
@@ -48,7 +49,10 @@ impl UsageCache {
 
     pub fn put_script(&self, app_type: AppType, provider_id: String, result: UsageResult) {
         if let Ok(mut w) = self.script.write() {
-            w.insert((app_type, provider_id), result);
+            w.insert(
+                (app_type, provider_id),
+                (result, chrono::Utc::now().timestamp()),
+            );
         }
     }
 
@@ -74,7 +78,23 @@ impl UsageCache {
         self.script
             .read()
             .ok()
-            .and_then(|r| r.get(&(app_type.clone(), provider_id.to_string())).map(f))
+            .and_then(|r| r.get(&(app_type.clone(), provider_id.to_string())).map(|(res, _)| f(res)))
+    }
+
+    /// 同 `with_script`，闭包额外拿到获取时间（epoch 秒，§8.1 新鲜度判定）。
+    pub fn with_script_at<R>(
+        &self,
+        app_type: &AppType,
+        provider_id: &str,
+        f: impl FnOnce(&UsageResult, i64) -> R,
+    ) -> Option<R> {
+        self.script
+            .read()
+            .ok()
+            .and_then(|r| {
+                r.get(&(app_type.clone(), provider_id.to_string()))
+                    .map(|(res, at)| f(res, *at))
+            })
     }
 
     pub fn invalidate_script(&self, app_type: &AppType, provider_id: &str) {

@@ -414,6 +414,11 @@ impl RequestForwarder {
             Ok((response, _, _)) => {
                 record.outcome = "success";
                 record.status_code = Some(response.status().as_u16());
+                // §8.1 首字节信号：流式场景 first_token 在更下游才测到，
+                // 用上游响应头到达时间（latency_ms）作测量值
+                self.router
+                    .route_signals
+                    .record_first_byte(&provider.id, record.first_token_ms.unwrap_or(latency_ms));
             }
             Err(e) => {
                 record.status_code =

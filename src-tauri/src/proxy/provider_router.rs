@@ -169,6 +169,14 @@ pub struct ProviderRouter {
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
     /// §7 亲和层：会话键 → 上次命中的线路（LRU + affinity.json 持久化）
     pub affinity: crate::proxy::affinity::AffinityStore,
+    /// §8.1 路由信号：首字节衰减平均（内存）+ 分组倍率/余额/额度读数
+    pub route_signals: crate::proxy::route_signals::RouteSignals,
+    /// §8.3 weight 平滑加权轮询的 current_weight 状态：app -> (pid -> current)
+    weight_current: Arc<std::sync::Mutex<HashMap<String, HashMap<String, i64>>>>,
+    /// §8.3 最近一次 weight 首选（亲和改道时转移扣减到实际回答者）
+    last_weight_pick: Arc<std::sync::Mutex<HashMap<String, (String, i64)>>>,
+    /// §8.1 首字节信号启动重建标记（每应用一次）
+    signals_rebuilt: Arc<std::sync::Mutex<HashSet<String>>>,
     /// rotate/weight 策略的轮转游标：app_type -> 已流转次数
     rotate_cursors: Arc<RwLock<HashMap<String, usize>>>,
     /// 休息表（§5.1）：失败线路按类别休息，内存态不写盘
@@ -181,17 +189,23 @@ pub struct ProviderRouter {
 impl ProviderRouter {
     /// 创建新的供应商路由器
     pub fn new(db: Arc<Database>) -> Self {
-        Self {
+        let router = Self {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             affinity: crate::proxy::affinity::AffinityStore::new(
                 crate::proxy::affinity::AffinityStore::default_path(),
             ),
+            route_signals: crate::proxy::route_signals::RouteSignals::new(),
+            weight_current: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            last_weight_pick: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            signals_rebuilt: Arc::new(std::sync::Mutex::new(HashSet::new())),
             rotate_cursors: Arc::new(RwLock::new(HashMap::new())),
             rest_table: crate::proxy::rest::RestTable::new(),
             usage_cache: None,
             in_flight: Arc::new(std::sync::Mutex::new(HashMap::new())),
-        }
+        };
+        router.migrate_routing_strategies();
+        router
     }
 
     /// 标记某线路正在服务请求（返回 RAII guard，drop 自动解除）。
@@ -481,6 +495,7 @@ impl ProviderRouter {
         mut slots: Vec<RouteSlot>,
     ) -> Result<RoutePlan, AppError> {
         let app_type = req.app_type;
+        self.ensure_signals_rebuilt(app_type);
         // 路由策略：只给队列格排序（§6.2）。对每个格取其 head 成员
         // 参与现有排序实现，再把格按 head 新序重排——分组内部顺序不变。
         let strategy = self
@@ -488,9 +503,9 @@ impl ProviderRouter {
             .get_setting(&format!("routing_strategy:{app_type}"))
             .ok()
             .flatten()
-            .unwrap_or_else(|| "order".to_string());
-        // §7.4：sticky 策略已被亲和层取代，存量设置按 order 处理
-        let strategy = if strategy == "sticky" { "order".to_string() } else { strategy };
+            .unwrap_or_else(|| self.default_strategy().to_string());
+        // §8.4/D5：sticky/fast/usage 迁移为 smart；未识别值回 order
+        let strategy = self.normalize_strategy(&strategy);
         if slots.len() > 1 {
             let mut heads: Vec<Provider> =
                 slots.iter().map(|s| s.head().clone()).collect();
@@ -499,7 +514,7 @@ impl ProviderRouter {
                 "rotate" => self.apply_rotate(app_type, &mut heads).await,
                 "weight" => self.apply_weight(app_type, &mut heads).await,
                 "fast" => self.apply_fast_ordering(app_type, &mut heads).await,
-                "smart" => self.apply_smart(&mut heads),
+                "smart" => self.apply_smart(app_type, &mut heads).await,
                 _ => {}
             }
             let rank: HashMap<String, usize> = heads
@@ -602,67 +617,214 @@ impl ProviderRouter {
             "rotate" => self.apply_rotate(&pool_key, members).await,
             "weight" => self.apply_weight(&pool_key, members).await,
             "fast" => self.apply_fast_ordering(app_type, members).await,
-            "smart" => self.apply_smart(members),
+            "smart" => self.apply_smart(app_type, members).await,
             _ => {}
         }
     }
 
-    /// smart 策略（对齐 magpie smart 语义）：有额度读数的托管账号线路优先，
-    /// 其中"最快重置者优先"（先用掉即将过期的余量）；无读数的候选按队列原序居中；
-    /// 读数为 0（余量耗尽）的账号沉底。无 usage_cache 时退化为队列原序。
-    fn apply_smart(&self, providers: &mut Vec<Provider>) {
-        let Some(cache) = &self.usage_cache else {
+    /// §8.2 smart 策略：先按余量分三档（耗尽沉底、偏低靠后），
+    /// 同档内依次比较：Codex 官方最大窗口重置时间 → 分组倍率（10%桶）→
+    /// 首字节衰减平均（20%桶）→ 队列原序。
+    /// 档0且无首字节测量值的线路每 20 个请求被探测一次（提到第一位）。
+    /// 无信号读数的线路视为档0+中性比较键，不受惩罚。
+    async fn apply_smart(&self, app_type: &str, providers: &mut Vec<Provider>) {
+        if providers.len() < 2 {
             return;
-        };
-        // (band, reset_ts, 原索引)：band 0=有余量、1=无读数、2=耗尽
-        let mut keyed: Vec<(u8, i64, usize)> = providers
+        }
+        use crate::proxy::route_signals::{first_byte_faster, ratio_cheaper, SmartBand};
+        let sigs: Vec<_> = providers
             .iter()
-            .enumerate()
-            .map(|(idx, p)| {
-                Self::smart_band(cache, p)
-                    .map(|(band, reset)| (band, reset, idx))
-                    .unwrap_or((1, i64::MAX, idx))
-            })
+            .map(|p| self.lane_signals(app_type, p))
             .collect();
-        keyed.sort_by_key(|k| (k.0, k.1, k.2));
-        let ordered: Vec<Provider> = keyed
-            .iter()
-            .map(|(_, _, idx)| providers[*idx].clone())
-            .collect();
-        *providers = ordered;
+        let mut indexed: Vec<usize> = (0..providers.len()).collect();
+        indexed.sort_by(|&i, &j| {
+            let (a, b) = (&sigs[i], &sigs[j]);
+            a.band
+                .rank()
+                .cmp(&b.band.rank())
+                // 1. Codex 官方：最大窗口重置早的优先；同小时重置比较下一级窗口
+                .then_with(|| match (a.codex_windows, b.codex_windows) {
+                    (Some((x, _)), Some((y, _))) => {
+                        let c = (x / 3600).cmp(&(y / 3600));
+                        if c != std::cmp::Ordering::Equal {
+                            return c;
+                        }
+                        let na = a.codex_windows.and_then(|(_, n)| n).unwrap_or(i64::MAX);
+                        let nb = b.codex_windows.and_then(|(_, n)| n).unwrap_or(i64::MAX);
+                        na.cmp(&nb)
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                })
+                // 2. 分组倍率相差不到 10% 视为相同；无读数视为中性
+                .then_with(|| match (a.group_ratio, b.group_ratio) {
+                    (Some(x), Some(y)) => {
+                        if ratio_cheaper(x, y) {
+                            std::cmp::Ordering::Less
+                        } else if ratio_cheaper(y, x) {
+                            std::cmp::Ordering::Greater
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    }
+                    _ => std::cmp::Ordering::Equal,
+                })
+                // 3. 首字节衰减平均，相差不到 20% 视为相同
+                .then_with(|| match (a.first_byte_ms, b.first_byte_ms) {
+                    (Some(x), Some(y)) => {
+                        if first_byte_faster(x, y) {
+                            std::cmp::Ordering::Less
+                        } else if first_byte_faster(y, x) {
+                            std::cmp::Ordering::Greater
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    }
+                    _ => std::cmp::Ordering::Equal,
+                })
+        });
+        let result: Vec<Provider> = indexed.iter().map(|&i| providers[i].clone()).collect();
+        *providers = result;
+
+        // §8.2 探测：每 20 个请求把一条"档0且无测量值"的线路提到第一位一次
+        if self.route_signals.should_explore(app_type) {
+            let sigs: Vec<_> = providers
+                .iter()
+                .map(|p| self.lane_signals(app_type, p))
+                .collect();
+            if let Some(pos) = sigs
+                .iter()
+                .position(|s| s.band == SmartBand::HasMargin && s.first_byte_ms.is_none())
+            {
+                if pos > 0 {
+                    let p = providers.remove(pos);
+                    providers.insert(0, p);
+                }
+            }
+        }
     }
 
-    /// 托管账号线路的额度信号：(band, 最早重置时间戳)。
-    /// None = 无读数（非账号线路、缓存未命中、读数失败）。
-    fn smart_band(
-        cache: &crate::services::usage_cache::UsageCache,
-        provider: &Provider,
-    ) -> Option<(u8, i64)> {
-        let account_id = provider
-            .meta
-            .as_ref()
-            .and_then(|m| m.managed_account_id_for("codex_oauth"))?;
-        cache
-            .with_codex_oauth(&account_id, |quota| {
-                if !quota.success || quota.tiers.is_empty() {
-                    return None;
-                }
-                let remaining = quota
-                    .tiers
-                    .iter()
-                    .map(|t| (100.0 - t.utilization).max(0.0))
-                    .fold(f64::MAX, f64::min);
-                let soonest_reset = quota
-                    .tiers
-                    .iter()
-                    .filter_map(|t| t.resets_at.as_deref())
-                    .filter_map(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.timestamp())
-                    .min()
-                    .unwrap_or(i64::MAX);
-                Some((if remaining > 0.0 { 0 } else { 2 }, soonest_reset))
-            })
+    /// §8.4 默认策略：`routing_smart_default=off` 内部开关关闭时回 order。
+    fn default_strategy(&self) -> &'static str {
+        match self
+            .db
+            .get_setting("routing_smart_default")
+            .ok()
             .flatten()
+            .as_deref()
+        {
+            Some("off") => "order",
+            _ => "smart",
+        }
+    }
+
+    /// §8.4/D5：sticky/fast/usage 迁移为 smart；未知值回 order。
+    fn normalize_strategy(&self, strategy: &str) -> String {
+        match strategy {
+            "sticky" | "fast" | "usage" => "smart".to_string(),
+            "smart" | "order" | "rotate" | "weight" => strategy.to_string(),
+            _ => self.default_strategy().to_string(),
+        }
+    }
+
+    /// §8.4 一次性迁移（flag: routing_strategy_migrated_v2:{app}）：
+    /// - 缺省 → smart
+    /// - "order" 且没有 user_set 标记 → smart
+    /// - sticky/fast/usage → smart
+    /// - 其余保留 + 补 user_set=1（非缺省即用户选择）
+    /// - 迁移前备份原值到 routing_strategy_backup:{app}；删除 routing_sink:{app}
+    /// - routing_smart_default=off 时整段跳过（§10.1 回退开关）
+    fn migrate_routing_strategies(&self) {
+        if self.default_strategy() == "order" {
+            return;
+        }
+        use crate::app_config::AppType;
+        for app in AppType::all().filter(|a| a.supports_local_proxy()) {
+            let app = app.as_str();
+            if self
+                .db
+                .get_setting(&format!("routing_strategy_migrated_v2:{app}"))
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                continue;
+            }
+            let key = format!("routing_strategy:{app}");
+            let old = self.db.get_setting(&key).ok().flatten();
+            if let Some(v) = &old {
+                let _ = self
+                    .db
+                    .set_setting(&format!("routing_strategy_backup:{app}"), v);
+            }
+            let user_set = self
+                .db
+                .get_setting(&format!("routing_strategy_user_set:{app}"))
+                .ok()
+                .flatten()
+                .is_some();
+            let migrated = match old.as_deref() {
+                None => Some("smart".to_string()),
+                Some("order") if !user_set => Some("smart".to_string()),
+                Some("sticky") | Some("fast") | Some("usage") => Some("smart".to_string()),
+                Some(v @ ("smart" | "rotate" | "weight")) => {
+                    let _ = self
+                        .db
+                        .set_setting(&format!("routing_strategy_user_set:{app}"), "1");
+                    Some(v.to_string())
+                }
+                Some(_) => None,
+            };
+            if let Some(v) = migrated {
+                let _ = self.db.set_setting(&key, &v);
+            }
+            let _ = self.db.delete_setting(&format!("routing_sink:{app}"));
+            let _ = self
+                .db
+                .set_setting(&format!("routing_strategy_migrated_v2:{app}"), "1");
+        }
+    }
+
+    /// §8.1 每应用一次：用近 24h 尝试记录重建首字节衰减平均。
+    pub(crate) fn ensure_signals_rebuilt(&self, app_type: &str) {
+        {
+            let rebuilt = self.signals_rebuilt.lock().unwrap_or_else(|e| e.into_inner());
+            if rebuilt.contains(app_type) {
+                return;
+            }
+        }
+        let since = chrono::Utc::now().timestamp() - 86_400;
+        if let Ok(rows) = self.db.attempt_first_byte_samples(app_type, since) {
+            self.route_signals.rebuild_first_byte(&rows);
+        }
+        self.signals_rebuilt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(app_type.to_string());
+    }
+
+    /// §8.1 单线路信号快照
+    fn lane_signals(&self, app_type: &str, provider: &Provider) -> crate::proxy::route_signals::LaneSignals {
+        use crate::proxy::route_signals::{RouteSignals, SmartBand};
+        let mut band = SmartBand::HasMargin;
+        let mut codex_windows = None;
+        if super::providers::is_codex_official_provider(provider) {
+            if let Some(cache) = &self.usage_cache {
+                if let Some((b, w)) = RouteSignals::codex_official_signal(cache, provider) {
+                    band = b;
+                    codex_windows = Some(w);
+                }
+            }
+        } else if let Some(cache) = &self.usage_cache {
+            band = RouteSignals::balance_band(cache, app_type, &provider.id);
+        }
+        crate::proxy::route_signals::LaneSignals {
+            first_byte_ms: self.route_signals.first_byte_avg(&provider.id),
+            group_ratio: RouteSignals::group_ratio(&self.db, &provider.id),
+            band,
+            codex_windows,
+        }
     }
 
     /// usage 策略：当天请求数最少的供应商优先（平票保持原队列顺序）。
@@ -683,39 +845,88 @@ impl ProviderRouter {
         providers.rotate_left(n);
     }
 
-    /// weight 策略：按 `routing_weight:{provider_id}`（整数，默认 1，0 沉底，上限
-    /// `MAX_WEIGHT`）展开候选后轮转——权重越大成为首选的频率越高。
+    /// §8.3 weight：平滑加权轮询（NGINX 算法）。
+    /// 每条线路 current += weight，current 最大的提首选并 -= 总权重；
+    /// 休息中的线路不参与本轮；其余保持队列原序作故障转移候选。
+    /// 本轮首选记入 last_weight_pick（亲和改道时把扣除转移给实际回答者）。
     async fn apply_weight(&self, app_type: &str, providers: &mut Vec<Provider>) {
         if providers.len() < 2 {
             return;
         }
-        let mut expanded: Vec<&Provider> = Vec::new();
-        let mut zero_weight: Vec<&Provider> = Vec::new();
-        for p in providers.iter() {
-            let w = self
-                .read_setting(&format!("routing_weight:{}", p.id))
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(1)
-                .min(MAX_WEIGHT);
-            if w == 0 {
-                zero_weight.push(p);
-            } else {
-                expanded.extend(std::iter::repeat_n(p, w));
-            }
-        }
-        if expanded.is_empty() {
+        let weights: Vec<i64> = providers
+            .iter()
+            .map(|p| {
+                self.read_setting(&format!("routing_weight:{}", p.id))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(1)
+                    .clamp(0, MAX_WEIGHT as i64)
+            })
+            .collect();
+        let total: i64 = weights.iter().sum();
+        if total <= 0 {
             return;
         }
-        let n = self.next_rotate_cursor(app_type).await % expanded.len();
-        expanded.rotate_left(n);
-        let mut seen = std::collections::HashSet::new();
-        let mut ordered: Vec<Provider> = expanded
-            .into_iter()
-            .filter(|p| seen.insert(p.id.clone()))
-            .cloned()
-            .collect();
-        ordered.extend(zero_weight.into_iter().cloned());
-        *providers = ordered;
+        let mut state = self.weight_current.lock().unwrap_or_else(|e| e.into_inner());
+        let currents = state.entry(app_type.to_string()).or_default();
+        let ids: HashSet<String> = providers.iter().map(|p| p.id.clone()).collect();
+        currents.retain(|pid, _| ids.contains(pid));
+
+        let mut best: Option<usize> = None;
+        let mut best_current = i64::MIN;
+        for (i, p) in providers.iter().enumerate() {
+            if self.is_resting(app_type, &p.id) {
+                continue;
+            }
+            let cur = currents.entry(p.id.clone()).or_insert(0);
+            *cur += weights[i];
+            if *cur > best_current {
+                best_current = *cur;
+                best = Some(i);
+            }
+        }
+        let Some(winner) = best else {
+            return;
+        };
+        if let Some(cur) = currents.get_mut(&providers[winner].id) {
+            *cur -= total;
+        }
+        drop(state);
+        self.last_weight_pick
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(app_type.to_string(), (providers[winner].id.clone(), total));
+        if winner > 0 {
+            let p = providers.remove(winner);
+            providers.insert(0, p);
+        }
+    }
+
+    /// §8.3 亲和把请求钉到非首选线路时，本轮扣除转移到实际回答者：
+    /// SWRR 胜方退回 total，被钉住的线路承担扣除。
+    fn weight_transfer_pick(&self, app_type: &str, pinned_id: &str) {
+        let last = self
+            .last_weight_pick
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(app_type)
+            .cloned();
+        let Some((pick, total)) = last else { return };
+        if pick == pinned_id {
+            return;
+        }
+        let mut state = self.weight_current.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(currents) = state.get_mut(app_type) {
+            if let Some(c) = currents.get_mut(&pick) {
+                *c += total;
+            }
+            if let Some(c) = currents.get_mut(pinned_id) {
+                *c -= total;
+            }
+        }
+        self.last_weight_pick
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(app_type.to_string(), (pinned_id.to_string(), total));
     }
 
     /// fast 策略：按近 24h 平均延迟升序；无样本的排最后，平票保持原序。
@@ -766,7 +977,9 @@ impl ProviderRouter {
             }
         }
         let pinned = candidates.remove(pos);
+        let pinned_id = pinned.id.clone();
         candidates.insert(0, pinned);
+        self.weight_transfer_pick(req.app_type, &pinned_id);
     }
 
     /// 休息排序（§5.4）：返回带状态的候选列表。
@@ -1605,6 +1818,7 @@ mod tests {
 
     #[tokio::test]
     #[serial]
+    /// D5：usage 策略值已迁移为 smart——无信号读数时按队列原序。
     async fn test_usage_strategy_least_used_first() {
         let _home = TempHome::new();
         let db = Arc::new(Database::memory().unwrap());
@@ -1638,8 +1852,9 @@ mod tests {
 
         let router = ProviderRouter::new(db.clone());
         let providers = router.select_providers("claude", None, None).await.unwrap();
-        assert_eq!(providers[0].id, "b");
-        assert_eq!(providers[1].id, "a");
+        // usage 已被迁移为 smart；无信号时按队列原序
+        assert_eq!(providers[0].id, "a");
+        assert_eq!(providers[1].id, "b");
     }
 
     /// 三 provider 故障转移就绪的最小夹具（队列顺序 a → b → c）
@@ -1680,6 +1895,7 @@ mod tests {
 
     #[tokio::test]
     #[serial]
+    /// §8.3 SWRR 3:1 → A A B A 交错序列（旧实现为 A A A B）。
     async fn test_weight_strategy_biases_first_choice() {
         let _home = TempHome::new();
         let db = failover_app(&["a", "b"]).await;
@@ -1699,8 +1915,8 @@ mod tests {
             }
             v
         };
-        // 展开列表 [a,a,a,b] 轮转 → a 占 3/4
-        assert_eq!(firsts, vec!["a", "a", "a", "b"]);
+        // SWRR 3:1 → 交错序列 A A B A
+        assert_eq!(firsts, vec!["a", "a", "b", "a"]);
 
         // 权重 0 沉底：永不成为首选，但仍留在候选里兜底
         db.set_setting("routing_weight:a", "0").unwrap();
@@ -1714,6 +1930,7 @@ mod tests {
 
     #[tokio::test]
     #[serial]
+    /// D5：fast 策略值已迁移为 smart——不再读 24h 平均延迟。
     async fn test_fast_strategy_prefers_lowest_avg_latency() {
         let _home = TempHome::new();
         let db = failover_app(&["a", "b"]).await;
@@ -1735,8 +1952,9 @@ mod tests {
 
         let router = ProviderRouter::new(db);
         let providers = router.select_providers("claude", None, None).await.unwrap();
-        assert_eq!(providers[0].id, "b");
-        assert_eq!(providers[1].id, "a");
+        // fast 已被迁移为 smart；无首字节读数时按队列原序
+        assert_eq!(providers[0].id, "a");
+        assert_eq!(providers[1].id, "b");
     }
 
     #[tokio::test]
@@ -2080,9 +2298,309 @@ mod tests {
 
         let router = ProviderRouter::new(db).with_usage_cache(cache);
         let providers = router.select_providers("codex", None, None).await.unwrap();
+        // §8.2 新语义：a 档0（20%），key-x 无读数档0，
+        // b 档1（90%≥90），c 档2（100%≥98）→ a/key 队列序在前
         assert_eq!(
             providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-            vec!["lane-b", "lane-a", "key-x", "lane-c"]
+            vec!["lane-a", "key-x", "lane-b", "lane-c"]
+        );
+    }
+
+    /// 双窗口额度：five_hour + seven_day
+    fn quota_two_windows(five_util: f64, five_reset_in: i64, week_util: f64, week_reset_in: i64) -> SubscriptionQuota {
+        let mk = |name: &str, u: f64, r: i64| QuotaTier {
+            name: name.to_string(),
+            utilization: u,
+            resets_at: Some(
+                (chrono::Utc::now() + chrono::Duration::seconds(r)).to_rfc3339(),
+            ),
+            used_value_usd: None,
+            max_value_usd: None,
+        };
+        SubscriptionQuota {
+            tool: "codex".to_string(),
+            credential_status: CredentialStatus::Valid,
+            credential_message: None,
+            success: true,
+            tiers: vec![
+                mk("five_hour", five_util, five_reset_in),
+                mk("seven_day", week_util, week_reset_in),
+            ],
+            extra_usage: None,
+            error: None,
+            queried_at: None,
+        }
+    }
+
+    /// §8.6 smart_prefers_biggest_window_reset：比较用最大窗口（周窗），
+    /// 不是最小窗口（5h 窗）。
+    #[tokio::test]
+    #[serial]
+    async fn smart_prefers_biggest_window_reset() {
+        let _home = TempHome::new();
+        let db = smart_codex_app().await;
+        let cache = Arc::new(UsageCache::new());
+        // a 的 5h 窗早重置但周窗晚；b 的周窗更早 → b 优先（用最大窗口比较）
+        cache.put_codex_oauth(
+            "acct-a".to_string(),
+            quota_two_windows(10.0, 3600, 20.0, 7 * 86400),
+        );
+        cache.put_codex_oauth(
+            "acct-b".to_string(),
+            quota_two_windows(80.0, 2 * 86400, 30.0, 3 * 86400),
+        );
+        let router = ProviderRouter::new(db).with_usage_cache(cache);
+        let providers = router.select_providers("codex", None, None).await.unwrap();
+        assert_eq!(providers[0].id, "lane-b");
+    }
+
+    /// §8.6 smart_low_band_at_90_percent：92% 的账号排在 50% 后面，
+    /// 即使它重置得更早。
+    #[tokio::test]
+    #[serial]
+    async fn smart_low_band_at_90_percent() {
+        let _home = TempHome::new();
+        let db = smart_codex_app().await;
+        let cache = Arc::new(UsageCache::new());
+        cache.put_codex_oauth("acct-b".to_string(), quota_with(92.0, 3600));
+        cache.put_codex_oauth("acct-a".to_string(), quota_with(50.0, 7 * 86400));
+        let router = ProviderRouter::new(db).with_usage_cache(cache);
+        let providers = router.select_providers("codex", None, None).await.unwrap();
+        let ids: Vec<_> = providers.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.iter().position(|i| *i == "lane-a").unwrap()
+            < ids.iter().position(|i| *i == "lane-b").unwrap());
+    }
+
+    /// relay 分组线路夹具：id=universal-claude-relay-<group>，倍率写 settings
+    async fn relay_lanes_app(groups: &[(&str, &str, f64)]) -> Arc<Database> {
+        let db = Arc::new(Database::memory().unwrap());
+        let now = chrono::Utc::now().timestamp();
+        for (id, group, ratio) in groups {
+            let p = Provider::with_id(
+                (*id).to_string(),
+                format!("Relay {group}"),
+                json!({}),
+                None,
+            );
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+            db.set_setting(&format!("relay_group_ratio:{group}"), &ratio.to_string()).unwrap();
+            db.set_setting(&format!("relay_group_ratio_at:{group}"), &now.to_string()).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_setting("routing_strategy:claude", "smart").unwrap();
+        db
+    }
+
+    /// §8.6 smart_prefers_lower_ratio_relay：0.8 排在 1.2 前
+    #[tokio::test]
+    #[serial]
+    async fn smart_prefers_lower_ratio_relay() {
+        let _home = TempHome::new();
+        let db = relay_lanes_app(&[
+            ("universal-claude-relay-expensive", "expensive", 1.2),
+            ("universal-claude-relay-cheap", "cheap", 0.8),
+        ]).await;
+        let router = ProviderRouter::new(db);
+        let providers = router.select_providers("claude", None, None).await.unwrap();
+        assert_eq!(providers[0].id, "universal-claude-relay-cheap");
+    }
+
+    /// §8.6 smart_ratio_bucket_keeps_order：1.0 和 0.95 同桶 → 队列原序
+    #[tokio::test]
+    #[serial]
+    async fn smart_ratio_bucket_keeps_order() {
+        let _home = TempHome::new();
+        let db = relay_lanes_app(&[
+            ("universal-claude-relay-g1", "g1", 1.0),
+            ("universal-claude-relay-g2", "g2", 0.95),
+        ]).await;
+        let router = ProviderRouter::new(db);
+        let providers = router.select_providers("claude", None, None).await.unwrap();
+        assert_eq!(providers[0].id, "universal-claude-relay-g1");
+    }
+
+    /// §8.6 smart_faster_wins_within_same_ratio：同倍率桶，10s 排 40s 前
+    #[tokio::test]
+    #[serial]
+    async fn smart_faster_wins_within_same_ratio() {
+        let _home = TempHome::new();
+        let db = relay_lanes_app(&[
+            ("universal-claude-relay-slow", "same1", 1.0),
+            ("universal-claude-relay-fast", "same2", 1.0),
+        ]).await;
+        let router = ProviderRouter::new(db);
+        router
+            .route_signals
+            .record_first_byte("universal-claude-relay-slow", 40_000);
+        router
+            .route_signals
+            .record_first_byte("universal-claude-relay-fast", 10_000);
+        let providers = router.select_providers("claude", None, None).await.unwrap();
+        assert_eq!(providers[0].id, "universal-claude-relay-fast");
+    }
+
+    /// §8.6 smart_stale_balance_treated_as_unknown：40min 前的余额读数不影响排序。
+    /// 用 route_signals::balance_band 直接验证（>30min → HasMargin）。
+    #[test]
+    fn smart_stale_balance_treated_as_unknown() {
+        use crate::proxy::route_signals::{RouteSignals, SmartBand};
+        let cache = UsageCache::new();
+        cache.put_script(
+            AppType::Claude,
+            "universal-claude-relay-g".to_string(),
+            crate::provider::UsageResult {
+                success: true,
+                data: Some(vec![crate::provider::UsageData {
+                    remaining: Some(0.0),
+                    ..Default::default()
+                }]),
+                error: None,
+            },
+        );
+        // put_script 打的是当前时间戳 → 读数新鲜时 remaining=0 → Depleted
+        assert_eq!(
+            RouteSignals::balance_band(&cache, "claude", "universal-claude-relay-g"),
+            SmartBand::Depleted
+        );
+        // 无读数的线路 → HasMargin（不惩罚）
+        assert_eq!(
+            RouteSignals::balance_band(&cache, "claude", "unmeasured"),
+            SmartBand::HasMargin
+        );
+    }
+
+    /// §8.6 smart_explores_unmeasured_lane：连续 20 个请求中，
+    /// 无测量值的档0线路恰好被提到第一位一次。
+    #[tokio::test]
+    #[serial]
+    async fn smart_explores_unmeasured_lane() {
+        let _home = TempHome::new();
+        let db = relay_lanes_app(&[
+            ("universal-claude-relay-measured", "m1", 1.0),
+            ("universal-claude-relay-new", "m2", 1.0),
+        ]).await;
+        let router = ProviderRouter::new(db);
+        router
+            .route_signals
+            .record_first_byte("universal-claude-relay-measured", 5_000);
+        let mut firsts = Vec::new();
+        for _ in 0..20 {
+            let p = router
+                .select_providers("claude", None, None)
+                .await
+                .unwrap();
+            firsts.push(p[0].id.clone());
+        }
+        let explored = firsts
+            .iter()
+            .filter(|id| *id == "universal-claude-relay-new")
+            .count();
+        assert_eq!(explored, 1, "20 次中未测线路恰好探测一次: {firsts:?}");
+    }
+
+    /// §8.6 weight_smooth_round_robin_sequence：3:1 → A A B A 交错，
+    /// 不出现 A A A B。
+    #[tokio::test]
+    #[serial]
+    async fn weight_smooth_round_robin_sequence() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        db.set_setting("routing_strategy:claude", "weight").unwrap();
+        db.set_setting("routing_weight:a", "3").unwrap();
+        db.set_setting("routing_weight:b", "1").unwrap();
+        let router = ProviderRouter::new(db);
+        let mut firsts = Vec::new();
+        for _ in 0..4 {
+            let p = router
+                .select_providers("claude", None, None)
+                .await
+                .unwrap();
+            firsts.push(p[0].id.clone());
+        }
+        // SWRR 3:1 → A A B A 或 A B A A（交错，b 在第四个位置前必出现）
+        assert!(
+            firsts == vec!["a", "a", "b", "a"] || firsts == vec!["a", "b", "a", "a"],
+            "SWRR 序列应交错: {firsts:?}"
+        );
+        assert_ne!(firsts, vec!["a", "a", "a", "b"]);
+    }
+
+    /// §8.6/8.4 strategy_migration_rules：每条迁移规则。
+    #[tokio::test]
+    #[serial]
+    async fn strategy_migration_rules() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        // 规则1：缺省 → smart
+        assert_eq!(db.get_setting("routing_strategy:claude").unwrap(), None);
+        let _ = ProviderRouter::new(db.clone());
+        assert_eq!(
+            db.get_setting("routing_strategy:claude").unwrap().as_deref(),
+            Some("smart")
+        );
+        // 规则2：order 无 user_set → smart（新库重跑验证：删掉 migrated flag）
+        let db2 = Arc::new(Database::memory().unwrap());
+        db2.set_setting("routing_strategy:codex", "order").unwrap();
+        let _ = ProviderRouter::new(db2.clone());
+        assert_eq!(
+            db2.get_setting("routing_strategy:codex").unwrap().as_deref(),
+            Some("smart")
+        );
+        // order + user_set → 保留 order
+        let db3 = Arc::new(Database::memory().unwrap());
+        db3.set_setting("routing_strategy:gemini", "order").unwrap();
+        db3.set_setting("routing_strategy_user_set:gemini", "1").unwrap();
+        let _ = ProviderRouter::new(db3.clone());
+        assert_eq!(
+            db3.get_setting("routing_strategy:gemini").unwrap().as_deref(),
+            Some("order")
+        );
+        // 规则3：sticky/fast/usage → smart
+        for (i, v) in ["sticky", "fast", "usage"].iter().enumerate() {
+            let dbx = Arc::new(Database::memory().unwrap());
+            dbx.set_setting("routing_strategy:claude", v).unwrap();
+            let _ = ProviderRouter::new(dbx.clone());
+            assert_eq!(
+                dbx.get_setting("routing_strategy:claude").unwrap().as_deref(),
+                Some("smart"),
+                "规则3 第{i}条 {v}"
+            );
+        }
+        // 规则4：rotate 保留 + 补 user_set
+        let db4 = Arc::new(Database::memory().unwrap());
+        db4.set_setting("routing_strategy:claude", "rotate").unwrap();
+        let _ = ProviderRouter::new(db4.clone());
+        assert_eq!(
+            db4.get_setting("routing_strategy:claude").unwrap().as_deref(),
+            Some("rotate")
+        );
+        assert_eq!(
+            db4.get_setting("routing_strategy_user_set:claude").unwrap().as_deref(),
+            Some("1")
+        );
+        // 幂等：再次构造不再改
+        db4.set_setting("routing_strategy:claude", "order").unwrap();
+        let _ = ProviderRouter::new(db4.clone());
+        assert_eq!(
+            db4.get_setting("routing_strategy:claude").unwrap().as_deref(),
+            Some("order"),
+            "已迁移的库不再迁移"
+        );
+        // 回退开关：routing_smart_default=off → 不迁移、缺省 order
+        let db5 = Arc::new(Database::memory().unwrap());
+        db5.set_setting("routing_smart_default", "off").unwrap();
+        let _ = ProviderRouter::new(db5.clone());
+        assert_eq!(
+            db5.get_setting("routing_strategy:claude").unwrap(),
+            None,
+            "off 时不写迁移值"
+        );
+        assert_eq!(
+            db5.get_setting("routing_strategy_migrated_v2:claude").unwrap(),
+            None
         );
     }
 

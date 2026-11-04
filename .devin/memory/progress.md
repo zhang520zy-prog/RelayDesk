@@ -310,3 +310,21 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   策略下拉、校验、池策略列表、locale 文案移除 sticky；存量值读取归一 order
 - 8/8 规格测试 + 3 个附加全绿；lib 全量 3073 绿；vitest 159；tsc/prettier 干净
 - 待办：真实 codex 多轮会话指纹验证（spec 要求，合成样例不能代替）
+
+## Stage 4 smart 默认完成（待提交）
+
+- `proxy/route_signals.rs`：首字节衰减平均（半衰期1h，尝试表启动重建，timed_forward 成功时喂 latency_ms——
+  流式 first_token 在更下游测不到，latency=上游响应头到达时间，偏差已记录）；
+  分组倍率 settings.relay_group_ratio:<g>（relay_list_groups 成功落库，>24h 无效）；
+  余额 with_script_at（UsageCache.script 加获取时间戳，>30min 无效）；
+  codex 官方额度改最大窗口比较（修 P09）
+- apply_smart §8.2：档0/1/2（≥90%偏低、≥98%/余额≤0 耗尽）→ 窗口重置（同小时比下一级）→
+  倍率（相对差10%内相同）→ 首字节（20%内相同）→ 原序；未测档0线路每20请求探测一次
+- apply_weight → NGINX 平滑加权轮询；休息线路不参与；亲和改道把本轮扣除转移给实际回答者
+- §8.4 迁移（migrated_v2 flag 幂等）：缺省/order无标记/sticky/fast/usage→smart，原值备份
+  routing_strategy_backup，user_set 标记，routing_sink 清理，routing_smart_default=off 内部开关
+- §8.5：策略下拉（smart/order/rotate/weight）移入 <details> 高级区；主界面加一行路由说明；
+  行指标加首字节+倍率；成功率改读尝试表；D3 QuickBar 策略下拉整段删除
+- 8 个 §8.6 测试全绿 + 3 个旧测试按新语义更新；lib 3082、vitest 233、tsc/prettier 干净
+- 偏差：余额"低于近24h平均每小时花费"未实现（无逐线路时耗数据源）；attempt first_token_ms
+  恒空，信号实际用 latency_ms；§8.5 "最多尝试几条线路"本就不在路由页（在设置页），无需移动
