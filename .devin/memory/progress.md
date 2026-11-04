@@ -165,3 +165,33 @@
   b) m1 gate 还关了 periodic_backup + session 用量 60s 同步 + webdav/s3——备份停摆是数据风险，待用户确认是否有意
   c) 上游失败仍无请求级错误落盘（DEBUG 级），真上游 503 时的诊断还靠猜——建议后续把 attempt 级 error 提到 INFO/WARN
 - 同步交付：per-app applied_models（commit 82f0ed68，relay 33 测试绿）修复「只有一个卡片显示已应用」
+
+## 2026-11-04 15:15 — hot_switch 死URL放大器修复（effective_takeover 不变式）
+- 事实：原 hot_switch 仅凭 live 文件特征判接管（不看意图/代理死活）→ enabled=0 残留接管文件 + 代理死 = 每次模型应用把死端口写回 live（14:26 实证）
+- 修复：effective_takeover = (意图 enabled OR live特征) AND 代理可用；意图在但代理没跑先试 start() 复活；拉不起退化直连写（自愈）
+- 不对称补齐：claude 此前无条件写接管式（有备份就写），新增 has_backup && !effective_takeover → 直连自愈分支（codex 原本就有）
+- 测试：seed_running_takeover 辅助（enabled=1+ephemeral 真监听）；3 个旧测试改真实接管态断言动态端口；新增 hot_switch_degrades_stale_takeover_live_to_direct_when_intent_off；102/102 proxy 测试绿
+- commit: 9be406d3
+- 运行时复核：15:13 重启再次完整走 崩溃恢复→启动恢复→SRV-001→重新接管，LISTEN 确认（第二次验证）
+- 待用户验证：codex 客户端真实对话（代理已存活且自愈机制就位）
+
+## 2026-11-04 15:35 JST — B 完成：分组当模型直接选（rd/ 别名）+ 稳定性归因
+
+### 目标
+magpie 式：客户端把路由分组当模型直接选，无需理解内部队列。
+
+### 确认的一手事实
+- `/v1/models` 注入 `rd/<分组名>` 别名（handlers.rs `inject_route_pool_aliases`），实测返回 `rd/分组 1`，条目形状完整（reasoning levels 等）。
+- `select_providers` 开头拦截 `rd/` 别名 → `select_pool_by_alias`（按名/id 匹配，大小写不敏感）→ `expand_pool` 返回成员，跳过队列顺序与当前供应商；池策略/熔断/去重仍生效。
+- 上游落点：Responses 透传路径新增改写——body.model 以 `rd/` 开头时改写为所选 lane 的 `codex_provider_upstream_model`；chat/anthropic 转换路径原有 `apply_codex_upstream_model` 已覆盖。
+- **端到端实测**：15:31:54 `POST /v1/responses {model:"rd/分组 1"}` → 日志 `rd/ 别名模型改写: rd/分组 1 → gpt-5.6-luna (provider=fast不降智)` → shenlanqaq → **200**，请求日志已落（15:32:07, 12237ms）。
+- 测试：provider_router 30/30（含 3 别名测试）、handlers 注入 2/2、proxy 全套 1516/1516 绿。commit 待填。
+
+### 用户报"路由非常不稳定"的归因（503 复发排查）
+- 15:01/15:04 `稳定-GPT` 上游 **504**（每次 180s 超时）→ 重试耗尽 → 客户端 503。属上游线路故障，非路由 bug。
+- 15:04–15:29 dev:beta watcher 重编译 → app 重启 → **代理停 25 分钟**（死端口）→ 期间 codex 全部失败。**开发环境特有**，生产版只在升级/崩溃时重启且启动恢复已修。
+- 观测缺口实锤：`proxy_request_logs` 每请求只记最终一条 → 无法从日志证明 failover 是否逐线路尝试。后续改进点：「最近请求」记录逐尝试明细。
+
+### 遗留
+- 单请求 latency 180s ≈ 单次超时——疑似 failover 未逐线路尝试（或尝试次数=1 路径）。需逐尝试日志证实/证伪。
+- periodic_backup / 会话用量同步仍被 m1 gate 关掉（未确认是有意）。
