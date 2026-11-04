@@ -163,11 +163,7 @@ impl RequestContext {
             .client_provided
             .then_some(session_id.as_str());
         // §7.1 亲和会话键：客户端键 > prompt_cache_key > 内容指纹
-        let conv_key = crate::proxy::affinity::conversation_key(
-            app_type_str,
-            client_session,
-            body,
-        );
+        let conv_key = crate::proxy::affinity::conversation_key(app_type_str, client_session, body);
         let within_turn = crate::proxy::affinity::is_within_turn(app_type_str, body);
         // 路由分组按请求模型过滤；"unknown"=无模型请求不过滤
         let routing_model = (request_model != "unknown").then_some(request_model.as_str());
@@ -294,9 +290,7 @@ impl RequestContext {
     }
 
     /// §6.3：选路计划候选（携带 Ready/Probe 状态，转发循环据此决定尝试超时）
-    pub fn get_candidates(
-        &self,
-    ) -> Vec<(Provider, crate::proxy::provider_router::CandidateState)> {
+    pub fn get_candidates(&self) -> Vec<(Provider, crate::proxy::provider_router::CandidateState)> {
         self.candidates.clone()
     }
 

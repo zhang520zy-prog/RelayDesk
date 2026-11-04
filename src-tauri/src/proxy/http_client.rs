@@ -316,8 +316,7 @@ pub fn note_transport_failure(probe_target: Option<(String, u16)>) {
 
 /// 测试注入的探测结果（避免单测触碰真实网络）
 #[cfg(test)]
-static TEST_PROBE_VERDICT: std::sync::Mutex<Option<(bool, bool)>> =
-    std::sync::Mutex::new(None);
+static TEST_PROBE_VERDICT: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mutex::new(None);
 #[cfg(test)]
 fn test_probe_verdict() -> Option<(bool, bool)> {
     *TEST_PROBE_VERDICT.lock().unwrap()
@@ -329,8 +328,8 @@ fn set_test_probe_verdict(v: Option<(bool, bool)>) {
 
 /// 双探测：并行执行「直连 TCP+TLS 握手」和「经代理 CONNECT」，各 ≤5s。
 fn demote_probe_verdict(probe_target: Option<(String, u16)>) -> (bool, bool) {
-    let (host, port) = probe_target
-        .unwrap_or_else(|| (PROBE_HOST_FALLBACK.to_string(), PROBE_PORT_FALLBACK));
+    let (host, port) =
+        probe_target.unwrap_or_else(|| (PROBE_HOST_FALLBACK.to_string(), PROBE_PORT_FALLBACK));
     let proxy_url = get_current_proxy_url().unwrap_or_default();
     let host2 = host.clone();
     let direct = std::thread::spawn(move || probe_direct_tls(&host, port));
@@ -354,7 +353,11 @@ fn apply_demote_verdict(direct_ok: bool, proxy_ok: bool) {
 /// 直连探测：对目标主机做 TCP 连接 + TLS 握手，全程 ≤5s。
 fn probe_direct_tls(host: &str, port: u16) -> bool {
     use std::net::{TcpStream, ToSocketAddrs};
-    let Some(addr) = (host, port).to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+    let Some(addr) = (host, port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.next())
+    else {
         return false;
     };
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT) else {
@@ -429,7 +432,10 @@ fn probe_via_proxy(proxy_url: &str, host: &str, port: u16) -> bool {
             };
             let head = String::from_utf8_lossy(&buf[..n]);
             head.starts_with("HTTP/")
-                && head.split_whitespace().nth(1).is_some_and(|s| s.starts_with('2'))
+                && head
+                    .split_whitespace()
+                    .nth(1)
+                    .is_some_and(|s| s.starts_with('2'))
         }
         "socks5" => {
             // greeting: VER=5, NMETHODS=1, NO-AUTH
@@ -818,7 +824,10 @@ mod tests {
             note_transport_failure(None);
         }
         assert!(!auto_proxy_demoted(), "直连探测失败时不应降级");
-        assert_eq!(get_current_proxy_url().as_deref(), Some("http://127.0.0.1:1082"));
+        assert_eq!(
+            get_current_proxy_url().as_deref(),
+            Some("http://127.0.0.1:1082")
+        );
 
         // 探测发现代理其实还能用 → 不降级，计数清零
         set_test_probe_verdict(Some((true, true)));
@@ -844,7 +853,10 @@ mod tests {
             note_transport_failure(None);
         }
         assert!(!auto_proxy_demoted(), "中途有上游应答应重置计数");
-        assert_eq!(get_current_proxy_url().as_deref(), Some("http://127.0.0.1:1082"));
+        assert_eq!(
+            get_current_proxy_url().as_deref(),
+            Some("http://127.0.0.1:1082")
+        );
         reset_demote_state();
     }
 
@@ -859,7 +871,10 @@ mod tests {
             note_transport_failure(None);
         }
         assert!(!auto_proxy_demoted());
-        assert_eq!(get_current_proxy_url().as_deref(), Some("http://127.0.0.1:1082"));
+        assert_eq!(
+            get_current_proxy_url().as_deref(),
+            Some("http://127.0.0.1:1082")
+        );
         reset_demote_state();
     }
 

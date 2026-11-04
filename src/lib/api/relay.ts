@@ -866,6 +866,8 @@ export interface RoutingViewRow {
   firstByteMs?: number;
   /** §8.5 分组倍率（relay 分组线路）；无读数为空 */
   groupRatio?: number;
+  /** §5.9 慢档标记 */
+  slow?: boolean;
 }
 
 export interface RoutePoolView {

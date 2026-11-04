@@ -820,16 +820,19 @@
   "lastUsedLive": "最近 {{t}}",
   "poolEdit": "编辑",
   "poolDone": "完成",
-  "restHint": "休息至 {time}（{cls}），点击立即重试",
+  "restHint": "休息至 {{time}}（{{cls}}），点击立即重试",
   "proxyBypassed": "系统代理已暂时绕过，至 {time}",
   "proxyBypassedHint": "自动检测的代理连续连接失败，已临时直连；到期自动恢复",
   "restoreProxy": "恢复使用代理",
   "advancedSettings": "高级",
-  "firstByte": "首字节 {ms}ms",
+  "firstByte": "首字节 {{ms}}ms",
   "firstByteHint": "近24h上游响应的衰减平均首字节耗时",
   "groupRatioHint": "中转站分组计费倍率，越低越省",
   "routingDesc_smart": "智能：优先可用、便宜、快的线路，同一会话保持在同一条线路",
   "routingDesc_order": "队列顺序：按上面的排列顺序依次尝试",
   "routingDesc_rotate": "轮转：每个请求换一条线路",
-  "routingDesc_weight": "权重：按权重比例分配首选线路"
+  "routingDesc_weight": "权重：按权重比例分配首选线路",
+  "laneGroupRatio": "倍率 {{r}}",
+  "laneSlow": "较慢",
+  "laneSlowHint": "该线路在本模型上的首字节明显偏慢（>90s 或 >3× 最快线路）"
 }

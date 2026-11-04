@@ -74,9 +74,9 @@ fn fingerprint(app_type: &str, body: &Value) -> Option<String> {
         if sys.is_empty() && first.is_empty() {
             return None;
         }
-        h.update(sys[..sys.len().min(FP_PREFIX)].as_bytes());
+        h.update(&sys.as_bytes()[..sys.len().min(FP_PREFIX)]);
         h.update([0]);
-        h.update(first[..first.len().min(FP_PREFIX)].as_bytes());
+        h.update(&first.as_bytes()[..first.len().min(FP_PREFIX)]);
         return Some(format!("fp:{:x}", h.finalize()));
     }
 
@@ -91,9 +91,9 @@ fn fingerprint(app_type: &str, body: &Value) -> Option<String> {
     }
     h.update(model.as_bytes());
     h.update([0]);
-    h.update(instructions[..instructions.len().min(FP_PREFIX)].as_bytes());
+    h.update(&instructions.as_bytes()[..instructions.len().min(FP_PREFIX)]);
     h.update([0]);
-    h.update(first_user[..first_user.len().min(FP_PREFIX)].as_bytes());
+    h.update(&first_user.as_bytes()[..first_user.len().min(FP_PREFIX)]);
     Some(format!("fp:{:x}", h.finalize()))
 }
 
@@ -152,8 +152,7 @@ fn canonical_text(v: &Value) -> String {
 pub fn is_within_turn(_app_type: &str, body: &Value) -> bool {
     if let Some(input) = body.get("input").and_then(|v| v.as_array()) {
         if let Some(last) = input.last() {
-            return last.get("type").and_then(|t| t.as_str())
-                == Some("function_call_output");
+            return last.get("type").and_then(|t| t.as_str()) == Some("function_call_output");
         }
         return false;
     }
@@ -189,6 +188,9 @@ pub struct AffinityRecord {
     pub last_at: Instant,
     /// 上轮 cache_read + cache_creation
     pub last_cache_tokens: u64,
+    /// r2/D10：换线路接管标记——本记录由"前一条线路失败后换线成功"写入，
+    /// 下一轮无视缓存门槛仍粘住；只管一轮，消费后清掉。
+    pub taken_over: bool,
     last_used: Instant,
 }
 
@@ -198,6 +200,9 @@ struct DiskRecord {
     provider_id: String,
     last_at_epoch: i64,
     last_cache_tokens: u64,
+    /// 读旧文件时缺省 false（r2 新增字段向后兼容）
+    #[serde(default)]
+    taken_over: bool,
 }
 
 pub struct AffinityStore {
@@ -244,6 +249,7 @@ impl AffinityStore {
                                 provider_id: r.provider_id,
                                 last_at,
                                 last_cache_tokens: r.last_cache_tokens,
+                                taken_over: r.taken_over,
                                 last_used: now,
                             },
                         ))
@@ -294,13 +300,18 @@ impl AffinityStore {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         evict_stale(&mut inner.map);
         let now = Instant::now();
-        let prev_cache = inner.map.get(&key).map(|r| r.last_cache_tokens).unwrap_or(0);
+        let prev_cache = inner
+            .map
+            .get(&key)
+            .map(|r| r.last_cache_tokens)
+            .unwrap_or(0);
         inner.map.insert(
             key,
             AffinityRecord {
                 provider_id: provider_id.to_string(),
                 last_at: now,
                 last_cache_tokens: prev_cache,
+                taken_over: false,
                 last_used: now,
             },
         );
@@ -317,6 +328,39 @@ impl AffinityStore {
         }
         inner.dirty = true;
         self.flush_locked(&mut inner, false);
+    }
+
+    /// r2/D10 换线接管：前一条线路首包超时或失败、本线路成功——
+    /// 记录命中线路并标记 taken_over，下一轮无视缓存门槛粘住。
+    pub fn record_takeover(&self, key: &str, provider_id: &str) {
+        let key = Self::hk(key);
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        evict_stale(&mut inner.map);
+        let now = Instant::now();
+        inner.map.insert(
+            key,
+            AffinityRecord {
+                provider_id: provider_id.to_string(),
+                last_at: now,
+                last_cache_tokens: 0,
+                taken_over: true,
+                last_used: now,
+            },
+        );
+        inner.dirty = true;
+        self.flush_locked(&mut inner, false);
+    }
+
+    /// taken_over 只管一轮：本轮因它粘住后清掉标记（记录保留）。
+    pub fn consume_takeover(&self, key: &str) {
+        let key = Self::hk(key);
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rec) = inner.map.get_mut(&key) {
+            if rec.taken_over {
+                rec.taken_over = false;
+                inner.dirty = true;
+            }
+        }
     }
 
     /// 用量结算后补记上轮缓存 token（跨轮粘住判定的输入）。
@@ -361,6 +405,7 @@ impl AffinityStore {
                         provider_id: r.provider_id.clone(),
                         last_at_epoch: now_epoch - r.last_at.elapsed().as_secs() as i64,
                         last_cache_tokens: r.last_cache_tokens,
+                        taken_over: r.taken_over,
                     },
                 )
             })
@@ -407,7 +452,9 @@ mod tests {
             json!({"role": "user", "content": [{"type": "input_text", "text": "帮我重构路由模块"}]}),
         ];
         for i in 1..=turn {
-            input.push(json!({"type": "function_call_output", "call_id": format!("c{i}"), "output": "ok"}));
+            input.push(
+                json!({"type": "function_call_output", "call_id": format!("c{i}"), "output": "ok"}),
+            );
             input.push(json!({"role": "assistant", "content": "done"}));
         }
         json!({
@@ -453,9 +500,11 @@ mod tests {
         assert!(is_within_turn("codex", &resp));
         let resp_mid = json!({"input": [{"type":"function_call_output","output":"x"},{"role":"assistant","content":"y"}]});
         assert!(!is_within_turn("codex", &resp_mid));
-        let chat = json!({"messages": [{"role":"user","content":"q"},{"role":"tool","content":"x"}]});
+        let chat =
+            json!({"messages": [{"role":"user","content":"q"},{"role":"tool","content":"x"}]});
         assert!(is_within_turn("claude", &chat));
-        let anthropic = json!({"messages": [{"role":"user","content":[{"type":"tool_result","content":"x"}]}]});
+        let anthropic =
+            json!({"messages": [{"role":"user","content":[{"type":"tool_result","content":"x"}]}]});
         assert!(is_within_turn("claude", &anthropic));
     }
 
@@ -474,6 +523,50 @@ mod tests {
         let rec = store2.get("sess:k1").unwrap();
         assert_eq!(rec.provider_id, "p-7");
         assert_eq!(rec.last_cache_tokens, 4096);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn takeover_record_persists_and_consumes() {
+        let dir = std::env::temp_dir().join(format!("affinity-tk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("affinity.json");
+        {
+            let store = AffinityStore::new(Some(path.clone()));
+            store.record_takeover("sess:k1", "p-9");
+            store.flush();
+        }
+        let store2 = AffinityStore::new(Some(path.clone()));
+        let rec = store2.get("sess:k1").unwrap();
+        assert_eq!(rec.provider_id, "p-9");
+        assert!(rec.taken_over, "接管标记应随记录持久化");
+        // 消费一次后标记清除
+        store2.consume_takeover("sess:k1");
+        assert!(!store2.get("sess:k1").unwrap().taken_over);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn takeover_false_for_old_files() {
+        let dir = std::env::temp_dir().join(format!("affinity-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("affinity.json");
+        // 磁盘键是 store 边界哈希（§7.3），先写再读同一个原始键
+        let hashed = AffinityStore::hk("sess:k1");
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"{hashed}":{{"provider_id":"p-1","last_at_epoch":{now_epoch},"last_cache_tokens":2048}}}}"#
+            ),
+        )
+        .unwrap();
+        let store = AffinityStore::new(Some(path.clone()));
+        let rec = store.get("sess:k1").unwrap();
+        assert!(!rec.taken_over, "旧格式文件默认 taken_over=false");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

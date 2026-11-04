@@ -613,7 +613,7 @@ fn spawn_log_usage(
             status_code,
             Some(session_id),
             attempts,
-                        conv_key,
+            conv_key,
         )
         .await;
     });

@@ -2316,12 +2316,20 @@ mod tests {
         // 用户场景：claude 应用模型 A 后，再给 codex 应用模型 B——
         // claude 的「已应用」不能被 codex 的应用顶掉（不同 live 文件，天然共存）
         let mut account = account_with_apps(RelayApplyApps::default());
-        run_target_plan(&mut account, vec![AppType::Claude], "paid", "claude-pro", |app| {
-            result(app.as_str(), true)
-        });
-        run_target_plan(&mut account, vec![AppType::Codex], "paid", "gpt-next", |app| {
-            result(app.as_str(), true)
-        });
+        run_target_plan(
+            &mut account,
+            vec![AppType::Claude],
+            "paid",
+            "claude-pro",
+            |app| result(app.as_str(), true),
+        );
+        run_target_plan(
+            &mut account,
+            vec![AppType::Codex],
+            "paid",
+            "gpt-next",
+            |app| result(app.as_str(), true),
+        );
 
         assert_eq!(
             account.applied_models["claude"].model, "claude-pro",
@@ -2334,12 +2342,20 @@ mod tests {
     #[test]
     fn failed_apply_does_not_touch_app_applied_model() {
         let mut account = account_with_apps(RelayApplyApps::default());
-        run_target_plan(&mut account, vec![AppType::Claude], "paid", "claude-pro", |app| {
-            result(app.as_str(), true)
-        });
-        run_target_plan(&mut account, vec![AppType::Claude], "paid", "broken", |app| {
-            result(app.as_str(), false)
-        });
+        run_target_plan(
+            &mut account,
+            vec![AppType::Claude],
+            "paid",
+            "claude-pro",
+            |app| result(app.as_str(), true),
+        );
+        run_target_plan(
+            &mut account,
+            vec![AppType::Claude],
+            "paid",
+            "broken",
+            |app| result(app.as_str(), false),
+        );
         assert_eq!(account.applied_models["claude"].model, "claude-pro");
     }
 

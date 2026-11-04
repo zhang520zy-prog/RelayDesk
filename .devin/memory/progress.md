@@ -365,3 +365,31 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   → §9.1 按模型休息的前提在该上游不成立（rest 引擎已覆盖 503 路径）
 - 尝试表：8 行（新渠道2失败503 / 稳定5成功 / 无超预算）
 - 待办：30min+ 连续观察靠用户真实使用补；用户如需恢复原队列顺序：fast→0,新渠道→1,稳定→2
+
+## 2026-11-05 04:20 — r2 实现落地（§5.1重建/§5.9慢启动/§7.2亲和/§8.1-8.2模型粒度/主动测速/B1-B3/L6）
+- 目标：第2/3轮报告 r2 全部要求 + D4 补测；Stage 5 仍冻结
+- 实现：
+  - route_signals：键改 (provider,model)；首样本不折半；probe_first_byte 独立 EWMA；
+    is_slow 共享阈值（>90s 或 >3×最快且>30s）；fastest_avg_for_model 空集=全量
+  - rest.rs：FailClass::SlowStart（name/parse/label）；slow_counts 30min 遗忘窗；
+    compute_rest SlowStart 5min 翻倍 ≤30min；rebuild_failure/rebuild_slow_count epoch 重建
+  - dao：attempt_first_byte_samples 含模型+超时样本（latency 计）；attempt_rest_rebuild_rows；
+    request_log_first_byte_samples 兜底；latest_attempt_model
+  - provider_router：ensure_signals_rebuilt 扩展（信号+休息+慢计数一次重建，N1 修复）；
+    apply_smart r2（状态档→速度档→重置→倍率→首字节）；rest 查询双键（线路+模型粒度）；
+    apply_affinity r2（慢档松开删记录；taken_over 无视缓存门槛粘一轮即消费）
+  - affinity.rs：taken_over 字段+record_takeover/consume_takeover/remove；旧文件默认 false
+  - forwarder：error_class 写 FailClass 名（L6）；成功路径慢启动计数（≥2 次→模型休息）；
+    ModelUnavailable RestKey 按模型；成功清同模型非 SlowStart 休息；
+    前有失败尝试+本线接管成功→record_takeover
+  - probe.rs（新）：休息/慢档「线路+模型」后台最小流式探测（codex/claude 同体），
+    2min 翻倍 ≤30min，只测近 1h 用过的组合；200→record_probe_first_byte+清休息
+  - 前端：{{ms}}/{{time}}/{{cls}} 插值修正（B2）；laneGroupRatio 新键（B3）；
+    慢档「较慢」徽标；行视图 first_byte_ms 按最近尝试模型取
+- 验证：lib 3102/0 败（新测 §5.9×6+信号×6+亲和×3+重建）；clippy 14 警告（<基线15）；
+  vitest 233/0 未匹配；tsc/prettier/cargo fmt 干净
+- 临时处置 ✅：队列还原 fast0/新渠道1/稳定2/分组3；codex 策略 order+user_set=1；beta 已重启 r2 版
+- D4 补测 ✅：rd/分组1→稳定-GPT 200/10.6s（上游实发 codex-auto-review，尝试表留痕）
+  ⚠️关键发现：该 lanes 的 config 把上游模型写死 codex-auto-review——RestKey.model 记的是
+  客户端模型名，固定映射线路下"按模型休息"会欠覆盖（挂起归因到客户端标签而非真实上游模型）
+- 偏差挂账：重建慢启动计数只用 90s 绝对阈值（无最快参照）；探测体仅 codex/claude 两种

@@ -86,9 +86,7 @@ pub async fn get_status(State(state): State<ProxyState>) -> Result<Json<ProxySta
 /// Only serves the catalog when the live config.toml still references the
 /// relaydesk–owned `model_catalog_json`, using the same path ownership rules as
 /// Codex live-setting import.
-pub async fn handle_models(
-    State(state): State<ProxyState>,
-) -> Result<Json<Value>, ProxyError> {
+pub async fn handle_models(State(state): State<ProxyState>) -> Result<Json<Value>, ProxyError> {
     let config_dir = crate::codex_config::get_codex_config_dir();
     let active_catalog_path = match crate::codex_config::read_codex_config_text() {
         Ok(config_text) => {
@@ -170,7 +168,10 @@ fn inject_route_pool_aliases(catalog: &mut Value, db: &Database, app_type: &str)
         entry["slug"] = json!(alias);
         if let Some(obj) = entry.as_object_mut() {
             obj.remove("id");
-            obj.insert("display_name".to_string(), json!(format!("{name}（路由分组）")));
+            obj.insert(
+                "display_name".to_string(),
+                json!(format!("{name}（路由分组）")),
+            );
             obj.insert(
                 "description".to_string(),
                 json!("RelayDesk 路由分组：按组内策略在多线路上分流/故障转移"),
@@ -578,7 +579,7 @@ async fn handle_claude_transform(
                                 status_code,
                                 Some(session_id),
                                 attempts,
-                                )
+                            )
                             .await;
                         });
                     } else {
@@ -1405,7 +1406,7 @@ async fn handle_codex_xai_native_responses_rewrite(
                             status.as_u16(),
                             Some(session_id),
                             attempts,
-                            )
+                        )
                         .await;
                     }
                 });
@@ -1519,7 +1520,7 @@ async fn handle_codex_chat_to_responses_transform(
                             status.as_u16(),
                             Some(session_id),
                             attempts,
-                            )
+                        )
                         .await;
                     });
                 },
@@ -1642,7 +1643,7 @@ async fn handle_codex_chat_to_responses_transform(
                     status.as_u16(),
                     Some(session_id),
                     attempts,
-                    )
+                )
                 .await;
             }
         });
@@ -1809,7 +1810,7 @@ async fn handle_codex_anthropic_to_responses_transform(
                     status.as_u16(),
                     Some(session_id),
                     attempts,
-                    )
+                )
                 .await;
             }
         });
@@ -1898,7 +1899,7 @@ fn build_codex_anthropic_sse_response(
                         status.as_u16(),
                         Some(session_id),
                         attempts,
-                        )
+                    )
                     .await;
                 });
             },
@@ -2305,10 +2306,9 @@ async fn responses_sse_stream_to_anthropic_message(
 
         let mut body = Vec::new();
         while let Some(chunk) = converted.next().await {
-            let chunk = chunk.map_err(|error| {
-                ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!(
-                    "Failed to transform upstream Responses SSE: {error}"
-                ) }
+            let chunk = chunk.map_err(|error| ProxyError::ForwardFailed {
+                kind: TransportKind::Send,
+                message: format!("Failed to transform upstream Responses SSE: {error}"),
             })?;
             body.extend_from_slice(&chunk);
         }
@@ -3672,7 +3672,10 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
 
     #[test]
     fn codex_proxy_forward_error_includes_context_and_cause() {
-        let error = ProxyError::ForwardFailed { kind: TransportKind::Send, message: "连接失败: dns lookup failed".to_string() };
+        let error = ProxyError::ForwardFailed {
+            kind: TransportKind::Send,
+            message: "连接失败: dns lookup failed".to_string(),
+        };
         let body = codex_proxy_error_json("DeepSeek", "deepseek-chat", "/responses", &error);
 
         let message = body["error"]["message"].as_str().unwrap();

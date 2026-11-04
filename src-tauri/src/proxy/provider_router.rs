@@ -316,10 +316,16 @@ impl ProviderRouter {
                 .await;
             if members.is_empty() {
                 if total_providers > 0 && circuit_open_count == total_providers {
-                    log::warn!("[{app_type}] rd/ 别名 {alias:?} 分组 {} 成员全部熔断", pool.id);
+                    log::warn!(
+                        "[{app_type}] rd/ 别名 {alias:?} 分组 {} 成员全部熔断",
+                        pool.id
+                    );
                     return Err(AppError::AllProvidersCircuitOpen);
                 }
-                log::warn!("[{app_type}] rd/ 别名 {alias:?} 分组 {} 无可用成员", pool.id);
+                log::warn!(
+                    "[{app_type}] rd/ 别名 {alias:?} 分组 {} 无可用成员",
+                    pool.id
+                );
                 return Err(AppError::NoProvidersConfigured);
             }
             slots.push(RouteSlot::Pool(members));
@@ -507,12 +513,14 @@ impl ProviderRouter {
         // §8.4/D5：sticky/fast/usage 迁移为 smart；未识别值回 order
         let strategy = self.normalize_strategy(&strategy);
         if slots.len() > 1 {
-            let mut heads: Vec<Provider> =
-                slots.iter().map(|s| s.head().clone()).collect();
+            let mut heads: Vec<Provider> = slots.iter().map(|s| s.head().clone()).collect();
             match strategy.as_str() {
                 "rotate" => self.apply_rotate(app_type, &mut heads).await,
                 "weight" => self.apply_weight(app_type, &mut heads).await,
-                "smart" => self.apply_smart(app_type, &mut heads).await,
+                "smart" => {
+                    self.apply_smart(app_type, &mut heads, req.request_model)
+                        .await
+                }
                 _ => {}
             }
             let rank: HashMap<String, usize> = heads
@@ -521,15 +529,15 @@ impl ProviderRouter {
                 .map(|(i, p)| (p.id.clone(), i))
                 .collect();
             slots.sort_by_key(|s| {
-                rank.get(s.head().id.as_str()).copied().unwrap_or(usize::MAX)
+                rank.get(s.head().id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
             });
         }
 
         // 展开为候选列表（组内顺序保持分组策略给出的结果）
-        let mut result: Vec<Provider> = slots
-            .into_iter()
-            .flat_map(|s| s.into_providers())
-            .collect();
+        let mut result: Vec<Provider> =
+            slots.into_iter().flat_map(|s| s.into_providers()).collect();
 
         // §7 亲和层：同一会话尽量留原线路，与策略无关
         self.apply_affinity(req, &mut result);
@@ -538,7 +546,7 @@ impl ProviderRouter {
         // rotate/weight 策略下不做限流排序，magpie 同款；
         // 内部开关 routing_rest_engine=off 时整体退回旧行为）
         let candidates = if self.rest_engine_enabled() {
-            self.apply_rest_ordering(app_type, result, strategy.as_str())
+            self.apply_rest_ordering(app_type, result, strategy.as_str(), req.request_model)
                 .await
         } else {
             result
@@ -594,7 +602,7 @@ impl ProviderRouter {
             }
         }
         if members.len() > 1 {
-            self.apply_pool_strategy(app_type, pool, &mut members)
+            self.apply_pool_strategy(app_type, pool, &mut members, request_model)
                 .await;
         }
         members
@@ -607,13 +615,14 @@ impl ProviderRouter {
         app_type: &str,
         pool: &Provider,
         members: &mut Vec<Provider>,
+        model: Option<&str>,
     ) {
         let pool_key = format!("{app_type}:pool:{}", pool.id);
         match crate::services::route_pool::pool_strategy(pool).as_str() {
             // pool_strategy() 已把存量 usage/fast/sticky 归一为 smart
             "rotate" => self.apply_rotate(&pool_key, members).await,
             "weight" => self.apply_weight(&pool_key, members).await,
-            "smart" => self.apply_smart(app_type, members).await,
+            "smart" => self.apply_smart(app_type, members, model).await,
             _ => {}
         }
     }
@@ -623,22 +632,43 @@ impl ProviderRouter {
     /// 首字节衰减平均（20%桶）→ 队列原序。
     /// 档0且无首字节测量值的线路每 20 个请求被探测一次（提到第一位）。
     /// 无信号读数的线路视为档0+中性比较键，不受惩罚。
-    async fn apply_smart(&self, app_type: &str, providers: &mut Vec<Provider>) {
+    async fn apply_smart(
+        &self,
+        app_type: &str,
+        providers: &mut Vec<Provider>,
+        model: Option<&str>,
+    ) {
         if providers.len() < 2 {
             return;
         }
-        use crate::proxy::route_signals::{first_byte_faster, ratio_cheaper, SmartBand};
+        use crate::proxy::route_signals::{first_byte_faster, is_slow, ratio_cheaper, SmartBand};
+        let model_key = model.unwrap_or("").to_string();
         let sigs: Vec<_> = providers
             .iter()
-            .map(|p| self.lane_signals(app_type, p))
+            .map(|p| self.lane_signals(app_type, p, model))
             .collect();
+
+        // §8.2 r2 第二层：速度分档（按本次请求的模型取真实测量值）
+        let fastest = self
+            .route_signals
+            .fastest_avg_for_model(&model_key, providers.iter().map(|p| p.id.as_str()));
+        let speed_tier = |i: usize| -> u8 {
+            match sigs[i].first_byte_ms {
+                Some(avg) if is_slow(avg, fastest) => 2, // 慢档
+                Some(_) => 0,                            // 快档
+                None => 1,                               // 未知档
+            }
+        };
+
         let mut indexed: Vec<usize> = (0..providers.len()).collect();
         indexed.sort_by(|&i, &j| {
             let (a, b) = (&sigs[i], &sigs[j]);
             a.band
                 .rank()
                 .cmp(&b.band.rank())
-                // 1. Codex 官方：最大窗口重置早的优先；同小时重置比较下一级窗口
+                // 第二层：速度档 快→未知→慢
+                .then_with(|| speed_tier(i).cmp(&speed_tier(j)))
+                // 第三层-1：Codex 官方最大窗口重置早的优先；同小时重置比较下一级窗口
                 .then_with(|| match (a.codex_windows, b.codex_windows) {
                     (Some((x, _)), Some((y, _))) => {
                         let c = (x / 3600).cmp(&(y / 3600));
@@ -653,7 +683,7 @@ impl ProviderRouter {
                     (None, Some(_)) => std::cmp::Ordering::Greater,
                     (None, None) => std::cmp::Ordering::Equal,
                 })
-                // 2. 分组倍率相差不到 10% 视为相同；无读数视为中性
+                // 第三层-2：分组倍率相差不到 10% 视为相同；无读数视为中性
                 .then_with(|| match (a.group_ratio, b.group_ratio) {
                     (Some(x), Some(y)) => {
                         if ratio_cheaper(x, y) {
@@ -666,18 +696,29 @@ impl ProviderRouter {
                     }
                     _ => std::cmp::Ordering::Equal,
                 })
-                // 3. 首字节衰减平均，相差不到 20% 视为相同
-                .then_with(|| match (a.first_byte_ms, b.first_byte_ms) {
-                    (Some(x), Some(y)) => {
-                        if first_byte_faster(x, y) {
-                            std::cmp::Ordering::Less
-                        } else if first_byte_faster(y, x) {
-                            std::cmp::Ordering::Greater
-                        } else {
-                            std::cmp::Ordering::Equal
+                // 第三层-3：首字节衰减平均（真实测量；无测量值用测速样本兜底排序），
+                // 相差不到 20% 视为相同
+                .then_with(|| {
+                    let ea = a.first_byte_ms.or_else(|| {
+                        self.route_signals
+                            .probe_first_byte_avg(&providers[i].id, &model_key)
+                    });
+                    let eb = b.first_byte_ms.or_else(|| {
+                        self.route_signals
+                            .probe_first_byte_avg(&providers[j].id, &model_key)
+                    });
+                    match (ea, eb) {
+                        (Some(x), Some(y)) => {
+                            if first_byte_faster(x, y) {
+                                std::cmp::Ordering::Less
+                            } else if first_byte_faster(y, x) {
+                                std::cmp::Ordering::Greater
+                            } else {
+                                std::cmp::Ordering::Equal
+                            }
                         }
+                        _ => std::cmp::Ordering::Equal,
                     }
-                    _ => std::cmp::Ordering::Equal,
                 })
         });
         let result: Vec<Provider> = indexed.iter().map(|&i| providers[i].clone()).collect();
@@ -687,7 +728,7 @@ impl ProviderRouter {
         if self.route_signals.should_explore(app_type) {
             let sigs: Vec<_> = providers
                 .iter()
-                .map(|p| self.lane_signals(app_type, p))
+                .map(|p| self.lane_signals(app_type, p, model))
                 .collect();
             if let Some(pos) = sigs
                 .iter()
@@ -785,14 +826,92 @@ impl ProviderRouter {
     /// §8.1 每应用一次：用近 24h 尝试记录重建首字节衰减平均。
     pub(crate) fn ensure_signals_rebuilt(&self, app_type: &str) {
         {
-            let rebuilt = self.signals_rebuilt.lock().unwrap_or_else(|e| e.into_inner());
+            let rebuilt = self
+                .signals_rebuilt
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if rebuilt.contains(app_type) {
                 return;
             }
         }
-        let since = chrono::Utc::now().timestamp() - 86_400;
-        if let Ok(rows) = self.db.attempt_first_byte_samples(app_type, since) {
-            self.route_signals.rebuild_first_byte(&rows);
+        let now_epoch = chrono::Utc::now().timestamp();
+        let since = now_epoch - 86_400;
+        // §8.1 r2：尝试表（含首包超时样本）+ 请求日志 attempts=1 兜底合并
+        let mut rows = self
+            .db
+            .attempt_first_byte_samples(app_type, since)
+            .unwrap_or_default();
+        if let Ok(extra) = self.db.request_log_first_byte_samples(app_type, since) {
+            rows.extend(
+                extra
+                    .into_iter()
+                    .map(|(_rid, pid, m, ms, ts)| (pid, m, ms, ts)),
+            );
+        }
+        self.route_signals.rebuild_first_byte(&rows);
+
+        // §5.1 r2：用最近 30 分钟的最后一次尝试重建休息表与慢启动计数。
+        // 休息键与写入侧一致：ModelUnavailable/SlowStart 按模型粒度，其余按线路。
+        let rest_since = now_epoch - 1800;
+        if let Ok(attempts) = self.db.attempt_rest_rebuild_rows(app_type, rest_since) {
+            use crate::proxy::rest::{FailClass, RestKey};
+            use std::time::{Duration, Instant};
+            let now = Instant::now();
+            // 按 (lane, model-scope) 取最后一次尝试；键 = (provider_id, model_scope)
+            let mut last: std::collections::HashMap<
+                (String, Option<String>),
+                (String, Option<String>, i64),
+            > = std::collections::HashMap::new();
+            for (pid, model, outcome, eclass, started) in &attempts {
+                let scope = match eclass.as_deref().and_then(FailClass::parse) {
+                    Some(FailClass::ModelUnavailable) | Some(FailClass::SlowStart) => {
+                        Some(model.clone())
+                    }
+                    _ => None,
+                };
+                last.insert(
+                    (pid.clone(), scope),
+                    (outcome.clone(), eclass.clone(), *started),
+                );
+            }
+            for ((pid, scope), (outcome, eclass, started)) in last {
+                let class = match eclass.as_deref().and_then(FailClass::parse) {
+                    Some(c) => c,
+                    None => continue,
+                };
+                if outcome != "failure" {
+                    continue;
+                }
+                let age = Duration::from_secs((now_epoch - started).max(0) as u64);
+                self.rest_table.rebuild_failure(
+                    RestKey {
+                        app_type: app_type.to_string(),
+                        provider_id: pid,
+                        model: scope,
+                    },
+                    class,
+                    age,
+                    now,
+                );
+            }
+            // 慢启动计数重建：窗口内成功但首字节超慢档绝对阈值的样本数。
+            // （重建期没有"最快线路"参照，只用 90s 绝对阈值，保守方向）
+            let samples = self
+                .db
+                .attempt_first_byte_samples(app_type, rest_since)
+                .unwrap_or_default();
+            for (pid, model, ms, started) in samples {
+                if ms as f64 > crate::proxy::route_signals::SLOW_ABS_MS {
+                    let key = RestKey {
+                        app_type: app_type.to_string(),
+                        provider_id: pid,
+                        model: Some(model),
+                    };
+                    let age = Duration::from_secs((now_epoch - started).max(0) as u64);
+                    let cur = self.rest_table.slow_count(&key);
+                    self.rest_table.rebuild_slow_count(key, cur + 1, age, now);
+                }
+            }
         }
         self.signals_rebuilt
             .lock()
@@ -800,8 +919,13 @@ impl ProviderRouter {
             .insert(app_type.to_string());
     }
 
-    /// §8.1 单线路信号快照
-    fn lane_signals(&self, app_type: &str, provider: &Provider) -> crate::proxy::route_signals::LaneSignals {
+    /// §8.1 单线路信号快照（r2：首字节按 线路+模型 取）
+    fn lane_signals(
+        &self,
+        app_type: &str,
+        provider: &Provider,
+        model: Option<&str>,
+    ) -> crate::proxy::route_signals::LaneSignals {
         use crate::proxy::route_signals::{RouteSignals, SmartBand};
         let mut band = SmartBand::HasMargin;
         let mut codex_windows = None;
@@ -816,13 +940,14 @@ impl ProviderRouter {
             band = RouteSignals::balance_band(cache, app_type, &provider.id);
         }
         crate::proxy::route_signals::LaneSignals {
-            first_byte_ms: self.route_signals.first_byte_avg(&provider.id),
+            first_byte_ms: self
+                .route_signals
+                .first_byte_avg(&provider.id, model.unwrap_or("")),
             group_ratio: RouteSignals::group_ratio(&self.db, &provider.id),
             band,
             codex_windows,
         }
     }
-
 
     /// rotate 策略：每次请求整体左移一位，轮转首选。
     async fn apply_rotate(&self, app_type: &str, providers: &mut Vec<Provider>) {
@@ -854,7 +979,10 @@ impl ProviderRouter {
         if total <= 0 {
             return;
         }
-        let mut state = self.weight_current.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self
+            .weight_current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let currents = state.entry(app_type.to_string()).or_default();
         let ids: HashSet<String> = providers.iter().map(|p| p.id.clone()).collect();
         currents.retain(|pid, _| ids.contains(pid));
@@ -902,7 +1030,10 @@ impl ProviderRouter {
         if pick == pinned_id {
             return;
         }
-        let mut state = self.weight_current.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self
+            .weight_current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(currents) = state.get_mut(app_type) {
             if let Some(c) = currents.get_mut(&pick) {
                 *c += total;
@@ -916,7 +1047,6 @@ impl ProviderRouter {
             .unwrap_or_else(|e| e.into_inner())
             .insert(app_type.to_string(), (pinned_id.to_string(), total));
     }
-
 
     /// §7 亲和层：命中会话记录时把该线路提至队首（与策略无关）。
     /// - 记录中的线路已不在候选（队列/模型约束）→ 删除记录
@@ -937,20 +1067,48 @@ impl ProviderRouter {
             return;
         }
         if !req.within_turn {
-            let cooldown = if super::providers::is_codex_official_provider(&candidates[pos]) {
-                crate::proxy::affinity::CODEX_OFFICIAL_COOLDOWN
-            } else {
-                crate::proxy::affinity::DEFAULT_COOLDOWN
+            // r2/§7.2：被粘线路在本模型上处于慢档、或刚记了一次慢启动——
+            // 本次不粘并删除记录，交给 smart 重新选。同一轮内仍粘住（上面已放行）。
+            let model = req.request_model.unwrap_or("");
+            let slow_key = crate::proxy::rest::RestKey {
+                app_type: req.app_type.to_string(),
+                provider_id: rec.provider_id.clone(),
+                model: Some(model.to_string()),
             };
-            if !(rec.last_cache_tokens >= crate::proxy::affinity::MIN_CACHE_TOKENS
-                && rec.last_at.elapsed() < cooldown)
-            {
+            let fastest = self
+                .route_signals
+                .fastest_avg_for_model(model, candidates.iter().map(|p| p.id.as_str()));
+            let pinned_slow = self.rest_table.slow_count(&slow_key) > 0
+                || self
+                    .route_signals
+                    .first_byte_avg(&rec.provider_id, model)
+                    .is_some_and(|avg| crate::proxy::route_signals::is_slow(avg, fastest));
+            if pinned_slow {
+                self.affinity.remove(key);
                 return;
             }
+            // taken_over（换线接管）无视缓存门槛粘一轮
+            if !rec.taken_over {
+                let cooldown = if super::providers::is_codex_official_provider(&candidates[pos]) {
+                    crate::proxy::affinity::CODEX_OFFICIAL_COOLDOWN
+                } else {
+                    crate::proxy::affinity::DEFAULT_COOLDOWN
+                };
+                if !(rec.last_cache_tokens >= crate::proxy::affinity::MIN_CACHE_TOKENS
+                    && rec.last_at.elapsed() < cooldown)
+                {
+                    return;
+                }
+            }
         }
+        let taken_over = rec.taken_over;
         let pinned = candidates.remove(pos);
         let pinned_id = pinned.id.clone();
         candidates.insert(0, pinned);
+        if taken_over {
+            // 标记只管一轮：本轮用它粘住后即消费
+            self.affinity.consume_takeover(key);
+        }
         self.weight_transfer_pick(req.app_type, &pinned_id);
     }
 
@@ -965,6 +1123,7 @@ impl ProviderRouter {
         app_type: &str,
         mut providers: Vec<Provider>,
         strategy: &str,
+        model: Option<&str>,
     ) -> Vec<(Provider, CandidateState)> {
         use crate::proxy::rest::{FailClass, RestKey};
         let snap = self.rest_table.snapshot();
@@ -974,11 +1133,24 @@ impl ProviderRouter {
                 .map(|p| (p, CandidateState::Ready))
                 .collect();
         }
-        let key_of = |p: &Provider| RestKey {
+        // §5.9：休息对本次请求生效 = 整条线路在休（model=None）
+        // 或该线路+本模型在休（model=Some）
+        let lane_key = |p: &Provider| RestKey {
             app_type: app_type.to_string(),
             provider_id: p.id.clone(),
             model: None,
         };
+        let model_key = |p: &Provider| RestKey {
+            app_type: app_type.to_string(),
+            provider_id: p.id.clone(),
+            model: model.map(|m| m.to_string()),
+        };
+        let resting_until = |p: &Provider, now: Instant| -> Option<Instant> {
+            let a = snap.get(&lane_key(p)).map(|e| e.until);
+            let b = snap.get(&model_key(p)).map(|e| e.until);
+            [a, b].into_iter().flatten().filter(|u| *u > now).max()
+        };
+        let key_of = lane_key;
 
         // 限流排序：曾被限流（含已恢复）的线路排后，seq 越大越靠后
         if strategy != "rotate" && strategy != "weight" {
@@ -995,9 +1167,10 @@ impl ProviderRouter {
             return providers
                 .into_iter()
                 .map(|p| {
-                    let state = match snap.get(&key_of(&p)) {
-                        Some(entry) if entry.until > now => CandidateState::Probe,
-                        _ => CandidateState::Ready,
+                    let state = if resting_until(&p, now).is_some() {
+                        CandidateState::Probe
+                    } else {
+                        CandidateState::Ready
                     };
                     (p, state)
                 })
@@ -1006,9 +1179,9 @@ impl ProviderRouter {
         let mut ready = Vec::with_capacity(providers.len());
         let mut resting: Vec<(Provider, Instant)> = Vec::new();
         for p in providers.into_iter() {
-            match snap.get(&key_of(&p)) {
-                Some(entry) if entry.until > now => resting.push((p, entry.until)),
-                _ => ready.push((p, CandidateState::Ready)),
+            match resting_until(&p, now) {
+                Some(until) => resting.push((p, until)),
+                None => ready.push((p, CandidateState::Ready)),
             }
         }
         // resting 只保留 until 最早的一条（并列取排在前面的）放在 ready 后做探测
@@ -1098,14 +1271,15 @@ impl ProviderRouter {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0)
             + Self::AUTO_PROXY_BYPASS_SECS;
-        if let Err(e) = self.db.set_setting(Self::AUTO_PROXY_BYPASS_KEY, &until.to_string()) {
+        if let Err(e) = self
+            .db
+            .set_setting(Self::AUTO_PROXY_BYPASS_KEY, &until.to_string())
+        {
             log::warn!("[GlobalProxy] 降级冷却期落盘失败: {e}");
         }
     }
 
-    /// 记录会话 → provider 钉住关系（forwarder 在请求成功后调用）。
-
-    /// 请求执行前获取熔断器“放行许可”
+    /// 记录会话 → provider 钉住关系（forwarder 在请求成功后调用）。    /// 请求执行前获取熔断器“放行许可”
     ///
     /// - Closed：直接放行
     /// - Open：超时到达后切到 HalfOpen 并放行一次探测
@@ -1942,8 +2116,12 @@ mod tests {
             provider_id: "a".to_string(),
             model: None,
         };
-        let provider_a =
-            Provider::with_id("a".to_string(), "a".to_string(), serde_json::json!({}), None);
+        let provider_a = Provider::with_id(
+            "a".to_string(),
+            "a".to_string(),
+            serde_json::json!({}),
+            None,
+        );
         let classified = crate::proxy::rest::classify_failure(
             &crate::proxy::error::ProxyError::UpstreamError {
                 status: 429,
@@ -2183,7 +2361,10 @@ mod tests {
                 .iter()
                 .map(|id| ids.iter().position(|p| p == id).unwrap())
                 .collect();
-            assert!(pos[0] < pos[1] && pos[1] < pos[2], "组内顺序被打乱: {ids:?}");
+            assert!(
+                pos[0] < pos[1] && pos[1] < pos[2],
+                "组内顺序被打乱: {ids:?}"
+            );
         }
     }
 
@@ -2279,13 +2460,16 @@ mod tests {
     }
 
     /// 双窗口额度：five_hour + seven_day
-    fn quota_two_windows(five_util: f64, five_reset_in: i64, week_util: f64, week_reset_in: i64) -> SubscriptionQuota {
+    fn quota_two_windows(
+        five_util: f64,
+        five_reset_in: i64,
+        week_util: f64,
+        week_reset_in: i64,
+    ) -> SubscriptionQuota {
         let mk = |name: &str, u: f64, r: i64| QuotaTier {
             name: name.to_string(),
             utilization: u,
-            resets_at: Some(
-                (chrono::Utc::now() + chrono::Duration::seconds(r)).to_rfc3339(),
-            ),
+            resets_at: Some((chrono::Utc::now() + chrono::Duration::seconds(r)).to_rfc3339()),
             used_value_usd: None,
             max_value_usd: None,
         };
@@ -2339,8 +2523,10 @@ mod tests {
         let router = ProviderRouter::new(db).with_usage_cache(cache);
         let providers = router.select_providers("codex", None, None).await.unwrap();
         let ids: Vec<_> = providers.iter().map(|p| p.id.as_str()).collect();
-        assert!(ids.iter().position(|i| *i == "lane-a").unwrap()
-            < ids.iter().position(|i| *i == "lane-b").unwrap());
+        assert!(
+            ids.iter().position(|i| *i == "lane-a").unwrap()
+                < ids.iter().position(|i| *i == "lane-b").unwrap()
+        );
     }
 
     /// relay 分组线路夹具：id=universal-claude-relay-<group>，倍率写 settings
@@ -2348,16 +2534,13 @@ mod tests {
         let db = Arc::new(Database::memory().unwrap());
         let now = chrono::Utc::now().timestamp();
         for (id, group, ratio) in groups {
-            let p = Provider::with_id(
-                (*id).to_string(),
-                format!("Relay {group}"),
-                json!({}),
-                None,
-            );
+            let p = Provider::with_id((*id).to_string(), format!("Relay {group}"), json!({}), None);
             db.save_provider("claude", &p).unwrap();
             db.add_to_failover_queue("claude", id).unwrap();
-            db.set_setting(&format!("relay_group_ratio:{group}"), &ratio.to_string()).unwrap();
-            db.set_setting(&format!("relay_group_ratio_at:{group}"), &now.to_string()).unwrap();
+            db.set_setting(&format!("relay_group_ratio:{group}"), &ratio.to_string())
+                .unwrap();
+            db.set_setting(&format!("relay_group_ratio_at:{group}"), &now.to_string())
+                .unwrap();
         }
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
         config.auto_failover_enabled = true;
@@ -2374,7 +2557,8 @@ mod tests {
         let db = relay_lanes_app(&[
             ("universal-claude-relay-expensive", "expensive", 1.2),
             ("universal-claude-relay-cheap", "cheap", 0.8),
-        ]).await;
+        ])
+        .await;
         let router = ProviderRouter::new(db);
         let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "universal-claude-relay-cheap");
@@ -2388,7 +2572,8 @@ mod tests {
         let db = relay_lanes_app(&[
             ("universal-claude-relay-g1", "g1", 1.0),
             ("universal-claude-relay-g2", "g2", 0.95),
-        ]).await;
+        ])
+        .await;
         let router = ProviderRouter::new(db);
         let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "universal-claude-relay-g1");
@@ -2402,14 +2587,15 @@ mod tests {
         let db = relay_lanes_app(&[
             ("universal-claude-relay-slow", "same1", 1.0),
             ("universal-claude-relay-fast", "same2", 1.0),
-        ]).await;
+        ])
+        .await;
         let router = ProviderRouter::new(db);
         router
             .route_signals
-            .record_first_byte("universal-claude-relay-slow", 40_000);
+            .record_first_byte("universal-claude-relay-slow", "", 40_000);
         router
             .route_signals
-            .record_first_byte("universal-claude-relay-fast", 10_000);
+            .record_first_byte("universal-claude-relay-fast", "", 10_000);
         let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "universal-claude-relay-fast");
     }
@@ -2453,17 +2639,15 @@ mod tests {
         let db = relay_lanes_app(&[
             ("universal-claude-relay-measured", "m1", 1.0),
             ("universal-claude-relay-new", "m2", 1.0),
-        ]).await;
+        ])
+        .await;
         let router = ProviderRouter::new(db);
         router
             .route_signals
-            .record_first_byte("universal-claude-relay-measured", 5_000);
+            .record_first_byte("universal-claude-relay-measured", "", 5_000);
         let mut firsts = Vec::new();
         for _ in 0..20 {
-            let p = router
-                .select_providers("claude", None, None)
-                .await
-                .unwrap();
+            let p = router.select_providers("claude", None, None).await.unwrap();
             firsts.push(p[0].id.clone());
         }
         let explored = firsts
@@ -2486,10 +2670,7 @@ mod tests {
         let router = ProviderRouter::new(db);
         let mut firsts = Vec::new();
         for _ in 0..4 {
-            let p = router
-                .select_providers("claude", None, None)
-                .await
-                .unwrap();
+            let p = router.select_providers("claude", None, None).await.unwrap();
             firsts.push(p[0].id.clone());
         }
         // SWRR 3:1 → A A B A 或 A B A A（交错，b 在第四个位置前必出现）
@@ -2510,7 +2691,9 @@ mod tests {
         assert_eq!(db.get_setting("routing_strategy:claude").unwrap(), None);
         let _ = ProviderRouter::new(db.clone());
         assert_eq!(
-            db.get_setting("routing_strategy:claude").unwrap().as_deref(),
+            db.get_setting("routing_strategy:claude")
+                .unwrap()
+                .as_deref(),
             Some("smart")
         );
         // 规则2：order 无 user_set → smart（新库重跑验证：删掉 migrated flag）
@@ -2518,16 +2701,21 @@ mod tests {
         db2.set_setting("routing_strategy:codex", "order").unwrap();
         let _ = ProviderRouter::new(db2.clone());
         assert_eq!(
-            db2.get_setting("routing_strategy:codex").unwrap().as_deref(),
+            db2.get_setting("routing_strategy:codex")
+                .unwrap()
+                .as_deref(),
             Some("smart")
         );
         // order + user_set → 保留 order
         let db3 = Arc::new(Database::memory().unwrap());
         db3.set_setting("routing_strategy:gemini", "order").unwrap();
-        db3.set_setting("routing_strategy_user_set:gemini", "1").unwrap();
+        db3.set_setting("routing_strategy_user_set:gemini", "1")
+            .unwrap();
         let _ = ProviderRouter::new(db3.clone());
         assert_eq!(
-            db3.get_setting("routing_strategy:gemini").unwrap().as_deref(),
+            db3.get_setting("routing_strategy:gemini")
+                .unwrap()
+                .as_deref(),
             Some("order")
         );
         // 规则3：sticky/fast/usage → smart
@@ -2536,28 +2724,37 @@ mod tests {
             dbx.set_setting("routing_strategy:claude", v).unwrap();
             let _ = ProviderRouter::new(dbx.clone());
             assert_eq!(
-                dbx.get_setting("routing_strategy:claude").unwrap().as_deref(),
+                dbx.get_setting("routing_strategy:claude")
+                    .unwrap()
+                    .as_deref(),
                 Some("smart"),
                 "规则3 第{i}条 {v}"
             );
         }
         // 规则4：rotate 保留 + 补 user_set
         let db4 = Arc::new(Database::memory().unwrap());
-        db4.set_setting("routing_strategy:claude", "rotate").unwrap();
+        db4.set_setting("routing_strategy:claude", "rotate")
+            .unwrap();
         let _ = ProviderRouter::new(db4.clone());
         assert_eq!(
-            db4.get_setting("routing_strategy:claude").unwrap().as_deref(),
+            db4.get_setting("routing_strategy:claude")
+                .unwrap()
+                .as_deref(),
             Some("rotate")
         );
         assert_eq!(
-            db4.get_setting("routing_strategy_user_set:claude").unwrap().as_deref(),
+            db4.get_setting("routing_strategy_user_set:claude")
+                .unwrap()
+                .as_deref(),
             Some("1")
         );
         // 幂等：再次构造不再改
         db4.set_setting("routing_strategy:claude", "order").unwrap();
         let _ = ProviderRouter::new(db4.clone());
         assert_eq!(
-            db4.get_setting("routing_strategy:claude").unwrap().as_deref(),
+            db4.get_setting("routing_strategy:claude")
+                .unwrap()
+                .as_deref(),
             Some("order"),
             "已迁移的库不再迁移"
         );
@@ -2571,7 +2768,8 @@ mod tests {
             "off 时不写迁移值"
         );
         assert_eq!(
-            db5.get_setting("routing_strategy_migrated_v2:claude").unwrap(),
+            db5.get_setting("routing_strategy_migrated_v2:claude")
+                .unwrap(),
             None
         );
     }
@@ -2952,7 +3150,6 @@ mod tests {
         );
     }
 
-
     /// `rd/<分组名>` 直通：跳过队列顺序与当前供应商，直接展开分组成员。
     /// 即使故障转移关闭也应生效——客户端模型名即路由目标。
     #[tokio::test]
@@ -2963,8 +3160,7 @@ mod tests {
 
         let m1 = Provider::with_id("m1".to_string(), "Member1".to_string(), json!({}), None);
         let m2 = Provider::with_id("m2".to_string(), "Member2".to_string(), json!({}), None);
-        let other =
-            Provider::with_id("other".to_string(), "Other".to_string(), json!({}), None);
+        let other = Provider::with_id("other".to_string(), "Other".to_string(), json!({}), None);
         db.save_provider("claude", &m1).unwrap();
         db.save_provider("claude", &m2).unwrap();
         db.save_provider("claude", &other).unwrap();
@@ -2972,8 +3168,8 @@ mod tests {
         db.set_current_provider("claude", "other").unwrap();
         db.add_to_failover_queue("claude", "other").unwrap();
 
-        let pool = crate::services::route_pool::create_route_pool(db.as_ref(), "claude", "分组A")
-            .unwrap();
+        let pool =
+            crate::services::route_pool::create_route_pool(db.as_ref(), "claude", "分组A").unwrap();
         crate::services::route_pool::update_route_pool(
             db.as_ref(),
             "claude",
@@ -3008,8 +3204,8 @@ mod tests {
         let m1 = Provider::with_id("m1".to_string(), "Member1".to_string(), json!({}), None);
         db.save_provider("claude", &m1).unwrap();
 
-        let pool = crate::services::route_pool::create_route_pool(db.as_ref(), "claude", "窄组")
-            .unwrap();
+        let pool =
+            crate::services::route_pool::create_route_pool(db.as_ref(), "claude", "窄组").unwrap();
         crate::services::route_pool::update_route_pool(
             db.as_ref(),
             "claude",

@@ -3983,8 +3983,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_v19_to_v20_adds_attempts_column_to_existing_request_logs(
-    ) -> Result<(), AppError> {
+    fn migrate_v19_to_v20_adds_attempts_column_to_existing_request_logs() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
         conn.execute(
             "CREATE TABLE proxy_request_logs (
@@ -3998,7 +3997,11 @@ mod tests {
 
         Database::apply_schema_migrations_on_conn(&conn)?;
 
-        assert!(Database::has_column(&conn, "proxy_request_logs", "attempts")?);
+        assert!(Database::has_column(
+            &conn,
+            "proxy_request_logs",
+            "attempts"
+        )?);
         let default_val: i64 = conn.query_row(
             "INSERT INTO proxy_request_logs
              (request_id, provider_id, app_type, model, status_code, created_at)
@@ -4033,7 +4036,11 @@ mod tests {
         assert_eq!(get("gemini")?, Some(120));
         assert_eq!(get("grokbuild")?, Some(120));
         assert!(Database::table_exists(&conn, "proxy_attempt_logs")?);
-        assert!(Database::has_column(&conn, "proxy_request_logs", "attempts")?);
+        assert!(Database::has_column(
+            &conn,
+            "proxy_request_logs",
+            "attempts"
+        )?);
         Ok(())
     }
 }

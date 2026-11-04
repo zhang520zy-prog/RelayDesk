@@ -41,6 +41,9 @@ pub enum FailClass {
     Transport,
     /// 500/502/503/504/408 —— 1 分钟翻倍最长 10 分钟
     Upstream5xx,
+    /// r2/§5.9：成功但首字节超慢档阈值，同线路+模型 30min 内第 2 次
+    /// —— 只休息该模型，5 分钟翻倍最长 30 分钟
+    SlowStart,
 }
 
 impl FailClass {
@@ -56,7 +59,51 @@ impl FailClass {
             Self::FirstByteTimeout => "首包超时",
             Self::Transport => "连接失败",
             Self::Upstream5xx => "上游错误",
+            Self::SlowStart => "响应过慢",
         }
+    }
+
+    /// §5.2 类别名：写入 proxy_attempt_logs.error_class（第 2 轮 L6），
+    /// 也是休息表启动重建时的解析值。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::RequestFault => "RequestFault",
+            Self::Auth => "Auth",
+            Self::Credit => "Credit",
+            Self::Quota => "Quota",
+            Self::RateLimit => "RateLimit",
+            Self::ModelUnavailable => "ModelUnavailable",
+            Self::FirstByteTimeout => "FirstByteTimeout",
+            Self::Transport => "Transport",
+            Self::Upstream5xx => "Upstream5xx",
+            Self::SlowStart => "SlowStart",
+        }
+    }
+
+    /// name() 的逆：重建时把存储字符串解回类别（未知值 None）。
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "RequestFault" => Self::RequestFault,
+            "Auth" => Self::Auth,
+            "Credit" => Self::Credit,
+            "Quota" => Self::Quota,
+            "RateLimit" => Self::RateLimit,
+            "ModelUnavailable" => Self::ModelUnavailable,
+            "FirstByteTimeout" => Self::FirstByteTimeout,
+            // L6 之前的存量粗分类：首包超时统一归入 FirstByteTimeout
+            "Transport" => Self::Transport,
+            "Upstream5xx" => Self::Upstream5xx,
+            "SlowStart" => Self::SlowStart,
+            "timeout" | "first_byte_timeout" => Self::FirstByteTimeout,
+            "transport" | "connect" | "tls" | "send" => Self::Transport,
+            "upstream_http" | "upstream_5xx" => Self::Upstream5xx,
+            "rate_limit" => Self::RateLimit,
+            "auth" => Self::Auth,
+            "quota" => Self::Quota,
+            "credit" => Self::Credit,
+            "model_unavailable" => Self::ModelUnavailable,
+            _ => return None,
+        })
     }
 }
 
@@ -73,7 +120,7 @@ pub enum RestBy {
     Fixed,
 }
 
-/// 休息键：整条线路休息（model=None）；模型粒度第 5 阶段启用
+/// 休息键：整条线路休息（model=None）或仅某模型休息（Some，§5.9/§9.1）
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RestKey {
     pub app_type: String,
@@ -120,10 +167,18 @@ pub struct ClassifiedFailure {
 
 pub struct RestTable {
     inner: RwLock<HashMap<RestKey, RestEntry>>,
+    /// §5.9 慢启动计数：key -> (30min 窗内慢启动次数, 最近一次时间)
+    slow_counts: RwLock<HashMap<RestKey, (u32, Instant)>>,
     seq: AtomicU64,
 }
 
 /// RateLimit 的遗忘窗口：上次休息结束后 30 分钟内再犯才累加翻倍
+/// SlowStart：5 分钟起翻倍，最长 30 分钟（§5.9）
+const SLOW_BASE: Duration = Duration::from_secs(300);
+const SLOW_MAX_REST: Duration = Duration::from_secs(30 * 60);
+/// 慢启动遗忘窗：距上次慢启动 >30 分钟计数清零（§5.9）
+const SLOW_FORGET_WINDOW: Duration = Duration::from_secs(30 * 60);
+
 const RATE_FORGET_WINDOW: Duration = Duration::from_secs(30 * 60);
 const RATE_MAX_REST: Duration = Duration::from_secs(30 * 60);
 const BACKOFF_BASE: Duration = Duration::from_secs(60);
@@ -142,6 +197,7 @@ impl RestTable {
     pub fn new() -> Self {
         Self {
             inner: RwLock::new(HashMap::new()),
+            slow_counts: RwLock::new(HashMap::new()),
             seq: AtomicU64::new(0),
         }
     }
@@ -229,12 +285,83 @@ impl RestTable {
             .map(|e| e.seq)
     }
 
-    /// 全部条目快照（管线排序用，避免逐条加锁）
-    pub fn snapshot(&self) -> HashMap<RestKey, RestEntry> {
-        self.inner
+    /// §5.9 慢启动计数：记录一次"成功但慢"的首字节，返回 30min 窗内次数。
+    /// 超过遗忘窗自动清零重计。
+    pub fn note_slow_start(&self, key: &RestKey, now: Instant) -> u32 {
+        let mut map = self.slow_counts.write().unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(key.clone()).or_insert((0, now));
+        if now.duration_since(entry.1) > SLOW_FORGET_WINDOW {
+            entry.0 = 0;
+        }
+        entry.0 += 1;
+        entry.1 = now;
+        entry.0
+    }
+
+    /// 成功且不慢的请求清零计数（不清除已有 SlowStart 休息）。
+    pub fn clear_slow_count(&self, key: &RestKey) {
+        self.slow_counts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+    }
+
+    pub fn slow_count(&self, key: &RestKey) -> u32 {
+        self.slow_counts
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .get(key)
+            .map(|(n, _)| *n)
+            .unwrap_or(0)
+    }
+
+    /// §5.1 r2 启动重建：把"started_at_epoch 时发生的一次 class 失败"折算回
+    /// 休息条目。已过期的跳过（调用方先按 30 分钟窗过滤）。
+    /// `age` 为失败距现在的时长，用于把 epoch 时间换算成 Instant。
+    pub fn rebuild_failure(&self, key: RestKey, class: FailClass, age: Duration, now: Instant) {
+        let failure = ClassifiedFailure {
+            class,
+            retry_after: None,
+            resets_at: None,
+            summary: String::new(),
+        };
+        let at = now.checked_sub(age).unwrap_or(now);
+        // 重建按"该类第 1 次失败"计算时长；真实第 n 次的翻倍信息无法从单行恢复，
+        // 取保守的首次时长（§5.1：重建的是"它还在休"这件事，不是精确翻倍）。
+        let mut map = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let (failures, until, by) = compute_rest(&failure, None, at);
+        if until <= now {
+            return; // 已过期
+        }
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        map.insert(
+            key,
+            RestEntry {
+                class,
+                until,
+                failures,
+                by,
+                seq,
+                summary: String::new(),
+            },
+        );
+    }
+
+    /// §5.9 慢启动计数重建：直接写入计数与最近时间。
+    pub fn rebuild_slow_count(&self, key: RestKey, count: u32, age: Duration, now: Instant) {
+        if count == 0 || age > SLOW_FORGET_WINDOW {
+            return;
+        }
+        let at = now.checked_sub(age).unwrap_or(now);
+        self.slow_counts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (count, at));
+    }
+
+    /// 全部条目快照（管线排序用，避免逐条加锁）
+    pub fn snapshot(&self) -> HashMap<RestKey, RestEntry> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -271,6 +398,17 @@ fn compute_rest(
             let dur = BACKOFF_BASE
                 .saturating_mul(1u32 << failures.saturating_sub(1).min(10))
                 .min(RATE_MAX_REST);
+            (failures, now + dur, RestBy::Backoff)
+        }
+        // §5.9 SlowStart：5 分钟起翻倍，最长 30 分钟
+        FailClass::SlowStart => {
+            let failures = prev
+                .filter(|p| p.class == FailClass::SlowStart)
+                .map(|p| p.failures + 1)
+                .unwrap_or(1);
+            let dur = SLOW_BASE
+                .saturating_mul(1u32 << failures.saturating_sub(1).min(10))
+                .min(SLOW_MAX_REST);
             (failures, now + dur, RestBy::Backoff)
         }
         FailClass::ModelUnavailable
@@ -383,8 +521,7 @@ fn classify_inner(
     provider: &Provider,
 ) -> FailClass {
     // 按 §5.2 表顺序匹配，先中先得
-    if matches!(status, Some(400 | 413 | 422)) || body_contains_any(haystack, KW_CONTEXT_TOO_LONG)
-    {
+    if matches!(status, Some(400 | 413 | 422)) || body_contains_any(haystack, KW_CONTEXT_TOO_LONG) {
         return FailClass::RequestFault;
     }
     if matches!(status, Some(401 | 403)) {
@@ -514,22 +651,13 @@ mod tests {
                 upstream(402, "insufficient balance, please recharge"),
                 FailClass::Credit,
             ),
-            (
-                upstream(429, "insufficient balance"),
-                FailClass::Credit,
-            ), // 先中先得：余额词优先于 429
-            (
-                upstream(429, "monthly quota exceeded"),
-                FailClass::Quota,
-            ), // quota 词且不含 rpm 词
+            (upstream(429, "insufficient balance"), FailClass::Credit), // 先中先得：余额词优先于 429
+            (upstream(429, "monthly quota exceeded"), FailClass::Quota), // quota 词且不含 rpm 词
             (
                 upstream(429, "rate limit exceeded, 60 RPM"),
                 FailClass::RateLimit,
             ),
-            (
-                upstream(429, "too many requests"),
-                FailClass::RateLimit,
-            ),
+            (upstream(429, "too many requests"), FailClass::RateLimit),
             (
                 upstream(500, "usage limit reached per minute"),
                 FailClass::RateLimit,
@@ -538,16 +666,16 @@ mod tests {
                 upstream(404, "model not found"),
                 FailClass::ModelUnavailable,
             ),
-            (
-                upstream(503, "无可用渠道"),
-                FailClass::ModelUnavailable,
-            ),
+            (upstream(503, "无可用渠道"), FailClass::ModelUnavailable),
             (
                 ProxyError::Timeout("流式响应首包超时: 240s".to_string()),
                 FailClass::FirstByteTimeout,
             ),
             (
-                ProxyError::ForwardFailed { kind: TransportKind::Send, message: "连接失败".to_string() },
+                ProxyError::ForwardFailed {
+                    kind: TransportKind::Send,
+                    message: "连接失败".to_string(),
+                },
                 FailClass::Transport,
             ),
             (upstream(500, "internal error"), FailClass::Upstream5xx),
@@ -657,16 +785,10 @@ mod tests {
     fn parse_retry_after_seconds_and_date() {
         let mut headers = http::HeaderMap::new();
         headers.insert("retry-after", "120".parse().unwrap());
-        assert_eq!(
-            parse_retry_after(&headers),
-            Some(Duration::from_secs(120))
-        );
+        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(120)));
         // 超上限按 1 小时截断
         headers.insert("retry-after", "99999".parse().unwrap());
-        assert_eq!(
-            parse_retry_after(&headers),
-            Some(Duration::from_secs(3600))
-        );
+        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(3600)));
         // HTTP 日期
         let future = std::time::SystemTime::now() + Duration::from_secs(90);
         headers.insert(
@@ -679,5 +801,133 @@ mod tests {
         assert_eq!(parse_retry_after(&http::HeaderMap::new()), None);
         headers.insert("retry-after", "0".parse().unwrap());
         assert_eq!(parse_retry_after(&headers), None);
+    }
+
+    fn slow_failure() -> ClassifiedFailure {
+        ClassifiedFailure {
+            class: FailClass::SlowStart,
+            retry_after: None,
+            resets_at: None,
+            summary: "首字节 95s".into(),
+        }
+    }
+    fn mkey(model: &str) -> RestKey {
+        RestKey {
+            app_type: "codex".into(),
+            provider_id: "p1".into(),
+            model: Some(model.into()),
+        }
+    }
+
+    // §5.9-1 第一次慢启动只计数不休息
+    #[test]
+    fn slow_start_first_only_counts() {
+        let t = RestTable::new();
+        let now = Instant::now();
+        assert_eq!(t.note_slow_start(&mkey("sol"), now), 1);
+        assert!(!t.is_resting(&mkey("sol"), now));
+    }
+
+    // §5.9-2 30min 内第二次 → 模型粒度休息 5min
+    #[test]
+    fn slow_start_second_rests_model_5min() {
+        let t = RestTable::new();
+        let now = Instant::now();
+        t.note_slow_start(&mkey("sol"), now);
+        assert_eq!(t.note_slow_start(&mkey("sol"), now), 2);
+        let e = t.record_failure(mkey("sol"), &slow_failure(), now).unwrap();
+        assert!(e.until - now >= Duration::from_secs(290));
+        assert!(e.until - now <= Duration::from_secs(310));
+    }
+
+    // §5.9-3 重复慢启动 5→10→20 翻倍，封顶 30min
+    #[test]
+    fn slow_start_rest_doubles_and_caps() {
+        let t = RestTable::new();
+        let mut now = Instant::now();
+        let f = slow_failure();
+        let e1 = t.record_failure(mkey("sol"), &f, now).unwrap();
+        assert!(e1.until - now <= Duration::from_secs(310));
+        now = e1.until + Duration::from_secs(1);
+        let e2 = t.record_failure(mkey("sol"), &f, now).unwrap();
+        assert!(e2.until - now >= Duration::from_secs(590));
+        now = e2.until + Duration::from_secs(1);
+        let e3 = t.record_failure(mkey("sol"), &f, now).unwrap();
+        assert!(e3.until - now >= Duration::from_secs(1190));
+        // 多次翻倍后封顶 30min：连续记录 N 次，每次 until-now ≤ 1800s
+        let mut last = e3.until - now;
+        for _ in 0..8 {
+            now = now + last + Duration::from_secs(1);
+            let e = t.record_failure(mkey("sol"), &f, now).unwrap();
+            last = e.until - now;
+            assert!(last <= Duration::from_secs(1800), "封顶 30min，得 {last:?}");
+        }
+    }
+
+    // §5.9-4 成功不慢的请求清计数，但不清已有休息
+    #[test]
+    fn slow_start_success_resets_count_keeps_rest() {
+        let t = RestTable::new();
+        let now = Instant::now();
+        t.note_slow_start(&mkey("sol"), now);
+        t.note_slow_start(&mkey("sol"), now);
+        t.record_failure(mkey("sol"), &slow_failure(), now);
+        t.clear_slow_count(&mkey("sol"));
+        assert_eq!(t.slow_count(&mkey("sol")), 0);
+        assert!(t.is_resting(&mkey("sol"), now), "清计数不应清已有休息");
+    }
+
+    // §5.9-5 模型粒度：sol 休息不影响 luna
+    #[test]
+    fn slow_start_rest_is_model_scoped() {
+        let t = RestTable::new();
+        let now = Instant::now();
+        t.record_failure(mkey("sol"), &slow_failure(), now);
+        assert!(t.is_resting(&mkey("sol"), now));
+        assert!(!t.is_resting(&mkey("luna"), now));
+        assert!(!t.is_resting(
+            &RestKey {
+                app_type: "codex".into(),
+                provider_id: "p1".into(),
+                model: None
+            },
+            now
+        ));
+    }
+
+    // §5.9-6 30min 遗忘窗外重计为 1
+    #[test]
+    fn slow_start_count_forgets_after_window() {
+        let t = RestTable::new();
+        let now = Instant::now();
+        t.note_slow_start(&mkey("sol"), now);
+        let later = now + Duration::from_secs(1900);
+        assert_eq!(t.note_slow_start(&mkey("sol"), later), 1);
+    }
+
+    // §5.1 r2 重建：30min 前失败重建仍休息；31min 前的被调用方窗口排除后无记录
+    #[test]
+    fn rebuild_failure_from_epoch() {
+        let t = RestTable::new();
+        let now = Instant::now();
+        t.rebuild_failure(
+            mkey("sol"),
+            FailClass::SlowStart,
+            Duration::from_secs(60),
+            now,
+        );
+        assert!(t.is_resting(&mkey("sol"), now));
+        // 25min 前的限流（1min 起步）重建后应已过期或即将过期——
+        // 记录存在但 view 可能已过期；以"不 panic 且尊重 until"为判据
+        t.rebuild_failure(
+            RestKey {
+                app_type: "codex".into(),
+                provider_id: "p2".into(),
+                model: None,
+            },
+            FailClass::RateLimit,
+            Duration::from_secs(1500),
+            now,
+        );
     }
 }

@@ -109,7 +109,10 @@ mod tests {
 
     #[test]
     fn test_map_connection_error() {
-        let error = ProxyError::ForwardFailed { kind: TransportKind::Send, message: "Connection refused".to_string() };
+        let error = ProxyError::ForwardFailed {
+            kind: TransportKind::Send,
+            message: "Connection refused".to_string(),
+        };
         assert_eq!(map_proxy_error_to_status(&error), 502);
     }
 

@@ -14,6 +14,23 @@ use std::time::{Duration, Instant};
 
 /// 首字节衰减平均的半衰期
 const FIRST_BYTE_HALF_LIFE: Duration = Duration::from_secs(3600);
+/// 慢档绝对阈值：首字节 > 90s 即慢（§5.9/§8.2 共用，D8）
+pub const SLOW_ABS_MS: f64 = 90_000.0;
+/// 慢档相对阈值：> 同模型最快可用线路 3 倍且 > 30s
+pub const SLOW_REL_FACTOR: f64 = 3.0;
+pub const SLOW_REL_FLOOR_MS: f64 = 30_000.0;
+
+/// §5.9/§8.2 共用的慢档判定（D8：两处共用一个函数）。
+/// `sample_ms` 为线路本次/衰减均值，`fastest_ms` 为同模型最快可用线路的均值。
+pub fn is_slow(sample_ms: f64, fastest_ms: Option<f64>) -> bool {
+    if sample_ms > SLOW_ABS_MS {
+        return true;
+    }
+    match fastest_ms {
+        Some(f) => sample_ms > SLOW_REL_FACTOR * f && sample_ms > SLOW_REL_FLOOR_MS,
+        None => false,
+    }
+}
 /// 余额读数有效期
 const BALANCE_STALE_AFTER_SECS: i64 = 30 * 60;
 /// 分组倍率读数有效期
@@ -55,8 +72,12 @@ pub struct LaneSignals {
 }
 
 pub struct RouteSignals {
-    /// provider_id -> (ewma_ms, last_update)
-    first_byte: RwLock<HashMap<String, (f64, Instant)>>,
+    /// (provider_id, model) -> (ewma_ms, last_update)
+    /// r2：按线路+实际发出的模型统计，luna 9s 与 sol 200s 不混均。
+    first_byte: RwLock<HashMap<(String, String), (f64, Instant)>>,
+    /// 主动测速样本（独立于真实请求 EWMA，不混入）：
+    /// (provider_id, model) -> (ewma_ms, last_update)
+    probe_first_byte: RwLock<HashMap<(String, String), (f64, Instant)>>,
     /// 探测游标：每 20 个请求提一条未测线路（§8.2）
     explore_counters: RwLock<HashMap<String, u64>>,
 }
@@ -71,57 +92,127 @@ impl RouteSignals {
     pub fn new() -> Self {
         Self {
             first_byte: RwLock::new(HashMap::new()),
+            probe_first_byte: RwLock::new(HashMap::new()),
             explore_counters: RwLock::new(HashMap::new()),
         }
     }
 
     /// 成功尝试结束：fold 新样本进衰减平均。
     /// ewma = (old * w + sample) / (w + 1)，w = 0.5^(dt/半衰期)。
-    pub fn record_first_byte(&self, provider_id: &str, ms: u64) {
+    /// B1：第一个样本直接作为初值，不再被 (0+ms)/2 折半。
+    pub fn record_first_byte(&self, provider_id: &str, model: &str, ms: u64) {
         let mut map = self.first_byte.write().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        let entry = map.entry(provider_id.to_string()).or_insert((0.0, now));
-        let dt = now.duration_since(entry.1).as_secs_f64();
-        let w = 0.5f64.powf(dt / FIRST_BYTE_HALF_LIFE.as_secs_f64());
-        entry.0 = (entry.0 * w + ms as f64) / (w + 1.0);
-        entry.1 = now;
+        let key = (provider_id.to_string(), model.to_string());
+        match map.get_mut(&key) {
+            None => {
+                map.insert(key, (ms as f64, now));
+            }
+            Some(entry) => {
+                let dt = now.duration_since(entry.1).as_secs_f64();
+                let w = 0.5f64.powf(dt / FIRST_BYTE_HALF_LIFE.as_secs_f64());
+                entry.0 = (entry.0 * w + ms as f64) / (w + 1.0);
+                entry.1 = now;
+            }
+        }
+    }
+
+    /// 主动测速样本：与真实请求 EWMA 分离存放，仅用于恢复判断与相对排序。
+    pub fn record_probe_first_byte(&self, provider_id: &str, model: &str, ms: u64) {
+        let mut map = self
+            .probe_first_byte
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let key = (provider_id.to_string(), model.to_string());
+        match map.get_mut(&key) {
+            None => {
+                map.insert(key, (ms as f64, now));
+            }
+            Some(entry) => {
+                let dt = now.duration_since(entry.1).as_secs_f64();
+                let w = 0.5f64.powf(dt / FIRST_BYTE_HALF_LIFE.as_secs_f64());
+                entry.0 = (entry.0 * w + ms as f64) / (w + 1.0);
+                entry.1 = now;
+            }
+        }
+    }
+
+    /// 测速样本均值（None = 无）。
+    pub fn probe_first_byte_avg(&self, provider_id: &str, model: &str) -> Option<f64> {
+        self.probe_first_byte
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(provider_id.to_string(), model.to_string()))
+            .map(|(avg, _)| *avg)
     }
 
     /// 启动重建：按时间正序 fold 近 24h 的成功样本。
-    /// `rows`: (provider_id, first_token_ms, started_at_epoch) 升序。
-    pub fn rebuild_first_byte(&self, rows: &[(String, i64, i64)]) {
+    /// `rows`: (provider_id, model, first_token_ms, started_at_epoch) 升序。
+    /// r2：首包超时的尝试也传入（其 ms 即超时时长），一并计入。
+    pub fn rebuild_first_byte(&self, rows: &[(String, String, i64, i64)]) {
         let mut map = self.first_byte.write().unwrap_or_else(|e| e.into_inner());
-        // 用"时间差权重"近似衰减：样本越旧权重越小（w = 0.5^(age/half_life)）
         let now_epoch = chrono::Utc::now().timestamp();
-        let mut acc: HashMap<String, (f64, f64)> = HashMap::new(); // pid -> (加权值和, 权重和)
-        for (pid, ms, ts) in rows {
+        let mut acc: HashMap<(String, String), (f64, f64)> = HashMap::new();
+        for (pid, model, ms, ts) in rows {
             let age = (now_epoch - ts).max(0) as f64;
             let w = 0.5f64.powf(age / FIRST_BYTE_HALF_LIFE.as_secs_f64());
-            let e = acc.entry(pid.clone()).or_default();
+            let e = acc.entry((pid.clone(), model.clone())).or_default();
             e.0 += *ms as f64 * w;
             e.1 += w;
         }
         let now = Instant::now();
-        for (pid, (sum, weight)) in acc {
+        for (key, (sum, weight)) in acc {
             if weight > 0.0 {
-                map.insert(pid, (sum / weight, now));
+                map.insert(key, (sum / weight, now));
             }
         }
     }
 
     /// 当前衰减平均（ms）；None = 无测量值。
-    pub fn first_byte_avg(&self, provider_id: &str) -> Option<f64> {
+    pub fn first_byte_avg(&self, provider_id: &str, model: &str) -> Option<f64> {
         self.first_byte
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(provider_id)
+            .get(&(provider_id.to_string(), model.to_string()))
             .map(|(avg, _)| *avg)
+    }
+
+    /// 给定候选集合内、该模型有真实测量值的最快均值（§5.9/§8.2 相对阈值用）。
+    pub fn fastest_avg_for_model<'a>(
+        &self,
+        model: &str,
+        lanes: impl Iterator<Item = &'a str>,
+    ) -> Option<f64> {
+        let map = self.first_byte.read().unwrap_or_else(|e| e.into_inner());
+        let vals: Vec<f64> = lanes
+            .filter_map(|pid| map.get(&(pid.to_string(), model.to_string())))
+            .map(|(avg, _)| *avg)
+            .collect();
+        if vals.is_empty() {
+            // 空集合=不限候选：取该模型所有线路读数的最快值
+            return map
+                .iter()
+                .filter(|((_, m), _)| m == model)
+                .map(|(_, (avg, _))| *avg)
+                .reduce(f64::min);
+        }
+        vals.into_iter().reduce(f64::min)
+    }
+
+    /// 排序用的有效首字节：真实测量优先，测速样本兜底（未知档相对排序）。
+    pub fn effective_first_byte(&self, provider_id: &str, model: &str) -> Option<f64> {
+        self.first_byte_avg(provider_id, model)
+            .or_else(|| self.probe_first_byte_avg(provider_id, model))
     }
 
     /// §8.2 探测游标：返回本次请求是否应该探测一条未测线路
     ///（每 20 个请求一次）。
     pub fn should_explore(&self, app_type: &str) -> bool {
-        let mut counters = self.explore_counters.write().unwrap_or_else(|e| e.into_inner());
+        let mut counters = self
+            .explore_counters
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         let c = counters.entry(app_type.to_string()).or_insert(0);
         *c = c.wrapping_add(1);
         *c % 20 == 0
@@ -150,11 +241,15 @@ impl RouteSignals {
     }
 
     /// `relay_list_groups` 成功后：倍率 + 获取时间落 settings（§8.1）。
-    pub fn persist_group_ratios(db: &crate::database::Database, groups: &[crate::relay::RelayGroup]) {
+    pub fn persist_group_ratios(
+        db: &crate::database::Database,
+        groups: &[crate::relay::RelayGroup],
+    ) {
         let now = chrono::Utc::now().timestamp();
         for g in groups {
             if let Some(ratio) = g.ratio {
-                let _ = db.set_setting(&format!("relay_group_ratio:{}", g.name), &ratio.to_string());
+                let _ =
+                    db.set_setting(&format!("relay_group_ratio:{}", g.name), &ratio.to_string());
                 let _ = db.set_setting(
                     &format!("relay_group_ratio_at:{}", g.name),
                     &now.to_string(),
@@ -225,10 +320,7 @@ impl RouteSignals {
                 })
                 .collect();
             tiers.sort_by_key(|(_, reset)| *reset);
-            let max_util = tiers
-                .iter()
-                .map(|(u, _)| *u)
-                .fold(0.0f64, f64::max);
+            let max_util = tiers.iter().map(|(u, _)| *u).fold(0.0f64, f64::max);
             let band = if max_util >= 98.0 {
                 SmartBand::Depleted
             } else if max_util >= 90.0 {
@@ -241,7 +333,16 @@ impl RouteSignals {
             resets.dedup();
             let windows = resets
                 .last()
-                .map(|max| (*max, if resets.len() > 1 { resets.get(resets.len() - 2).copied() } else { None }))
+                .map(|max| {
+                    (
+                        *max,
+                        if resets.len() > 1 {
+                            resets.get(resets.len() - 2).copied()
+                        } else {
+                            None
+                        },
+                    )
+                })
                 .unwrap_or((i64::MAX, None));
             Some((band, windows))
         })?
@@ -260,3 +361,77 @@ pub fn first_byte_faster(a: f64, b: f64) -> bool {
     a < b * 0.8
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_sample_not_halved() {
+        let s = RouteSignals::new();
+        s.record_first_byte("p1", "m1", 200_000);
+        let avg = s.first_byte_avg("p1", "m1").unwrap();
+        assert!(
+            (avg - 200_000.0).abs() < 1.0,
+            "首个样本应原值进入均值，得 {avg}"
+        );
+    }
+
+    #[test]
+    fn signals_keyed_by_lane_and_model() {
+        let s = RouteSignals::new();
+        s.record_first_byte("p1", "m1", 5_000);
+        s.record_first_byte("p1", "m2", 50_000);
+        assert!((s.first_byte_avg("p1", "m1").unwrap() - 5_000.0).abs() < 1.0);
+        assert!((s.first_byte_avg("p1", "m2").unwrap() - 50_000.0).abs() < 1.0);
+        assert!(s.first_byte_avg("p1", "m3").is_none());
+    }
+
+    #[test]
+    fn probe_ewma_separate_from_real() {
+        let s = RouteSignals::new();
+        s.record_probe_first_byte("p1", "m1", 3_000);
+        assert!(s.first_byte_avg("p1", "m1").is_none());
+        assert_eq!(s.probe_first_byte_avg("p1", "m1"), Some(3_000.0));
+        // effective_first_byte 用探测读数兜底
+        assert_eq!(s.effective_first_byte("p1", "m1"), Some(3_000.0));
+    }
+
+    #[test]
+    fn is_slow_thresholds() {
+        // 绝对阈值：>90s 即慢
+        assert!(is_slow(90_001.0, None));
+        assert!(!is_slow(89_000.0, None));
+        // 相对阈值：>3× 最快 且 >30s
+        assert!(is_slow(31_000.0, Some(10_000.0)));
+        assert!(!is_slow(29_000.0, Some(10_000.0)));
+        // 最快 3s → 3×=9s 但未超 30s 下限 → 不算慢
+        assert!(!is_slow(9_500.0, Some(3_000.0)));
+    }
+
+    #[test]
+    fn rebuild_includes_timeout_samples() {
+        // 重建行按 (provider, model, ms, ts)；超时样本已按 240s 进 DAO 查询结果
+        let now = chrono::Utc::now().timestamp();
+        let s = RouteSignals::new();
+        s.rebuild_first_byte(&[("p1".into(), "m1".into(), 240_000, now)]);
+        let avg = s.first_byte_avg("p1", "m1").unwrap();
+        assert!((avg - 240_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn fastest_avg_for_model_empty_lanes_returns_global() {
+        let s = RouteSignals::new();
+        s.record_first_byte("p1", "m1", 80_000);
+        s.record_first_byte("p2", "m1", 10_000);
+        s.record_first_byte("p3", "m2", 1_000);
+        assert_eq!(
+            s.fastest_avg_for_model("m1", std::iter::empty()),
+            Some(10_000.0)
+        );
+        // 给定候选集合时只在集合内取
+        assert_eq!(
+            s.fastest_avg_for_model("m1", ["p1"].iter().copied()),
+            Some(80_000.0)
+        );
+    }
+}

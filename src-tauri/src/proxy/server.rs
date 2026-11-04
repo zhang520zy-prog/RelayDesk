@@ -80,6 +80,8 @@ impl ProxyServer {
         });
         // 创建故障转移切换管理器
         let failover_manager = Arc::new(FailoverSwitchManager::new(db.clone()));
+        // §5.1 r2 主动测速：休息/慢档线路后台极小流式探测
+        crate::proxy::probe::ProbeRunner::spawn(provider_router.clone(), db.clone());
 
         let state = ProxyState {
             db,

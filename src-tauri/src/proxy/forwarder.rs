@@ -3,7 +3,6 @@
 //! 负责将请求转发到上游Provider，支持故障转移
 
 use super::handler_context::AttemptRecord;
-use std::time::Duration;
 use super::hyper_client::{ProxyResponse, MAX_RESPONSE_BODY_BYTES};
 use super::{
     body_filter::filter_private_params_with_whitelist,
@@ -37,6 +36,7 @@ use futures::StreamExt;
 use http::Extensions;
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 
@@ -416,18 +416,59 @@ impl RequestForwarder {
                 record.status_code = Some(response.status().as_u16());
                 // §8.1 首字节信号：流式场景 first_token 在更下游才测到，
                 // 用上游响应头到达时间（latency_ms）作测量值
+                let fb_ms = record.first_token_ms.unwrap_or(latency_ms);
                 self.router
                     .route_signals
-                    .record_first_byte(&provider.id, record.first_token_ms.unwrap_or(latency_ms));
+                    .record_first_byte(&provider.id, &record.model, fb_ms);
+                // §5.9 慢启动：成功但首字节超慢档阈值→计数；
+                // 30min 内第 2 次→该线路+模型休息（5min 翻倍 ≤30min）。
+                // 成功且不慢→清零计数（不清除已有 SlowStart 休息）。
+                {
+                    use super::rest::{ClassifiedFailure, FailClass, RestKey};
+                    let slow_key = RestKey {
+                        app_type: app_type.as_str().to_string(),
+                        provider_id: provider.id.clone(),
+                        model: Some(record.model.clone()),
+                    };
+                    // 同模型全量最快读数（近似"候选中最快"：有读数的
+                    // 即近 24h 服务过该模型的线路）
+                    let fastest = self
+                        .router
+                        .route_signals
+                        .fastest_avg_for_model(&record.model, std::iter::empty());
+                    let now = std::time::Instant::now();
+                    if super::route_signals::is_slow(fb_ms as f64, fastest) {
+                        let n = self.router.rest_table.note_slow_start(&slow_key, now);
+                        if n >= 2 {
+                            self.router.rest_table.record_failure(
+                                slow_key,
+                                &ClassifiedFailure {
+                                    class: FailClass::SlowStart,
+                                    retry_after: None,
+                                    resets_at: None,
+                                    summary: format!("首字节 {:.0}s", fb_ms as f64 / 1000.0),
+                                },
+                                now,
+                            );
+                        }
+                    } else {
+                        self.router.rest_table.clear_slow_count(&slow_key);
+                    }
+                }
             }
             Err(e) => {
-                record.status_code =
-                    Some(crate::proxy::error_mapper::map_proxy_error_to_status(e));
-                record.error_class = Some(attempt_error_class(e).to_string());
+                record.status_code = Some(crate::proxy::error_mapper::map_proxy_error_to_status(e));
+                // 第 2 轮 L6：写 §5.2 类别名（与休息引擎同口径），
+                // 休息表启动重建依赖这个值解析类别。
+                record.error_class = Some(
+                    super::rest::classify_failure(e, provider)
+                        .class
+                        .name()
+                        .to_string(),
+                );
                 // 摘要截 180 字符与现有日志口径一致；错误串不含凭据/请求体
                 let summary = e.to_string();
-                record.error_summary =
-                    Some(summary.chars().take(180).collect::<String>());
+                record.error_summary = Some(summary.chars().take(180).collect::<String>());
             }
         }
         self.push_attempt(record);
@@ -456,16 +497,56 @@ impl RequestForwarder {
         app_type: &str,
         used_half_open_permit: bool,
     ) {
-        // 成功即解除该线路的休息状态（§5.1 clear-on-success）
-        self.router.rest_table.clear(&super::rest::RestKey {
-            app_type: app_type.to_string(),
-            provider_id: provider_id.to_string(),
-            model: None,
-        });
+        // 成功即解除该线路的休息状态（§5.1 clear-on-success）；
+        // 模型粒度条目保留到自然过期（§5.9：不清除已有 SlowStart 休息），
+        // 但成功本身证明线路活着——同模型的非 SlowStart 休息一并清。
+        {
+            let lane_key = super::rest::RestKey {
+                app_type: app_type.to_string(),
+                provider_id: provider_id.to_string(),
+                model: None,
+            };
+            self.router.rest_table.clear(&lane_key);
+            // 同模型的非 SlowStart 条目（如 ModelUnavailable）随成功清除
+            let last_model = self
+                .attempt_records
+                .lock()
+                .ok()
+                .and_then(|recs| recs.last().map(|r| r.model.clone()));
+            if let Some(model) = last_model {
+                let now = std::time::Instant::now();
+                for key in self.router.rest_table.snapshot().keys() {
+                    if key.app_type == app_type
+                        && key.provider_id == provider_id
+                        && key.model.as_deref() == Some(model.as_str())
+                    {
+                        let is_slow_rest = self
+                            .router
+                            .rest_table
+                            .view(key, now)
+                            .is_some_and(|v| v.class == super::rest::FailClass::SlowStart);
+                        if !is_slow_rest {
+                            self.router.rest_table.clear(key);
+                        }
+                    }
+                }
+            }
+        }
 
         // §7 亲和：记录本次会话命中的线路（下轮粘住，保住上游缓存）
+        // r2/D10：本请求前面有失败尝试、本线路接管成功→
+        // 写 taken_over，下一轮无视缓存门槛仍粘住。
         if let Some(key) = &self.conv_key {
-            self.router.affinity.record_success(key, provider_id);
+            let had_failure = self
+                .attempt_records
+                .lock()
+                .map(|recs| recs.iter().any(|r| r.outcome == "failure"))
+                .unwrap_or(false);
+            if had_failure {
+                self.router.affinity.record_takeover(key, provider_id);
+            } else {
+                self.router.affinity.record_success(key, provider_id);
+            }
         }
         if used_half_open_permit {
             if let Err(e) = self
@@ -715,8 +796,7 @@ impl RequestForwarder {
                 && matches!(
                     candidate_state,
                     crate::proxy::provider_router::CandidateState::Probe
-                )
-            {
+                ) {
                 remaining_budget.min(Duration::from_secs(60))
             } else {
                 remaining_budget
@@ -1308,9 +1388,10 @@ impl RequestForwarder {
                             // §5.6：只有建连/TLS 失败才计入自动代理降级；
                             // 首包超时、空闲超时、上游 5xx 说明代理通路无恙。
                             if counts_for_auto_demote(&e) {
-                                super::http_client::note_transport_failure(
-                                    upstream_probe_target(adapter.as_ref(), provider),
-                                );
+                                super::http_client::note_transport_failure(upstream_probe_target(
+                                    adapter.as_ref(),
+                                    provider,
+                                ));
                                 // 降级标记在内存里，重启即丢；落盘冷却期让下次
                                 // 启动直接绕开坏代理跳（幂等覆写，代价可忽略）。
                                 if super::http_client::auto_proxy_demoted() {
@@ -1322,29 +1403,40 @@ impl RequestForwarder {
 
                             // §5.2/5.3：分类失败写休息表；熔断器只收建连类失败，
                             // 其他类别写休息表 + neutral 释放（不重复计数）。
-                            let classified =
-                                super::rest::classify_failure(&e, provider);
+                            let classified = super::rest::classify_failure(&e, provider);
                             if self.router.rest_engine_enabled() {
+                                // §9.1/D9：ModelUnavailable 按模型粒度休息；
+                                // 其余类别（含 FirstByteTimeout）按整条线路。
+                                let rest_model = if matches!(
+                                    classified.class,
+                                    super::rest::FailClass::ModelUnavailable
+                                ) {
+                                    provider_body
+                                        .get("model")
+                                        .and_then(|m| m.as_str())
+                                        .map(|m| m.to_string())
+                                } else {
+                                    None
+                                };
                                 self.router.rest_table.record_failure(
                                     super::rest::RestKey {
                                         app_type: app_type_str.to_string(),
                                         provider_id: provider.id.clone(),
-                                        model: None,
+                                        model: rest_model,
                                     },
                                     &classified,
                                     std::time::Instant::now(),
                                 );
                             }
-                            let is_connect_failure = matches!(
-                                classified.class,
-                                super::rest::FailClass::Transport
-                            ) && matches!(
-                                e,
-                                ProxyError::ForwardFailed {
-                                    kind: TransportKind::Connect | TransportKind::Tls,
-                                    ..
-                                }
-                            );
+                            let is_connect_failure =
+                                matches!(classified.class, super::rest::FailClass::Transport)
+                                    && matches!(
+                                        e,
+                                        ProxyError::ForwardFailed {
+                                            kind: TransportKind::Connect | TransportKind::Tls,
+                                            ..
+                                        }
+                                    );
                             if is_connect_failure {
                                 let _ = self
                                     .router
@@ -2743,8 +2835,9 @@ impl RequestForwarder {
         } else {
             // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
             // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
-            let uri: http::Uri = url.parse().map_err(|e| {
-                ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Invalid upstream URL ({target_for_log}): {e}") }
+            let uri: http::Uri = url.parse().map_err(|e| ProxyError::ForwardFailed {
+                kind: TransportKind::Send,
+                message: format!("Invalid upstream URL ({target_for_log}): {e}"),
             })?;
             super::hyper_client::send_request(
                 uri,
@@ -2964,15 +3057,15 @@ impl RequestForwarder {
                         return Ok(ProxyResponse::streamed(status, headers, replay));
                     }
                 }
-                return Err(ProxyError::ForwardFailed { kind: TransportKind::Send, message: 
-                    "Responses stream ended before producing output or a terminal event"
+                return Err(ProxyError::ForwardFailed {
+                    kind: TransportKind::Send,
+                    message: "Responses stream ended before producing output or a terminal event"
                         .to_string(),
-                 });
+                });
             };
-            let chunk = chunk.map_err(|error| {
-                ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!(
-                    "Failed while validating Responses stream start: {error}"
-                ) }
+            let chunk = chunk.map_err(|error| ProxyError::ForwardFailed {
+                kind: TransportKind::Send,
+                message: format!("Failed while validating Responses stream start: {error}"),
             })?;
             crate::proxy::sse::append_utf8_safe(&mut parse_buffer, &mut utf8_remainder, &chunk);
             replay_chunks.push(chunk);
@@ -3029,13 +3122,16 @@ impl RequestForwarder {
             })?;
 
         let Some(first) = first else {
-            return Err(ProxyError::ForwardFailed { kind: TransportKind::Send, message: 
-                "流式响应在首包到达前结束".to_string(),
-             });
+            return Err(ProxyError::ForwardFailed {
+                kind: TransportKind::Send,
+                message: "流式响应在首包到达前结束".to_string(),
+            });
         };
 
-        let first =
-            first.map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Body, message: format!("读取流式响应首包失败: {e}") })?;
+        let first = first.map_err(|e| ProxyError::ForwardFailed {
+            kind: TransportKind::Body,
+            message: format!("读取流式响应首包失败: {e}"),
+        })?;
 
         let replay = futures::stream::once(async move { Ok(first) }).chain(stream);
         Ok(ProxyResponse::streamed(status, headers, replay))
@@ -3944,10 +4040,7 @@ fn parse_probe_target(base_url: &str) -> Option<(String, u16)> {
     if url.is_empty() {
         return None;
     }
-    let scheme_stripped = url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url);
+    let scheme_stripped = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     let authority = scheme_stripped.split('/').next()?;
     // 剥离可能的 userinfo（上游地址不预期有，但防御一下）
     let host_port = authority.rsplit('@').next()?;
@@ -3967,27 +4060,6 @@ fn parse_probe_target(base_url: &str) -> Option<(String, u16)> {
     }
     let default_port = if url.starts_with("http:") { 80 } else { 443 };
     Some((host_port.to_string(), default_port))
-}
-
-fn attempt_error_class(error: &ProxyError) -> &'static str {
-    match error {
-        ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => "timeout",
-        ProxyError::UpstreamError { status, .. } => {
-            if *status == 429 {
-                "rate_limit"
-            } else if *status == 401 || *status == 403 {
-                "auth"
-            } else {
-                "upstream_http"
-            }
-        }
-        ProxyError::ForwardFailed { .. } => "transport",
-        ProxyError::AllProvidersCircuitOpen | ProxyError::ProviderUnhealthy(_) => {
-            "circuit_open"
-        }
-        ProxyError::NoAvailableProvider | ProxyError::NoProvidersConfigured => "no_provider",
-        _ => "internal",
-    }
 }
 
 #[cfg(test)]
@@ -4016,7 +4088,10 @@ fn map_reqwest_send_error(error: reqwest::Error) -> ProxyError {
         ProxyError::Timeout(format!("上游请求超时: {}", error.without_url()))
     } else if error.is_body() || error.is_decode() {
         // 响应已开始但读 body/流失败——不是建连问题，不计自动降级
-        ProxyError::ForwardFailed { kind: TransportKind::Body, message: format!("上游响应读取失败: {}", error.without_url()) }
+        ProxyError::ForwardFailed {
+            kind: TransportKind::Body,
+            message: format!("上游响应读取失败: {}", error.without_url()),
+        }
     } else if error.is_connect() {
         // TLS 握手失败也走 is_connect；从错误链里再细分
         let kind = if is_tls_error(&error) {
@@ -4024,11 +4099,20 @@ fn map_reqwest_send_error(error: reqwest::Error) -> ProxyError {
         } else {
             TransportKind::Connect
         };
-        ProxyError::ForwardFailed { kind, message: format!("上游连接失败: {}", error.without_url()) }
+        ProxyError::ForwardFailed {
+            kind,
+            message: format!("上游连接失败: {}", error.without_url()),
+        }
     } else if error.is_request() {
-        ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("上游请求发送失败: {}", error.without_url()) }
+        ProxyError::ForwardFailed {
+            kind: TransportKind::Send,
+            message: format!("上游请求发送失败: {}", error.without_url()),
+        }
     } else {
-        ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("上游请求发送失败: {}", error.without_url()) }
+        ProxyError::ForwardFailed {
+            kind: TransportKind::Send,
+            message: format!("上游请求发送失败: {}", error.without_url()),
+        }
     }
 }
 
@@ -4345,8 +4429,8 @@ mod tests {
     }
     use super::*;
     use crate::database::Database;
-    use crate::AppError;
     use crate::provider::LocalProxyRequestOverrides;
+    use crate::AppError;
     use axum::http::header::{HeaderValue, ACCEPT};
     use axum::http::HeaderMap;
     use bytes::Bytes;
@@ -4526,9 +4610,7 @@ mod tests {
                     )
                     .expect("prepare");
                 let collected = stmt
-                    .query_map([], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                    })
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                     .expect("query")
                     .collect::<Result<Vec<_>, _>>()
                     .expect("collect");
@@ -4590,7 +4672,10 @@ mod tests {
 
     #[test]
     fn multi_provider_terminal_log_contains_last_error_summary() {
-        let error = ProxyError::ForwardFailed { kind: TransportKind::Send, message: "connection reset by peer".to_string() };
+        let error = ProxyError::ForwardFailed {
+            kind: TransportKind::Send,
+            message: "connection reset by peer".to_string(),
+        };
 
         let (code, message) =
             build_terminal_failure_log(2, 2, Some(&error)).expect("expected terminal log");
@@ -4810,7 +4895,12 @@ mod tests {
         );
 
         let prepared = forwarder
-            .prepare_success_response_for_failover(response, false, std::time::Duration::from_secs(60), std::time::Duration::from_secs(60))
+            .prepare_success_response_for_failover(
+                response,
+                false,
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_secs(60),
+            )
             .await
             .expect("response should be buffered");
 
@@ -4835,7 +4925,12 @@ mod tests {
         );
 
         let err = match forwarder
-            .prepare_success_response_for_failover(response, false, std::time::Duration::from_secs(60), std::time::Duration::from_secs(60))
+            .prepare_success_response_for_failover(
+                response,
+                false,
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_secs(60),
+            )
             .await
         {
             Ok(_) => panic!("body read errors should fail the attempt"),
@@ -4858,7 +4953,12 @@ mod tests {
         );
 
         let prepared = forwarder
-            .prepare_success_response_for_failover(response, true, std::time::Duration::from_secs(60), std::time::Duration::from_secs(60))
+            .prepare_success_response_for_failover(
+                response,
+                true,
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_secs(60),
+            )
             .await
             .expect("stream should be primed");
 
@@ -4883,7 +4983,12 @@ mod tests {
         );
 
         let err = match forwarder
-            .prepare_success_response_for_failover(response, true, std::time::Duration::from_secs(60), std::time::Duration::from_secs(60))
+            .prepare_success_response_for_failover(
+                response,
+                true,
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_secs(60),
+            )
             .await
         {
             Ok(_) => panic!("first chunk errors should fail the attempt"),
@@ -6268,12 +6373,14 @@ mod tests {
 
         let mut fwd = test_forwarder(Duration::from_secs(3), Duration::from_secs(3));
         fwd.max_attempts = 1;
-        let providers: Vec<(Provider, crate::proxy::provider_router::CandidateState)> = vec![
-            provider_with_base_url("lane-limited", format!("http://127.0.0.1:{port}")),
-        ]
-        .into_iter()
-        .map(|p| (p, crate::proxy::provider_router::CandidateState::Ready))
-        .collect();
+        let providers: Vec<(Provider, crate::proxy::provider_router::CandidateState)> =
+            vec![provider_with_base_url(
+                "lane-limited",
+                format!("http://127.0.0.1:{port}"),
+            )]
+            .into_iter()
+            .map(|p| (p, crate::proxy::provider_router::CandidateState::Ready))
+            .collect();
         let body = json!({
             "model": "claude-stub",
             "max_tokens": 8,
@@ -6323,10 +6430,7 @@ mod tests {
             assert!(!counts_for_auto_demote(&ProxyError::Timeout(
                 "流式响应首包超时".to_string()
             )));
-            assert!(!counts_for_auto_demote(&ProxyError::StreamIdleTimeout(
-                120
-            )));
+            assert!(!counts_for_auto_demote(&ProxyError::StreamIdleTimeout(120)));
         }
     }
-
 }

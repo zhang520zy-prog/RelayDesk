@@ -590,12 +590,20 @@ function AppRoutingCard({ app }: { app: string }) {
                       {t("firstByte", { ms: Math.round(c.firstByteMs) })}
                     </span>
                   )}
+                  {c.slow === true && (
+                    <span
+                      className="rd-route-live__row-stat rd-route-live__row-stat--bad"
+                      title={t("laneSlowHint")}
+                    >
+                      {t("laneSlow")}
+                    </span>
+                  )}
                   {c.groupRatio != null && (
                     <span
                       className="rd-route-live__row-stat"
                       title={t("groupRatioHint")}
                     >
-                      {t("groupRatio", { r: c.groupRatio })}
+                      {t("laneGroupRatio", { r: c.groupRatio })}
                     </span>
                   )}
                   {c.successRate != null && (

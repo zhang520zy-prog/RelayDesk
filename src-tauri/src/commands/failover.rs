@@ -399,10 +399,7 @@ pub async fn set_routing_strategy(
     strategy: String,
 ) -> Result<(), String> {
     require_failover_app(&app_type)?;
-    if !matches!(
-        strategy.as_str(),
-        "smart" | "order" | "rotate" | "weight"
-    ) {
+    if !matches!(strategy.as_str(), "smart" | "order" | "rotate" | "weight") {
         return Err(format!("未知路由策略: {strategy}"));
     }
     state
@@ -487,8 +484,6 @@ pub async fn unrest_provider(
     Ok(())
 }
 
-
-
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingViewRow {
@@ -523,6 +518,9 @@ pub struct RoutingViewRow {
     /// §8.5 分组倍率（relay 分组线路）；无读数为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_ratio: Option<f64>,
+    /// §5.9/§8.2 慢档标记：首字节超绝对阈值或 3× 同模型最快
+    #[serde(default)]
+    pub slow: bool,
     /// 该线路最后一次实际处理请求的时间戳（秒）；从未服务过为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<i64>,
@@ -662,14 +660,10 @@ pub async fn get_routing_view(
     if let Some(r) = &router {
         r.ensure_signals_rebuilt(&app_type);
     }
-    let resting: std::collections::HashMap<String, crate::proxy::rest::RestView> =
-        match &router {
-            Some(r) => r
-                .resting_provider_views(&app_type)
-                .into_iter()
-                .collect(),
-            None => Default::default(),
-        };
+    let resting: std::collections::HashMap<String, crate::proxy::rest::RestView> = match &router {
+        Some(r) => r.resting_provider_views(&app_type).into_iter().collect(),
+        None => Default::default(),
+    };
 
     // 分组行的成员名解析需要整表
     let all_providers = state.db.get_all_providers(&app_type).unwrap_or_default();
@@ -728,13 +722,33 @@ pub async fn get_routing_view(
             pool_members,
             pool_models,
             pool_strategy,
+            // r2/§8.5：首字节按"本次查看的模型"显示——
+            // 取该应用最近一次尝试的模型作为查看口径
             first_byte_ms: router
                 .as_ref()
-                .and_then(|r| r.route_signals.first_byte_avg(&pid))
+                .and_then(|r| {
+                    r.route_signals.first_byte_avg(
+                        &pid,
+                        state
+                            .db
+                            .latest_attempt_model(&app_type)
+                            .as_deref()
+                            .unwrap_or(""),
+                    )
+                })
                 .map(|v| v.round() as u64),
-            group_ratio: crate::proxy::route_signals::RouteSignals::group_ratio(
-                &state.db, &pid,
-            ),
+            slow: router
+                .as_ref()
+                .and_then(|r| {
+                    let model = state.db.latest_attempt_model(&app_type)?;
+                    let avg = r.route_signals.first_byte_avg(&pid, &model)?;
+                    let fastest = r
+                        .route_signals
+                        .fastest_avg_for_model(&model, std::iter::empty());
+                    Some(crate::proxy::route_signals::is_slow(avg, fastest))
+                })
+                .unwrap_or(false),
+            group_ratio: crate::proxy::route_signals::RouteSignals::group_ratio(&state.db, &pid),
             last_used_at: last_used.get(&pid).copied(),
             in_flight: false,
             in_flight_names: Vec::new(),
@@ -786,7 +800,7 @@ pub async fn get_routing_view(
         let mut ok_n = 0u64;
         for id in &member_ids {
             if let Some(s) = stats.iter().find(|s| s.provider_id == *id) {
-                let n = s.request_count.max(0) as u64;
+                let n = s.request_count;
                 lat_weighted = lat_weighted.saturating_add(s.avg_latency_ms.saturating_mul(n));
                 lat_n += n;
                 if n > 0 {
@@ -876,9 +890,7 @@ pub async fn get_routing_view(
 
     let auto_proxy_bypass_until = state
         .db
-        .get_setting(
-            crate::proxy::provider_router::ProviderRouter::AUTO_PROXY_BYPASS_KEY,
-        )
+        .get_setting(crate::proxy::provider_router::ProviderRouter::AUTO_PROXY_BYPASS_KEY)
         .ok()
         .flatten()
         .and_then(|v| v.parse::<i64>().ok())

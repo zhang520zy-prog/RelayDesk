@@ -75,10 +75,10 @@ impl UsageCache {
         provider_id: &str,
         f: impl FnOnce(&UsageResult) -> R,
     ) -> Option<R> {
-        self.script
-            .read()
-            .ok()
-            .and_then(|r| r.get(&(app_type.clone(), provider_id.to_string())).map(|(res, _)| f(res)))
+        self.script.read().ok().and_then(|r| {
+            r.get(&(app_type.clone(), provider_id.to_string()))
+                .map(|(res, _)| f(res))
+        })
     }
 
     /// 同 `with_script`，闭包额外拿到获取时间（epoch 秒，§8.1 新鲜度判定）。
@@ -88,13 +88,10 @@ impl UsageCache {
         provider_id: &str,
         f: impl FnOnce(&UsageResult, i64) -> R,
     ) -> Option<R> {
-        self.script
-            .read()
-            .ok()
-            .and_then(|r| {
-                r.get(&(app_type.clone(), provider_id.to_string()))
-                    .map(|(res, at)| f(res, *at))
-            })
+        self.script.read().ok().and_then(|r| {
+            r.get(&(app_type.clone(), provider_id.to_string()))
+                .map(|(res, at)| f(res, *at))
+        })
     }
 
     pub fn invalidate_script(&self, app_type: &AppType, provider_id: &str) {

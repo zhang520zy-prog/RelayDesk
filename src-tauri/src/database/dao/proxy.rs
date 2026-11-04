@@ -979,28 +979,124 @@ impl Database {
     /// 批量写入一次请求的逐次尝试记录。失败不阻断请求链路（调用方只记 warn）。
     /// §8.1 启动重建：近 24h 成功尝试的首字节样本（升序）。
     /// 返回 (provider_id, first_token_ms, started_at)。
+    /// §8.1 r2：返回 (provider_id, model, first_byte_ms, started_at)
     pub fn attempt_first_byte_samples(
         &self,
         app_type: &str,
         since_epoch: i64,
-    ) -> Result<Vec<(String, i64, i64)>, AppError> {
+    ) -> Result<Vec<(String, String, i64, i64)>, AppError> {
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
             .prepare(
-                // §8.1 偏差修复：流式 first_token_ms 恒空——用 latency_ms
-                //（上游响应头到达时间）作测量值，否则重启后信号全丢
-                "SELECT provider_id, COALESCE(first_token_ms, latency_ms), started_at
+                // §8.1 r2：按 (线路, 模型) 返回；流式 first_token_ms 恒空时
+                // 用 latency_ms（上游响应头到达时间）作测量值。
+                // r2：首包超时的尝试也计入——按"首字节=超时时长"计，
+                // 被掐断的线路并不比它的实际首字节更快。
+                "SELECT provider_id, model, COALESCE(first_token_ms, latency_ms), started_at
                  FROM proxy_attempt_logs
-                 WHERE app_type = ? AND outcome = 'success' AND started_at >= ?
+                 WHERE app_type = ? AND started_at >= ?
+                   AND (outcome = 'success'
+                        OR (outcome = 'failure' AND error_class IN
+                            ('FirstByteTimeout','first_byte_timeout','timeout')))
                  ORDER BY started_at",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
         let rows = stmt
             .query_map(rusqlite::params![app_type, since_epoch], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(rows.flatten().collect())
+    }
+
+    /// §8.5 r2：该应用最近一次尝试的模型（路由页"本次查看的模型"口径）
+    pub fn latest_attempt_model(&self, app_type: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT model FROM proxy_attempt_logs WHERE app_type = ?
+             ORDER BY started_at DESC LIMIT 1",
+            rusqlite::params![app_type],
+            |r| r.get(0),
+        )
+        .ok()
+    }
+
+    /// §5.1 r2 休息表重建：最近 N 秒的尝试记录
+    /// (provider_id, model, outcome, error_class, started_at) 升序。
+    #[allow(clippy::type_complexity)]
+    pub fn attempt_rest_rebuild_rows(
+        &self,
+        app_type: &str,
+        since_epoch: i64,
+    ) -> Result<Vec<(String, String, String, Option<String>, i64)>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT provider_id, model, outcome, error_class, started_at
+                 FROM proxy_attempt_logs
+                 WHERE app_type = ? AND started_at >= ?
+                 ORDER BY started_at",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params![app_type, since_epoch], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// §8.1 r2 补充信号源：请求日志里 attempts=1 的成功记录（first_token_ms 有值），
+    /// 返回 (request_id, provider_id, model, first_token_ms, created_at)。
+    /// 尝试表上线前的历史数据由此兜底；调用方按 request_id 去重。
+    #[allow(clippy::type_complexity)]
+    pub fn request_log_first_byte_samples(
+        &self,
+        app_type: &str,
+        since_epoch: i64,
+    ) -> Result<Vec<(String, String, String, i64, i64)>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT request_id, provider_id, COALESCE(model, request_model), first_token_ms, created_at
+                 FROM proxy_request_logs
+                 WHERE app_type = ? AND created_at >= ? AND attempts = 1
+                   AND status_code = 200 AND first_token_ms IS NOT NULL
+                   AND request_id NOT IN (
+                       SELECT request_id FROM proxy_attempt_logs WHERE app_type = ? AND started_at >= ?
+                   )
+                 ORDER BY created_at",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![app_type, since_epoch, app_type, since_epoch],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(rows
+            .flatten()
+            .map(|(rid, pid, m, ms, ts)| (rid, pid, m.unwrap_or_default(), ms, ts))
+            .collect())
     }
 
     /// §8.5 近 24h 各线路成功率：provider_id -> 成功比例。
@@ -1259,15 +1355,15 @@ mod tests {
         let samples = db.attempt_first_byte_samples("codex", now - 3600)?;
         let lane_fast: Vec<i64> = samples
             .iter()
-            .filter(|(pid, _, _)| pid == "lane-fast")
-            .map(|(_, ms, _)| *ms)
+            .filter(|(pid, _, _, _)| pid == "lane-fast")
+            .map(|(_, _, ms, _)| *ms)
             .collect();
         assert_eq!(lane_fast, vec![1500], "NULL first_token 应落回 latency_ms");
         // 非流式 first_token 仍优先
         let lane_c: Vec<i64> = samples
             .iter()
-            .filter(|(pid, _, _)| pid == "lane-c")
-            .map(|(_, ms, _)| *ms)
+            .filter(|(pid, _, _, _)| pid == "lane-c")
+            .map(|(_, _, ms, _)| *ms)
             .collect();
         assert_eq!(lane_c, vec![3200]);
 

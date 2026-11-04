@@ -4301,11 +4301,7 @@ mod tests {
     /// 种一个真实接管态：per-app enabled=1 + 代理实际运行（ephemeral 端口）。
     /// 接管式 live 写入的判定 = 接管意图 ∧ 代理可用，两者都得种出来。
     /// 返回实际监听端口，供断言 live 里的 base_url。
-    async fn seed_running_takeover(
-        service: &ProxyService,
-        db: &Arc<Database>,
-        app: &str,
-    ) -> u16 {
+    async fn seed_running_takeover(service: &ProxyService, db: &Arc<Database>, app: &str) -> u16 {
         use_ephemeral_proxy_port(db).await;
         let mut config = db
             .get_proxy_config_for_app(app)
@@ -4315,11 +4311,7 @@ mod tests {
         db.update_proxy_config_for_app(config)
             .await
             .expect("mark app takeover enabled");
-        service
-            .start()
-            .await
-            .expect("start test proxy server")
-            .port
+        service.start().await.expect("start test proxy server").port
     }
 
     async fn seed_distinct_app_proxy_configs(db: &Database) -> Vec<Value> {

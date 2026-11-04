@@ -820,16 +820,19 @@
   "lastUsedLive": "live {{t}}",
   "poolEdit": "Edit",
   "poolDone": "Done",
-  "restHint": "Resting until {time} ({cls}) — click to retry now",
+  "restHint": "Resting until {{time}} ({{cls}}) — click to retry now",
   "proxyBypassed": "System proxy bypassed until {time}",
   "proxyBypassedHint": "Detected proxy kept failing to connect; direct until cooldown ends",
   "restoreProxy": "Restore proxy",
   "advancedSettings": "Advanced",
-  "firstByte": "TTFB {ms}ms",
+  "firstByte": "TTFB {{ms}}ms",
   "firstByteHint": "Decayed average of upstream time-to-first-byte over 24h",
   "groupRatioHint": "Relay group billing ratio; lower is cheaper",
   "routingDesc_smart": "Smart: prefers available, cheaper, faster lanes; keeps a conversation on one lane",
   "routingDesc_order": "Queue order: tries lanes top to bottom",
   "routingDesc_rotate": "Rotate: switches lane on every request",
-  "routingDesc_weight": "Weight: picks first lane proportional to weights"
+  "routingDesc_weight": "Weight: picks first lane proportional to weights",
+  "laneGroupRatio": "Ratio {{r}}",
+  "laneSlow": "Slower",
+  "laneSlowHint": "This lane is noticeably slower for this model (>90s or >3× fastest)"
 }
