@@ -37,7 +37,7 @@ context_window = 500000
 
 #[test]
 fn grokbuild_import_and_switch_write_live_config() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     let home = ensure_test_home();
     let live_path = home.join(".grok").join("config.toml");
@@ -96,7 +96,7 @@ fn grokbuild_import_and_switch_write_live_config() {
 
 #[test]
 fn codex_startup_import_fresh_install_imports_once_and_syncs_current_setting() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     let home = ensure_test_home();
 
@@ -171,7 +171,7 @@ fn codex_startup_import_fresh_install_imports_once_and_syncs_current_setting() {
 
 #[test]
 fn codex_startup_import_accepts_config_without_auth_file() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     let _home = ensure_test_home();
 
@@ -224,7 +224,7 @@ experimental_bearer_token = "live-key"
 
 #[test]
 fn codex_startup_import_marks_oauth_only_default_official() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     let _home = ensure_test_home();
 
@@ -263,7 +263,7 @@ command = "echo"
 
 #[test]
 fn codex_startup_import_skips_when_only_official_seed_exists() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     let _home = ensure_test_home();
 
@@ -312,7 +312,7 @@ fn codex_startup_import_skips_when_only_official_seed_exists() {
 
 #[test]
 fn switch_provider_updates_codex_live_and_state() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     enable_codex_official_auth_preservation();
     let _home = ensure_test_home();
@@ -464,7 +464,7 @@ command = "say"
 
 #[test]
 fn switch_provider_missing_provider_returns_error() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
 
     let mut config = MultiAppConfig::default();
@@ -489,7 +489,7 @@ fn switch_provider_missing_provider_returns_error() {
 
 #[test]
 fn switch_provider_updates_claude_live_and_state() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     let _home = ensure_test_home();
 
@@ -619,7 +619,7 @@ fn switch_provider_updates_claude_live_and_state() {
 
 #[test]
 fn switch_provider_codex_missing_auth_returns_error_and_keeps_state() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     let _home = ensure_test_home();
 
@@ -668,7 +668,7 @@ fn switch_provider_codex_missing_auth_returns_error_and_keeps_state() {
 
 #[test]
 fn import_refuses_live_config_under_proxy_takeover() {
-    let _guard = test_mutex().lock().expect("acquire test mutex");
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     ensure_test_home();
 

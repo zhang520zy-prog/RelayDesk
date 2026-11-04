@@ -85,6 +85,8 @@ pub struct RequestLog {
     pub is_streaming: bool,
     /// 成本倍数
     pub cost_multiplier: String,
+    /// 本请求实际发生的转发尝试次数（设计稿 4.3）
+    pub attempts: u32,
 }
 
 /// 使用量记录器
@@ -173,8 +175,8 @@ impl<'a> UsageLogger<'a> {
                 input_token_semantics,
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, first_token_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+                provider_type, is_streaming, cost_multiplier, attempts, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"
         );
         let affected_rows = conn
             .execute(
@@ -204,6 +206,7 @@ impl<'a> UsageLogger<'a> {
                     log.provider_type,
                     log.is_streaming as i64,
                     log.cost_multiplier,
+                    log.attempts as i64,
                     created_at,
                 ],
             )
@@ -266,6 +269,7 @@ impl<'a> UsageLogger<'a> {
         status_code: u16,
         error_message: String,
         latency_ms: u64,
+        attempts: u32,
     ) -> Result<(), AppError> {
         let request_model = model.clone();
         let log = RequestLog {
@@ -286,6 +290,7 @@ impl<'a> UsageLogger<'a> {
             provider_type: None,
             is_streaming: false,
             cost_multiplier: "1.0".to_string(),
+            attempts,
         };
 
         self.log_request(&log)
@@ -307,6 +312,7 @@ impl<'a> UsageLogger<'a> {
         is_streaming: bool,
         session_id: Option<String>,
         provider_type: Option<String>,
+        attempts: u32,
     ) -> Result<(), AppError> {
         let request_model = model.clone();
         let log = RequestLog {
@@ -327,6 +333,7 @@ impl<'a> UsageLogger<'a> {
             provider_type,
             is_streaming,
             cost_multiplier: "1.0".to_string(),
+            attempts,
         };
 
         self.log_request(&log)
@@ -459,6 +466,7 @@ impl<'a> UsageLogger<'a> {
         session_id: Option<String>,
         provider_type: Option<String>,
         is_streaming: bool,
+        attempts: u32,
     ) -> Result<(), AppError> {
         let pricing = self.get_model_pricing(&pricing_model)?;
 
@@ -495,6 +503,7 @@ impl<'a> UsageLogger<'a> {
             provider_type,
             is_streaming,
             cost_multiplier: cost_multiplier.to_string(),
+            attempts,
         };
 
         self.log_request(&log)
@@ -530,6 +539,7 @@ mod tests {
             provider_type: Some("codex".to_string()),
             is_streaming: true,
             cost_multiplier: "1".to_string(),
+            attempts: 1,
         }
     }
 
@@ -574,6 +584,7 @@ mod tests {
             None,
             Some("claude".to_string()),
             false,
+            2,
         )?;
 
         // 验证记录已插入
@@ -751,6 +762,7 @@ mod tests {
             500,
             "Internal Server Error".to_string(),
             50,
+            1,
         )?;
 
         // 验证错误记录已插入
@@ -788,6 +800,7 @@ mod tests {
             provider_type: Some("grokbuild".to_string()),
             is_streaming: false,
             cost_multiplier: "1".to_string(),
+            attempts: 1,
         };
 
         logger.log_request(&log)?;

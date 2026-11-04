@@ -354,19 +354,20 @@ impl Database {
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 // 如果不存在，创建默认配置
                 self.init_proxy_config_rows().await?;
+                let d = crate::proxy::defaults::app_proxy_defaults(&app_type_owned);
                 Ok(AppProxyConfig {
                     app_type: app_type_owned,
                     enabled: false,
                     auto_failover_enabled: false,
-                    max_retries: 3,
-                    streaming_first_byte_timeout: 300,
-                    streaming_idle_timeout: 120,
-                    non_streaming_timeout: 600,
-                    circuit_failure_threshold: 4,
-                    circuit_success_threshold: 2,
-                    circuit_timeout_seconds: 60,
-                    circuit_error_rate_threshold: 0.6,
-                    circuit_min_requests: 10,
+                    max_retries: d.max_retries as u32,
+                    streaming_first_byte_timeout: d.first_byte_timeout as u32,
+                    streaming_idle_timeout: d.idle_timeout as u32,
+                    non_streaming_timeout: d.non_streaming_timeout as u32,
+                    circuit_failure_threshold: d.circuit_failure_threshold as u32,
+                    circuit_success_threshold: d.circuit_success_threshold as u32,
+                    circuit_timeout_seconds: d.circuit_timeout_seconds as u32,
+                    circuit_error_rate_threshold: d.circuit_error_rate_threshold,
+                    circuit_min_requests: d.circuit_min_requests as u32,
                 })
             }
             Err(e) => Err(AppError::Database(e.to_string())),
@@ -424,15 +425,8 @@ impl Database {
             .lock()
             .map_err(|e| AppError::Lock(e.to_string()))?;
 
-        // 根据 app_type 使用不同的默认值（与 schema.rs seed 保持一致）
-        let (retries, fb_timeout, idle_timeout, cb_fail, cb_succ, cb_timeout, cb_rate, cb_min) =
-            match app_type {
-                "claude" => (6, 90, 180, 8, 3, 90, 0.7, 15),
-                "codex" => (3, 60, 120, 4, 2, 60, 0.6, 10),
-                "gemini" => (5, 60, 120, 4, 2, 60, 0.6, 10),
-                "grokbuild" => (3, 60, 120, 4, 2, 60, 0.6, 10),
-                _ => (3, 60, 120, 4, 2, 60, 0.6, 10), // 默认值
-            };
+        // 默认值单一来源：crate::proxy::defaults
+        let d = crate::proxy::defaults::app_proxy_defaults(app_type);
 
         conn.execute(
             "INSERT OR IGNORE INTO proxy_config (
@@ -440,17 +434,18 @@ impl Database {
                 streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
                 circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
                 circuit_error_rate_threshold, circuit_min_requests
-            ) VALUES (?1, ?2, ?3, ?4, 600, ?5, ?6, ?7, ?8, ?9)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 app_type,
-                retries,
-                fb_timeout,
-                idle_timeout,
-                cb_fail,
-                cb_succ,
-                cb_timeout,
-                cb_rate,
-                cb_min
+                d.max_retries,
+                d.first_byte_timeout,
+                d.idle_timeout,
+                d.non_streaming_timeout,
+                d.circuit_failure_threshold,
+                d.circuit_success_threshold,
+                d.circuit_timeout_seconds,
+                d.circuit_error_rate_threshold,
+                d.circuit_min_requests
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
@@ -458,60 +453,36 @@ impl Database {
         Ok(())
     }
 
-    /// 初始化 proxy_config 表的三行数据
+    /// 初始化 proxy_config 各应用行。
     ///
-    /// 使用与 schema.rs seed 相同的 per-app 默认值
+    /// 默认值单一来源：crate::proxy::defaults（与 schema.rs seed 相同）。
     async fn init_proxy_config_rows(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
-        // 使用与 schema.rs seed 相同的 per-app 默认值
-        // claude: 更激进的重试和超时配置
-        conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (
-                app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests
-            ) VALUES ('claude', 6, 90, 180, 600, 8, 3, 90, 0.7, 15)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // codex: 默认配置
-        conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (
-                app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests
-            ) VALUES ('codex', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // gemini: 稍高的重试次数
-        conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (
-                app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests
-            ) VALUES ('gemini', 5, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // grokbuild: Responses protocol, same timeout defaults as Codex.
-        conn.execute(
-            "INSERT OR IGNORE INTO proxy_config (
-                app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests
-            ) VALUES ('grokbuild', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+        for app in crate::proxy::defaults::PROXY_APP_TYPES {
+            let d = crate::proxy::defaults::app_proxy_defaults(app);
+            conn.execute(
+                "INSERT OR IGNORE INTO proxy_config (
+                    app_type, max_retries,
+                    streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
+                    circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
+                    circuit_error_rate_threshold, circuit_min_requests
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                rusqlite::params![
+                    app,
+                    d.max_retries,
+                    d.first_byte_timeout,
+                    d.idle_timeout,
+                    d.non_streaming_timeout,
+                    d.circuit_failure_threshold,
+                    d.circuit_success_threshold,
+                    d.circuit_timeout_seconds,
+                    d.circuit_error_rate_threshold,
+                    d.circuit_min_requests
+                ],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
 
         Ok(())
     }
@@ -1002,6 +973,59 @@ impl Database {
 
         Ok(())
     }
+
+    // ==================== Attempt Logs (设计稿 4.3) ====================
+
+    /// 批量写入一次请求的逐次尝试记录。失败不阻断请求链路（调用方只记 warn）。
+    pub fn insert_attempt_logs(
+        &self,
+        request_id: &str,
+        app_type: &str,
+        records: &[crate::proxy::handler_context::AttemptRecord],
+    ) -> Result<(), AppError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let conn = lock_conn!(self.conn);
+        for record in records {
+            conn.execute(
+                "INSERT OR REPLACE INTO proxy_attempt_logs (
+                    request_id, attempt_no, app_type, provider_id, model,
+                    started_at, outcome, status_code, error_class, error_summary,
+                    first_token_ms, latency_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                rusqlite::params![
+                    request_id,
+                    record.attempt_no,
+                    app_type,
+                    record.provider_id,
+                    record.model,
+                    record.started_at,
+                    record.outcome,
+                    record.status_code.map(i64::from),
+                    record.error_class,
+                    record.error_summary,
+                    record.first_token_ms.map(|v| v as i64),
+                    record.latency_ms as i64,
+                ],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// 清理 7 天前的尝试级记录（随请求日志保留期一致收缩）
+    pub fn cleanup_old_attempt_logs(&self, retain_days: i64) -> Result<u64, AppError> {
+        let conn = lock_conn!(self.conn);
+        let cutoff = chrono::Utc::now().timestamp() - retain_days * 86400;
+        let deleted = conn
+            .execute(
+                "DELETE FROM proxy_attempt_logs WHERE started_at < ?1",
+                rusqlite::params![cutoff],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(deleted as u64)
+    }
 }
 
 #[cfg(test)]
@@ -1079,6 +1103,100 @@ mod tests {
             }
         ));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_insert_attempt_logs_round_trip_and_cleanup() -> Result<(), AppError> {
+        use crate::proxy::handler_context::AttemptRecord;
+        let db = Database::memory()?;
+        let now = chrono::Utc::now().timestamp();
+
+        // 设计稿验收：前两条线路失败、第三条成功 → 3 行，attempt_no 递增
+        let records = vec![
+            AttemptRecord {
+                attempt_no: 1,
+                provider_id: "lane-a".into(),
+                model: "gpt-6.1-sol".into(),
+                started_at: now - 120,
+                outcome: "failure",
+                status_code: Some(504),
+                error_class: Some("timeout".into()),
+                error_summary: Some("流式响应首包超时".into()),
+                first_token_ms: None,
+                latency_ms: 240_000,
+            },
+            AttemptRecord {
+                attempt_no: 2,
+                provider_id: "lane-b".into(),
+                model: "gpt-6.1-sol".into(),
+                started_at: now - 60,
+                outcome: "failure",
+                status_code: Some(504),
+                error_class: Some("timeout".into()),
+                error_summary: Some("流式响应首包超时".into()),
+                first_token_ms: None,
+                latency_ms: 240_000,
+            },
+            AttemptRecord {
+                attempt_no: 3,
+                provider_id: "lane-c".into(),
+                model: "gpt-6.1-sol".into(),
+                started_at: now - 30,
+                outcome: "success",
+                status_code: Some(200),
+                error_class: None,
+                error_summary: None,
+                first_token_ms: Some(3_200),
+                latency_ms: 15_000,
+            },
+        ];
+        db.insert_attempt_logs("req-x", "codex", &records)?;
+
+        let conn = crate::database::lock_conn!(db.conn);
+        let rows: Vec<(String, i64, String, Option<i64>)> = {
+            let mut stmt = conn.prepare(
+                "SELECT provider_id, attempt_no, outcome, status_code
+                 FROM proxy_attempt_logs WHERE request_id = 'req-x'
+                 ORDER BY attempt_no",
+            )?;
+            let collected = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            collected
+        };
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], ("lane-a".into(), 1, "failure".into(), Some(504)));
+        assert_eq!(rows[1], ("lane-b".into(), 2, "failure".into(), Some(504)));
+        assert_eq!(rows[2], ("lane-c".into(), 3, "success".into(), Some(200)));
+
+        // 8 天前的记录被 7 天清理删除
+        drop(conn);
+        db.insert_attempt_logs(
+            "req-old",
+            "codex",
+            &[AttemptRecord {
+                attempt_no: 1,
+                provider_id: "lane-a".into(),
+                model: "m".into(),
+                started_at: now - 8 * 86400,
+                outcome: "failure",
+                status_code: None,
+                error_class: Some("transport".into()),
+                error_summary: None,
+                first_token_ms: None,
+                latency_ms: 1000,
+            }],
+        )?;
+        let deleted = db.cleanup_old_attempt_logs(7)?;
+        assert_eq!(deleted, 1);
+        let conn = crate::database::lock_conn!(db.conn);
+        let remain: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM proxy_attempt_logs WHERE request_id = 'req-x'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(remain, 3, "7 天内记录不清理");
         Ok(())
     }
 }

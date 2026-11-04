@@ -2,6 +2,7 @@
 //!
 //! 负责将请求转发到上游Provider，支持故障转移
 
+use super::handler_context::AttemptRecord;
 use super::hyper_client::{ProxyResponse, MAX_RESPONSE_BODY_BYTES};
 use super::{
     body_filter::filter_private_params_with_whitelist,
@@ -234,6 +235,12 @@ pub struct RequestForwarder {
     max_attempts: usize,
     /// 本次请求的 PII 占位符映射（off 时始终为空）
     pii_map: std::sync::RwLock<pii_mask::PiiMap>,
+    /// 请求级 ID（与 RequestContext.request_id 一致），attempt 落库关联键
+    request_id: String,
+    /// 逐次尝试记录缓冲（与 RequestContext 共享，ctx 侧读取计数）
+    attempt_records: std::sync::Arc<std::sync::Mutex<Vec<AttemptRecord>>>,
+    /// 落库用（spawn 后台写，失败仅 warn）
+    db: Arc<crate::database::Database>,
 }
 
 impl RequestForwarder {
@@ -301,6 +308,9 @@ impl RequestForwarder {
         optimizer_config: OptimizerConfig,
         copilot_optimizer_config: CopilotOptimizerConfig,
         max_retries: u32,
+        request_id: String,
+        attempt_records: std::sync::Arc<std::sync::Mutex<Vec<AttemptRecord>>>,
+        db: Arc<crate::database::Database>,
     ) -> Self {
         // max_retries 是「失败后重试次数」语义，attempt 上限 = retries + 1。
         // saturating_add 防止 u32::MAX + 1 溢出。
@@ -325,7 +335,96 @@ impl RequestForwarder {
             ),
             max_attempts,
             pii_map: std::sync::RwLock::new(pii_mask::PiiMap::default()),
+            request_id,
+            attempt_records,
+            db,
         }
+    }
+
+    /// 追加一次尝试记录到请求级缓冲（落库在 forward_with_retry 出口统一做）
+    fn push_attempt(&self, record: AttemptRecord) {
+        if let Ok(mut records) = self.attempt_records.lock() {
+            records.push(record);
+        }
+    }
+
+    /// self.forward 的计时包装：每次上游调用记录一行 attempt（设计稿 4.3）。
+    /// 整流/媒体/budget 重试视为独立尝试行，attempt_no 按调用顺序递增。
+    #[allow(clippy::too_many_arguments)]
+    async fn timed_forward(
+        &self,
+        app_type: &AppType,
+        method: &http::Method,
+        provider: &Provider,
+        endpoint: &str,
+        body: &Value,
+        headers: &axum::http::HeaderMap,
+        extensions: &Extensions,
+        adapter: &dyn ProviderAdapter,
+    ) -> Result<(ProxyResponse, Option<String>, Option<String>), ProxyError> {
+        let started_at = chrono::Utc::now().timestamp();
+        let timer = std::time::Instant::now();
+        let result = self
+            .forward(
+                app_type, method, provider, endpoint, body, headers, extensions, adapter,
+            )
+            .await;
+        let latency_ms = timer.elapsed().as_millis() as u64;
+        let model = body
+            .get("model")
+            .and_then(|m| m.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let attempt_no = self
+            .attempt_records
+            .lock()
+            .map(|records| records.len() + 1)
+            .unwrap_or(1) as u32;
+        let mut record = AttemptRecord {
+            attempt_no,
+            provider_id: provider.id.clone(),
+            model,
+            started_at,
+            outcome: "failure",
+            status_code: None,
+            error_class: None,
+            error_summary: None,
+            first_token_ms: None,
+            latency_ms,
+        };
+        match &result {
+            Ok((response, _, _)) => {
+                record.outcome = "success";
+                record.status_code = Some(response.status().as_u16());
+            }
+            Err(e) => {
+                record.status_code =
+                    Some(crate::proxy::error_mapper::map_proxy_error_to_status(e));
+                record.error_class = Some(attempt_error_class(e).to_string());
+                // 摘要截 180 字符与现有日志口径一致；错误串不含凭据/请求体
+                let summary = e.to_string();
+                record.error_summary =
+                    Some(summary.chars().take(180).collect::<String>());
+            }
+        }
+        self.push_attempt(record);
+        result
+    }
+
+    /// 把缓冲的尝试记录刷到 proxy_attempt_logs（后台写，失败仅 warn）
+    fn flush_attempt_logs(&self, app_type: &str) {
+        let records = match self.attempt_records.lock() {
+            Ok(records) if !records.is_empty() => records.clone(),
+            _ => return,
+        };
+        let db = self.db.clone();
+        let request_id = self.request_id.clone();
+        let app_type = app_type.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = db.insert_attempt_logs(&request_id, &app_type, &records) {
+                log::warn!("[{app_type}] 写入尝试级记录失败: {e}");
+            }
+        });
     }
 
     async fn record_success_result(
@@ -460,6 +559,9 @@ impl RequestForwarder {
                 app_type, method, endpoint, body, headers, extensions, providers,
             )
             .await;
+
+        // 尝试级记录批量落库（设计稿 4.3：后台写不阻塞响应路径）
+        self.flush_attempt_logs(app_type.as_str());
 
         // PII 还原：请求命中过占位符，把响应里的占位符换回原值
         //（客户端拿到的是原值，上游只见过占位符）。
@@ -607,7 +709,7 @@ impl RequestForwarder {
 
             // 转发请求（每个 Provider 只尝试一次，重试由客户端控制）
             match self
-                .forward(
+                .timed_forward(
                     app_type,
                     &method,
                     provider,
@@ -709,7 +811,7 @@ impl RequestForwarder {
                             );
 
                             match self
-                                .forward(
+                                .timed_forward(
                                     app_type,
                                     &method,
                                     provider,
@@ -855,7 +957,7 @@ impl RequestForwarder {
 
                                 // 使用同一供应商重试（不计入熔断器）
                                 match self
-                                    .forward(
+                                    .timed_forward(
                                         app_type,
                                         &method,
                                         provider,
@@ -1021,7 +1123,7 @@ impl RequestForwarder {
 
                             // 使用同一供应商重试（不计入熔断器）
                             match self
-                                .forward(
+                                .timed_forward(
                                     app_type,
                                     &method,
                                     provider,
@@ -2507,6 +2609,21 @@ impl RequestForwarder {
             is_copilot,
         );
 
+        // 诊断：RELAYDESK_DUMP_BODY_DIR 设置时把发往上游的 body 落盘一份（排查用）。
+        if let Ok(dir) = std::env::var("RELAYDESK_DUMP_BODY_DIR") {
+            let path = format!(
+                "{}/body-{}-{}.json",
+                dir.trim_end_matches('/'),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0),
+                provider.id
+            );
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&path, &body_bytes);
+        }
+
         // 发送请求
         let response = if is_socks_proxy || !preserve_exact_header_case {
             // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
@@ -3718,6 +3835,28 @@ fn is_streaming_request(endpoint: &str, body: &Value, headers: &axum::http::Head
         .unwrap_or(false)
 }
 
+/// 尝试级错误分类（设计稿 4.3 error_class 列；粗粒度桶，阶段 1 细化为表驱动）
+fn attempt_error_class(error: &ProxyError) -> &'static str {
+    match error {
+        ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => "timeout",
+        ProxyError::UpstreamError { status, .. } => {
+            if *status == 429 {
+                "rate_limit"
+            } else if *status == 401 || *status == 403 {
+                "auth"
+            } else {
+                "upstream_http"
+            }
+        }
+        ProxyError::ForwardFailed(_) => "transport",
+        ProxyError::AllProvidersCircuitOpen | ProxyError::ProviderUnhealthy(_) => {
+            "circuit_open"
+        }
+        ProxyError::NoAvailableProvider | ProxyError::NoProvidersConfigured => "no_provider",
+        _ => "internal",
+    }
+}
+
 #[cfg(test)]
 fn should_force_identity_encoding(
     endpoint: &str,
@@ -4004,6 +4143,7 @@ fn value_for_log(value: &Value) -> String {
 mod tests {
     use super::*;
     use crate::database::Database;
+    use crate::AppError;
     use crate::provider::LocalProxyRequestOverrides;
     use axum::http::header::{HeaderValue, ACCEPT};
     use axum::http::HeaderMap;
@@ -4045,7 +4185,7 @@ mod tests {
             current_providers: Arc::new(RwLock::new(HashMap::new())),
             gemini_shadow: Arc::new(GeminiShadowStore::new()),
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
-            failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+            failover_manager: Arc::new(FailoverSwitchManager::new(db.clone())),
             app_handle: None,
             current_provider_id_at_start: String::new(),
             session_id: String::new(),
@@ -4057,7 +4197,120 @@ mod tests {
             streaming_first_byte_timeout,
             max_attempts: 1,
             pii_map: std::sync::RwLock::new(pii_mask::PiiMap::default()),
+            request_id: "test-request".to_string(),
+            attempt_records: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            db,
         }
+    }
+
+    /// 一次性 HTTP 桩：每个连接读请求后回 200 JSON 并关闭。
+    /// 返回监听端口；线程随测试进程结束（监听循环不退出但进程回收）。
+    fn spawn_one_shot_json_upstream(body: &'static str) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let port = listener.local_addr().expect("local_addr").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 64 * 1024];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    fn provider_with_base_url(id: &str, base_url: String) -> Provider {
+        let mut p = test_provider_with_type(Some("anthropic"));
+        p.id = id.to_string();
+        p.name = id.to_string();
+        p.settings_config = json!({"base_url": base_url, "apiKey": "sk-test"});
+        p
+    }
+
+    /// 设计稿阶段0验收：前两条线路失败、第三条成功 →
+    /// proxy_attempt_logs 写 3 行，attempt_no 递增且线路顺序正确。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failover_first_two_fail_third_succeeds_writes_three_attempt_rows(
+    ) -> Result<(), AppError> {
+        // 与 lib.rs 启动一致：测试进程需显式安装 rustls CryptoProvider
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream_body = r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-stub","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#;
+        let live_port = spawn_one_shot_json_upstream(upstream_body);
+
+        let mut fwd = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        fwd.max_attempts = 3;
+        let providers = vec![
+            provider_with_base_url("lane-dead-1", "http://127.0.0.1:1".to_string()),
+            provider_with_base_url("lane-dead-2", "http://127.0.0.1:2".to_string()),
+            provider_with_base_url("lane-live", format!("http://127.0.0.1:{live_port}")),
+        ];
+        let body = json!({
+            "model": "claude-stub",
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let result = fwd
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body,
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await;
+        assert!(
+            result.is_ok(),
+            "第三条车道应成功: {:?}",
+            result.err().map(|e| e.error.to_string())
+        );
+
+        // flush 经 spawn 后台写库——轮询最多 2 秒等三行落地
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let rows: Vec<(String, i64, String, Option<i64>)> = loop {
+            let rows = {
+                let conn = crate::database::lock_conn!(fwd.db.conn);
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT provider_id, attempt_no, outcome, status_code
+                         FROM proxy_attempt_logs WHERE request_id = 'test-request'
+                         ORDER BY attempt_no",
+                    )
+                    .expect("prepare");
+                let collected = stmt
+                    .query_map([], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
+                    .expect("query")
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("collect");
+                collected
+            };
+            if rows.len() >= 3 || std::time::Instant::now() > deadline {
+                break rows;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+
+        assert_eq!(rows.len(), 3, "期望 3 条 attempt 记录, got {rows:?}");
+        assert_eq!(rows[0].0, "lane-dead-1");
+        assert_eq!(rows[0].1, 1);
+        assert_eq!(rows[0].2, "failure");
+        assert_eq!(rows[1].0, "lane-dead-2");
+        assert_eq!(rows[1].1, 2);
+        assert_eq!(rows[1].2, "failure");
+        assert_eq!(rows[2].0, "lane-live");
+        assert_eq!(rows[2].1, 3);
+        assert_eq!(rows[2].2, "success");
+        assert_eq!(rows[2].3, Some(200));
+        Ok(())
     }
 
     #[test]

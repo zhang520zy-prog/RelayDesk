@@ -70,6 +70,27 @@ pub struct RequestContext {
     pub optimizer_config: OptimizerConfig,
     /// Copilot 优化器配置
     pub copilot_optimizer_config: CopilotOptimizerConfig,
+    /// 本请求唯一 ID（生成于 ctx 创建时），用于 proxy_attempt_logs 关联
+    pub request_id: String,
+    /// 转发循环逐次尝试记录（设计稿 4.3），请求结束时批量落库。
+    /// Arc 共享给 RequestForwarder，尝试在转发循环内写入。
+    pub attempt_records: std::sync::Arc<std::sync::Mutex<Vec<AttemptRecord>>>,
+}
+
+/// 一次转发尝试的记录（proxy_attempt_logs 行）
+#[derive(Debug, Clone)]
+pub struct AttemptRecord {
+    pub attempt_no: u32,
+    pub provider_id: String,
+    pub model: String,
+    pub started_at: i64,
+    /// success / failure
+    pub outcome: &'static str,
+    pub status_code: Option<u16>,
+    pub error_class: Option<String>,
+    pub error_summary: Option<String>,
+    pub first_token_ms: Option<u64>,
+    pub latency_ms: u64,
 }
 
 impl RequestContext {
@@ -185,7 +206,17 @@ impl RequestContext {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            attempt_records: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         })
+    }
+
+    /// 当前已发生的转发尝试次数（供 request_logs.attempts 落库）
+    pub fn attempt_count(&self) -> u32 {
+        self.attempt_records
+            .lock()
+            .map(|records| records.len() as u32)
+            .unwrap_or(0)
     }
 
     /// 创建 RequestForwarder
@@ -238,6 +269,9 @@ impl RequestContext {
             self.optimizer_config.clone(),
             self.copilot_optimizer_config.clone(),
             max_retries,
+            self.request_id.clone(),
+            self.attempt_records.clone(),
+            state.db.clone(),
         )
     }
 

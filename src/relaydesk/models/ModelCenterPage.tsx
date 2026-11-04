@@ -276,9 +276,7 @@ export function ModelCenterPage({
                 <ModelGroupCards
                   groups={sectionGroups}
                   search={search}
-                  current={
-                    p ? account.appliedModels?.[p] : account.lastApplied
-                  }
+                  current={p ? account.appliedModels?.[p] : account.lastApplied}
                   {...{ busy, report, apply }}
                 />
               </section>

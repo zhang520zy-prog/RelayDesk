@@ -144,7 +144,7 @@ impl Database {
             proxy_enabled INTEGER NOT NULL DEFAULT 0, listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
             listen_port INTEGER NOT NULL DEFAULT 15721, enable_logging INTEGER NOT NULL DEFAULT 1,
             enabled INTEGER NOT NULL DEFAULT 0, auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
-            max_retries INTEGER NOT NULL DEFAULT 3, streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 300,
+            max_retries INTEGER NOT NULL DEFAULT 3, streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 120,
             streaming_idle_timeout INTEGER NOT NULL DEFAULT 120, non_streaming_timeout INTEGER NOT NULL DEFAULT 600,
             circuit_failure_threshold INTEGER NOT NULL DEFAULT 4, circuit_success_threshold INTEGER NOT NULL DEFAULT 2,
             circuit_timeout_seconds INTEGER NOT NULL DEFAULT 60, circuit_error_rate_threshold REAL NOT NULL DEFAULT 0.6,
@@ -160,42 +160,29 @@ impl Database {
         // - 老版本 proxy_config 是单例表（没有 app_type 列），此时不能执行三行 seed insert；
         // - 旧表会在 apply_schema_migrations() 中迁移为三行结构后再插入。
         if Self::has_column(conn, "proxy_config", "app_type")? {
-            conn.execute(
-                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests)
-                VALUES ('claude', 6, 90, 180, 600, 8, 3, 90, 0.7, 15)",
-                [],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
-            conn.execute(
-                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests)
-                VALUES ('codex', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-                [],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
-            conn.execute(
-                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests)
-                VALUES ('gemini', 5, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-                [],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
-            conn.execute(
-                "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
-                streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
-                circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                circuit_error_rate_threshold, circuit_min_requests)
-                VALUES ('grokbuild', 3, 60, 120, 600, 4, 2, 60, 0.6, 10)",
-                [],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
+            for app in crate::proxy::defaults::PROXY_APP_TYPES {
+                let d = crate::proxy::defaults::app_proxy_defaults(app);
+                conn.execute(
+                    "INSERT OR IGNORE INTO proxy_config (app_type, max_retries,
+                    streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
+                    circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
+                    circuit_error_rate_threshold, circuit_min_requests)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        app,
+                        d.max_retries,
+                        d.first_byte_timeout,
+                        d.idle_timeout,
+                        d.non_streaming_timeout,
+                        d.circuit_failure_threshold,
+                        d.circuit_success_threshold,
+                        d.circuit_timeout_seconds,
+                        d.circuit_error_rate_threshold,
+                        d.circuit_min_requests
+                    ],
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            }
         }
 
         // 9. Provider Health 表
@@ -223,6 +210,7 @@ impl Database {
             duration_ms INTEGER, status_code INTEGER NOT NULL, error_message TEXT, session_id TEXT,
             provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 1,
             data_source TEXT NOT NULL DEFAULT 'proxy'
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -246,6 +234,27 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
         Self::create_request_logs_usage_indexes_if_supported(conn)?;
+
+        // 10.1 尝试级记录表（设计稿 4.3）：转发循环每次尝试一行，
+        // 与只记最终结果的 proxy_request_logs 互补。
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS proxy_attempt_logs (
+                request_id TEXT NOT NULL, attempt_no INTEGER NOT NULL,
+                app_type TEXT NOT NULL, provider_id TEXT NOT NULL, model TEXT NOT NULL,
+                started_at INTEGER NOT NULL, outcome TEXT NOT NULL,
+                status_code INTEGER, error_class TEXT, error_summary TEXT,
+                first_token_ms INTEGER, latency_ms INTEGER NOT NULL,
+                PRIMARY KEY (request_id, attempt_no)
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_attempt_provider_time
+             ON proxy_attempt_logs(app_type, provider_id, started_at)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
 
         // 11. Model Pricing 表
         conn.execute(
@@ -407,7 +416,7 @@ impl Database {
 
         // 尝试添加超时配置列到 proxy_config 表
         let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 300",
+            "ALTER TABLE proxy_config ADD COLUMN streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 120",
             [],
         );
         let _ = conn.execute(
@@ -577,6 +586,11 @@ impl Database {
                             }
                         }
                         Self::set_user_version(conn, 19)?;
+                    }
+                    19 => {
+                        log::debug!("迁移数据库从 v19 到 v20（首包超时按应用收敛 + 尝试级记录表）");
+                        Self::migrate_v19_to_v20(conn)?;
+                        Self::set_user_version(conn, 20)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -775,6 +789,31 @@ impl Database {
         )?;
         Self::add_column_if_missing(conn, "proxy_request_logs", "first_token_ms", "INTEGER")?;
         Self::add_column_if_missing(conn, "proxy_request_logs", "duration_ms", "INTEGER")?;
+        Self::add_column_if_missing(
+            conn,
+            "proxy_request_logs",
+            "attempts",
+            "INTEGER NOT NULL DEFAULT 1",
+        )?;
+        // 尝试级记录表（设计稿 4.3）
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS proxy_attempt_logs (
+                request_id TEXT NOT NULL, attempt_no INTEGER NOT NULL,
+                app_type TEXT NOT NULL, provider_id TEXT NOT NULL, model TEXT NOT NULL,
+                started_at INTEGER NOT NULL, outcome TEXT NOT NULL,
+                status_code INTEGER, error_class TEXT, error_summary TEXT,
+                first_token_ms INTEGER, latency_ms INTEGER NOT NULL,
+                PRIMARY KEY (request_id, attempt_no)
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_attempt_provider_time
+             ON proxy_attempt_logs(app_type, provider_id, started_at)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
 
         // model_pricing 表
         conn.execute(
@@ -913,7 +952,7 @@ impl Database {
             proxy_enabled INTEGER NOT NULL DEFAULT 0, listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
             listen_port INTEGER NOT NULL DEFAULT 15721, enable_logging INTEGER NOT NULL DEFAULT 1,
             enabled INTEGER NOT NULL DEFAULT 0, auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
-            max_retries INTEGER NOT NULL DEFAULT 3, streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 300,
+            max_retries INTEGER NOT NULL DEFAULT 3, streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 120,
             streaming_idle_timeout INTEGER NOT NULL DEFAULT 120, non_streaming_timeout INTEGER NOT NULL DEFAULT 600,
             circuit_failure_threshold INTEGER NOT NULL DEFAULT 4, circuit_success_threshold INTEGER NOT NULL DEFAULT 2,
             circuit_timeout_seconds INTEGER NOT NULL DEFAULT 60, circuit_error_rate_threshold REAL NOT NULL DEFAULT 0.6,
@@ -1479,7 +1518,7 @@ impl Database {
                 enabled INTEGER NOT NULL DEFAULT 0,
                 auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
                 max_retries INTEGER NOT NULL DEFAULT 3,
-                streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 300,
+                streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 120,
                 streaming_idle_timeout INTEGER NOT NULL DEFAULT 120,
                 non_streaming_timeout INTEGER NOT NULL DEFAULT 600,
                 circuit_failure_threshold INTEGER NOT NULL DEFAULT 4,
@@ -1623,6 +1662,61 @@ impl Database {
                 "session_log_sync",
                 "last_tail_fingerprint",
                 "INTEGER",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// v19 -> v20:
+    /// 1) 首包超时按应用收敛（设计稿 4.2 + D2：codex 240，其余 120）；
+    ///    只改仍等于历史默认值（60/90）或此前统一手改 300 的行，用户自定义值不动。
+    /// 2) 新增 proxy_attempt_logs 尝试级记录表（设计稿 4.3）；
+    /// 3) proxy_request_logs 增加 attempts 列（最终请求的尝试次数）。
+    fn migrate_v19_to_v20(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_config")? {
+            for app in crate::proxy::defaults::PROXY_APP_TYPES {
+                let d = crate::proxy::defaults::app_proxy_defaults(app);
+                conn.execute(
+                    "UPDATE proxy_config SET streaming_first_byte_timeout = ?2
+                     WHERE app_type = ?1 AND streaming_first_byte_timeout IN (60, 90, 300)",
+                    params![app, d.first_byte_timeout],
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS proxy_attempt_logs (
+                request_id TEXT NOT NULL,
+                attempt_no INTEGER NOT NULL,
+                app_type TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                outcome TEXT NOT NULL,
+                status_code INTEGER,
+                error_class TEXT,
+                error_summary TEXT,
+                first_token_ms INTEGER,
+                latency_ms INTEGER NOT NULL,
+                PRIMARY KEY (request_id, attempt_no)
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(format!("创建尝试级记录表失败: {e}")))?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_attempt_provider_time
+             ON proxy_attempt_logs(app_type, provider_id, started_at)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(
+                conn,
+                "proxy_request_logs",
+                "attempts",
+                "INTEGER NOT NULL DEFAULT 1",
             )?;
         }
         Ok(())
@@ -3822,6 +3916,124 @@ mod tests {
         )?;
         assert_eq!(byte_offset, None, "存量行的字节游标必须为 NULL");
         assert_eq!(fingerprint, None, "存量行的尾部指纹必须为 NULL");
+        Ok(())
+    }
+
+    // ============ v19 -> v20：设计稿 4.2/4.3 ============
+
+    /// v19 形状的最小 proxy_config 表（含旧默认超时列）
+    fn create_v19_proxy_config(conn: &Connection) -> Result<(), AppError> {
+        conn.execute(
+            "CREATE TABLE proxy_config (
+                app_type TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                listen_address TEXT NOT NULL DEFAULT '127.0.0.1',
+                listen_port INTEGER NOT NULL DEFAULT 15721,
+                auto_failover_enabled INTEGER NOT NULL DEFAULT 0,
+                max_retries INTEGER NOT NULL DEFAULT 3,
+                streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 60,
+                streaming_idle_timeout INTEGER NOT NULL DEFAULT 120,
+                non_streaming_timeout INTEGER NOT NULL DEFAULT 600,
+                circuit_breaker_threshold INTEGER NOT NULL DEFAULT 4,
+                circuit_breaker_recovery_seconds INTEGER NOT NULL DEFAULT 60,
+                priority INTEGER NOT NULL DEFAULT 10
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v19_to_v20_converges_only_untouched_default_timeouts() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        create_v19_proxy_config(&conn)?;
+        // 旧默认行（60/90）+ 曾被统一改成 300 的行 + 用户自定义 150 行
+        conn.execute_batch(
+            "INSERT INTO proxy_config (app_type, streaming_first_byte_timeout) VALUES
+                ('claude', 90), ('codex', 60), ('gemini', 60), ('grokbuild', 300);",
+        )?;
+        // 自定义行直接 UPDATE 成 150，模拟用户改过的值
+        conn.execute(
+            "INSERT INTO proxy_config (app_type, streaming_first_byte_timeout)
+             VALUES ('custom-app', 150)",
+            [],
+        )?;
+        Database::set_user_version(&conn, 19)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        let get = |app: &str| -> Result<i64, AppError> {
+            Ok(conn.query_row(
+                "SELECT streaming_first_byte_timeout FROM proxy_config WHERE app_type = ?1",
+                [app],
+                |r| r.get(0),
+            )?)
+        };
+        assert_eq!(get("claude")?, 120, "D2: claude 收敛 120");
+        assert_eq!(get("codex")?, 240, "D2: codex 收敛 240");
+        assert_eq!(get("gemini")?, 120);
+        assert_eq!(get("grokbuild")?, 120);
+        assert_eq!(get("custom-app")?, 150, "自定义值不动");
+
+        // 尝试级记录表 + request_logs.attempts 列
+        assert!(Database::table_exists(&conn, "proxy_attempt_logs")?);
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v19_to_v20_adds_attempts_column_to_existing_request_logs(
+    ) -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute(
+            "CREATE TABLE proxy_request_logs (
+                request_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL,
+                app_type TEXT NOT NULL, model TEXT NOT NULL,
+                status_code INTEGER NOT NULL, created_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+        Database::set_user_version(&conn, 19)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+
+        assert!(Database::has_column(&conn, "proxy_request_logs", "attempts")?);
+        let default_val: i64 = conn.query_row(
+            "INSERT INTO proxy_request_logs
+             (request_id, provider_id, app_type, model, status_code, created_at)
+             VALUES ('r1','p','codex','m',200,1)
+             RETURNING attempts",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(default_val, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_schema_seeds_per_app_timeout_defaults() -> Result<(), AppError> {
+        // 新库（v20 DDL）seed 值与设计稿 D2 一致
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        let get = |app: &str| -> Result<Option<i64>, AppError> {
+            conn.query_row(
+                "SELECT streaming_first_byte_timeout FROM proxy_config WHERE app_type = ?1",
+                [app],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(AppError::Database(other.to_string())),
+            })
+        };
+        assert_eq!(get("codex")?, Some(240));
+        assert_eq!(get("claude")?, Some(120));
+        assert_eq!(get("gemini")?, Some(120));
+        assert_eq!(get("grokbuild")?, Some(120));
+        assert!(Database::table_exists(&conn, "proxy_attempt_logs")?);
+        assert!(Database::has_column(&conn, "proxy_request_logs", "attempts")?);
         Ok(())
     }
 }

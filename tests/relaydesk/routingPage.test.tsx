@@ -217,9 +217,7 @@ describe("RoutingPage queue management", () => {
 
   it("replays recent requests with lane, status and duration", async () => {
     render(<RoutingPage />, { wrapper });
-    expect(
-      await screen.findByText("claude-sonnet-4-5"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("claude-sonnet-4-5")).toBeInTheDocument();
     expect(screen.getByText("P-One")).toBeInTheDocument();
     expect(screen.getByText("429")).toBeInTheDocument();
     expect(screen.getByText("9.5s")).toBeInTheDocument();

@@ -8,7 +8,7 @@ import { resetProviderState } from "./msw/state";
 import "./msw/tauriMocks";
 
 beforeAll(async () => {
-  server.listen({ onUnhandledRequest: "warn" });
+  server.listen({ onUnhandledRequest: "error" });
   await i18n.use(initReactI18next).init({
     lng: "zh",
     fallbackLng: "zh",

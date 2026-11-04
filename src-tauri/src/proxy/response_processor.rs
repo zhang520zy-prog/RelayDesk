@@ -494,6 +494,7 @@ pub(crate) fn create_usage_collector(
     let stream_parser = parser_config.stream_parser;
     let model_extractor = parser_config.model_extractor;
     let session_id = ctx.session_id.clone();
+    let attempts = ctx.attempt_count();
 
     Some(SseUsageCollector::new(
         start_time,
@@ -523,6 +524,7 @@ pub(crate) fn create_usage_collector(
                         true, // is_streaming
                         status_code,
                         Some(session_id),
+                        attempts,
                     )
                     .await;
                 });
@@ -549,6 +551,7 @@ pub(crate) fn create_usage_collector(
                         true, // is_streaming
                         status_code,
                         Some(session_id),
+                        attempts,
                     )
                     .await;
                 });
@@ -587,6 +590,7 @@ fn spawn_log_usage(
         .unwrap_or_else(|| ctx.request_model.clone());
     let latency_ms = ctx.latency_ms();
     let session_id = ctx.session_id.clone();
+    let attempts = ctx.attempt_count();
 
     tokio::spawn(async move {
         log_usage_internal(
@@ -602,6 +606,7 @@ fn spawn_log_usage(
             is_streaming,
             status_code,
             Some(session_id),
+            attempts,
         )
         .await;
     });
@@ -635,6 +640,7 @@ async fn log_usage_internal(
     is_streaming: bool,
     status_code: u16,
     session_id: Option<String>,
+    attempts: u32,
 ) {
     use super::usage::logger::UsageLogger;
 
@@ -674,6 +680,7 @@ async fn log_usage_internal(
         session_id,
         None, // provider_type
         is_streaming,
+        attempts,
     ) {
         log::warn!("[USG-001] 记录使用量失败: {e}");
     }
@@ -1107,6 +1114,7 @@ mod tests {
             false,
             200,
             None,
+            1,
         )
         .await;
 
@@ -1177,6 +1185,7 @@ mod tests {
             false,
             200,
             None,
+            1,
         )
         .await;
 
@@ -1257,6 +1266,7 @@ mod tests {
             false,
             200,
             None,
+            1,
         )
         .await;
 

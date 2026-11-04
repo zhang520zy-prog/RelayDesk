@@ -675,7 +675,9 @@ function AppRoutingCard({ app }: { app: string }) {
                     {r.requestModel ?? "—"}
                   </span>
                   <span className="rd-route-recent__arrow">→</span>
-                  <span className="rd-route-recent__lane">{r.providerName}</span>
+                  <span className="rd-route-recent__lane">
+                    {r.providerName}
+                  </span>
                   <span
                     className={`rd-route-recent__status${
                       r.statusCode >= 400 ? " rd-route-recent__status--bad" : ""

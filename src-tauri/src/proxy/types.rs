@@ -28,7 +28,8 @@ pub struct ProxyConfig {
 }
 
 fn default_streaming_first_byte_timeout() -> u64 {
-    60
+    // 默认值单一来源：crate::proxy::defaults（D2 通用档 120s）
+    crate::proxy::defaults::GENERIC_FIRST_BYTE_TIMEOUT as u64
 }
 
 fn default_streaming_idle_timeout() -> u64 {
@@ -48,7 +49,7 @@ impl Default for ProxyConfig {
             request_timeout: 600,
             enable_logging: true,
             live_takeover_active: false,
-            streaming_first_byte_timeout: 60,
+            streaming_first_byte_timeout: crate::proxy::defaults::GENERIC_FIRST_BYTE_TIMEOUT as u64,
             streaming_idle_timeout: 120,
             non_streaming_timeout: 600,
         }
