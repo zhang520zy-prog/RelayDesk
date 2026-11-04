@@ -538,6 +538,11 @@ pub struct RoutingViewRow {
     /// 该线路最后一次实际处理请求的时间戳（秒）；从未服务过为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<i64>,
+    /// 正在服务请求中（"回答中"徽标）
+    pub in_flight: bool,
+    /// 分组行专属：正在服务的成员线路名（供"回答中：xxx"显示）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_flight_names: Vec<String>,
 }
 
 /// 最近一条代理请求的路由回放行（"这条请求走了谁"）
@@ -725,7 +730,28 @@ pub async fn get_routing_view(
             pool_models,
             pool_strategy,
             last_used_at: last_used.get(&pid).copied(),
+            in_flight: false,
+            in_flight_names: Vec::new(),
         });
+    }
+
+    // 在途标记：普通行查自身 id；分组行查成员 id 集合并附服务成员名
+    let in_flight_ids = match &router {
+        Some(r) => r.in_flight_ids(&app_type),
+        None => Default::default(),
+    };
+    for row in &mut candidates {
+        if row.pool_strategy.is_some() {
+            row.in_flight_names = row
+                .pool_members
+                .iter()
+                .filter(|m| in_flight_ids.contains(&m.id))
+                .map(|m| m.name.clone())
+                .collect();
+            row.in_flight = !row.in_flight_names.is_empty();
+        } else {
+            row.in_flight = in_flight_ids.contains(&row.provider_id);
+        }
     }
 
     // 分组行的实况聚合：请求日志按实际服务的成员线路 id 记录，

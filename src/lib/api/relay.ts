@@ -861,6 +861,10 @@ export interface RoutingViewRow {
   poolStrategy?: string;
   /** 该线路最后一次实际处理请求的时间（秒）；从未服务过为 undefined */
   lastUsedAt?: number;
+  /** 正在服务请求中（"回答中"徽标） */
+  inFlight?: boolean;
+  /** 分组行：正在服务的成员线路名 */
+  inFlightNames?: string[];
 }
 
 export interface RoutePoolView {

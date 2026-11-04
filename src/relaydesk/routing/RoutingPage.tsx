@@ -542,6 +542,13 @@ function AppRoutingCard({ app }: { app: string }) {
                         {t("poolBadge", { n: c.poolMembers.length })}
                       </span>
                     )}
+                    {c.inFlight && (
+                      <span className="rd-route-live__row-serving">
+                        {t("laneServing", {
+                          name: c.inFlightNames?.[0] ?? c.providerName,
+                        })}
+                      </span>
+                    )}
                   </span>
                   <span
                     className={`rd-route-live__row-dot rd-route-live__row-dot--${c.circuit}`}

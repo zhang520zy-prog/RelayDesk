@@ -167,6 +167,9 @@ pub struct ForwardError {
 /// 不需要每条出口路径都手动调用。
 pub(crate) struct ActiveConnectionGuard {
     status: Arc<RwLock<ProxyStatus>>,
+    /// 顺路携带的在途线路标记：与连接同生命周期，流式响应期间
+    /// 持续显示"回答中"。Drop 时随 guard 一起释放。
+    pub(crate) in_flight: Option<crate::proxy::provider_router::InFlightGuard>,
 }
 
 impl ActiveConnectionGuard {
@@ -175,7 +178,10 @@ impl ActiveConnectionGuard {
             let mut s = status.write().await;
             s.active_connections = s.active_connections.saturating_add(1);
         }
-        Self { status }
+        Self {
+            status,
+            in_flight: None,
+        }
     }
 }
 
@@ -478,6 +484,14 @@ impl RequestForwarder {
         // 在流式 body 的 future 内才真正 drop。
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
         result.map(|mut fr| {
+            let mut guard = guard;
+            // 在途标记只挂"最终实际在回答"的线路——Ok 路径的 fr.provider
+            // 才是服务方；Err 路径无服务方不标记。guard 随连接走完整
+            // 响应生命周期（含流式），drop 自动解除。
+            guard.in_flight = Some(
+                self.router
+                    .mark_in_flight(app_type.as_str(), &fr.provider.id),
+            );
             fr.connection_guard = Some(guard);
             fr
         })

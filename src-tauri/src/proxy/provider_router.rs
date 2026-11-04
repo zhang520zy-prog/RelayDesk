@@ -7,7 +7,7 @@ use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
 use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -90,10 +90,33 @@ pub(crate) fn seed_queue_if_empty(
     Ok(candidates)
 }
 
+/// 在途请求标记：Drop 时自动解除。用 std::sync::Mutex 而非 tokio RwLock——
+/// Drop 里不能 await，而临界区只做 HashMap 操作，纳秒级。
+pub struct InFlightGuard {
+    map: Arc<std::sync::Mutex<HashMap<String, HashSet<String>>>>,
+    app_type: String,
+    provider_id: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut m) = self.map.lock() {
+            if let Some(set) = m.get_mut(&self.app_type) {
+                set.remove(&self.provider_id);
+                if set.is_empty() {
+                    m.remove(&self.app_type);
+                }
+            }
+        }
+    }
+}
+
 /// 供应商路由器
 pub struct ProviderRouter {
     /// 数据库连接
     db: Arc<Database>,
+    /// 正在服务请求中的线路：app_type -> provider_id 集合
+    in_flight: Arc<std::sync::Mutex<HashMap<String, HashSet<String>>>>,
     /// 熔断器管理器 - key 格式: "app_type:provider_id"
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
     /// sticky 路由策略的会话钉住表：session_key -> (provider_id, 记录时间)
@@ -117,7 +140,32 @@ impl ProviderRouter {
             rotate_cursors: Arc::new(RwLock::new(HashMap::new())),
             sunk_providers: Arc::new(RwLock::new(HashMap::new())),
             usage_cache: None,
+            in_flight: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
+    }
+
+    /// 标记某线路正在服务请求（返回 RAII guard，drop 自动解除）。
+    /// 挂在 ForwardResult 上随响应流存活——流式期间"正在回答"持续显示。
+    pub fn mark_in_flight(&self, app_type: &str, provider_id: &str) -> InFlightGuard {
+        if let Ok(mut m) = self.in_flight.lock() {
+            m.entry(app_type.to_string())
+                .or_default()
+                .insert(provider_id.to_string());
+        }
+        InFlightGuard {
+            map: self.in_flight.clone(),
+            app_type: app_type.to_string(),
+            provider_id: provider_id.to_string(),
+        }
+    }
+
+    /// 某应用当前在途的线路 id 集合（路由视图"回答中"徽标数据源）
+    pub fn in_flight_ids(&self, app_type: &str) -> HashSet<String> {
+        self.in_flight
+            .lock()
+            .ok()
+            .and_then(|m| m.get(app_type).cloned())
+            .unwrap_or_default()
     }
 
     /// 接入额度快照缓存（smart 策略的额度信号来源）

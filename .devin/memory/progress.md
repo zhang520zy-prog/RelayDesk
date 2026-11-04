@@ -130,3 +130,15 @@
 - 修复：then_some → then(||) 惰性求值；教训：Rust 里除法/索引等可 panic 表达式严禁塞进 then_some
 - 提交链：30e6a321 一键接管 → c5ab096b 空队列回退 → 433d8f64 分组聚合+状态行 → b1bfa959 请求回放 → 7808c02e 接管提示 → 本修复
 - 待办：C 在途态/B 分组当模型选（已获用户全选授权，按 A→D→C→B 推进，A、D 已交付）
+
+## 2026-11-04 03:10 — C 在途实时态（未提交）+ codex 503 排查中
+- 用户反馈：分组队列行只显静态名不显服务成员 + 想要 magpie 式"当前哪个 API 在答"实时指示 → C 直接做成"回答中：成员名"徽标
+- C 已实现（工作区未提交）：ProviderRouter.in_flight(Mutex<HashMap<app,HashSet>>) + mark_in_flight 返回 RAII InFlightGuard(std::Mutex，Drop 可安全释放) + in_flight_ids；挂法=把 InFlightGuard 塞进 ActiveConnectionGuard.in_flight（forwarder.rs ~168/485），随连接走完整响应生命周期（含流式），Ok 路径按 fr.provider.id 标记、Err 不标——一处改动覆盖全部 6 条 handler；get_routing_view 行级 in_flight + 分组行 in_flight_names；前端「回答中：{{name}}」绿边脉冲徽标（laneServing key）；relay.ts inFlight/inFlightNames
+- 排障中：codex 客户端打 127.0.0.1:15721/v1/responses 收 503 Unknown error（接管已生效但代理返回 503）——查 beta 日志定位是 NoProvidersConfigured/熔断/上游错误
+- 提交链：…b1bfa959 请求回放 → 7808c02e 接管提示 → f2f8cbd7 除零修复 → C 未提交
+
+## 2026-11-04 13:15 — codex 死端口根因查明 + C 在途态提交
+- 用户报 codex 503/连接失败：诊断出三重状态错乱——①live config.toml 13:02 被外部改写（model_providers 段整个消失，疑似 ChatGPT.app 覆盖）②proxy 监听器未运行（13:00 重启后无 SRV-001，启动恢复读到 enabled=0）③proxy_config.enabled=1 残留。备份 372B 完好可恢复
+- 自愈路径已验证存在：set_takeover_for_app 快速路径检查 live_matches_current_proxy，不匹配→恢复备份→重新接管→start()
+- C 提交：in_flight 标记骑 ActiveConnectionGuard 随响应生命周期（含流式），router.in_flight_ids → 视图行 in_flight + 分组行 in_flight_names → 前端「回答中：成员名」绿边脉冲徽标——同时解决用户"分组行只显静态名"反馈
+- 遗留：①用户截图 503 时的上游失败原因未明（需请求级 DEBUG 日志）②live 被外部覆盖无看门狗（enabled=1 但 live 不指向代理时无自动修复）③B 分组当模型选 未开工

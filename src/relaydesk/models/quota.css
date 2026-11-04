@@ -309,6 +309,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+.rd-route-live__row-serving {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-accent, #22c55e);
+  border: 1px solid var(--rd-accent, #22c55e);
+  animation: rd-serving-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes rd-serving-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
 .rd-route-live__row {
   display: flex;
   align-items: center;

@@ -769,6 +769,7 @@
   "recentRequests": "最近请求",
   "recentRequestVia": "经 {{model}}",
   "routingTakeoverNote": "路由接管中 · 上游由队列决定，模型中心的应用选择仅作空队列回退",
+  "laneServing": "回答中：{{name}}",
   "circuit_closed": "熔断器关闭（正常）",
   "circuit_half_open": "半开（试探中）",
   "circuit_open": "熔断中",
