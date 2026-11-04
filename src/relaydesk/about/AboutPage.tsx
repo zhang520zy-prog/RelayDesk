@@ -118,7 +118,10 @@ export function AboutPage() {
   } | null>(null);
   // 读当前 bundle 的真实身份：beta 构建应显示 "RelayDesk Beta / 3.25.0-beta.x"，
   // 而不是 package.json 里的正式版版本号（隔离构建时两者不同）。
-  const [appIdentity, setAppIdentity] = useState({ name: "RelayDesk", version: pkgVersion });
+  const [appIdentity, setAppIdentity] = useState({
+    name: "RelayDesk",
+    version: pkgVersion,
+  });
 
   useEffect(() => {
     void Promise.all([getName(), getVersion()])
