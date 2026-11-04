@@ -1277,10 +1277,15 @@ fn apply_model_blocking(
         });
     universal.base_url = account.base_url.clone();
     universal.api_key = key.to_string();
-    universal.apps.claude = account.apply_apps.claude;
-    universal.apps.codex = account.apply_apps.codex;
-    universal.apps.gemini = account.apply_apps.gemini;
-    universal.apps.grok = account.apply_apps.grok;
+    // 只增不删：本次 apply 的目标端打开对应 app 开关；不在目标里的 app
+    // 保持原值——「这次没勾」只是本次不往它写，不等于移除它已应用的线路。
+    // 若用 apply_apps 整体覆盖，针对单端的 apply 会把其他端开关写成
+    // false，之后 sync_universal_to_apps 会物理删除那端的子线路
+    // （「给 codex 应用后 claude 的模型没了」的实锤 bug）。
+    universal.apps.claude |= targets.contains(&AppType::Claude);
+    universal.apps.codex |= targets.contains(&AppType::Codex);
+    universal.apps.gemini |= targets.contains(&AppType::Gemini);
+    universal.apps.grok |= targets.contains(&AppType::GrokBuild);
 
     // Only this request's targets receive the selected model. A targeted retry
     // must not rewrite another app's child on the shared parent.

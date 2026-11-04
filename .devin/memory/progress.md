@@ -142,3 +142,8 @@
 - 自愈路径已验证存在：set_takeover_for_app 快速路径检查 live_matches_current_proxy，不匹配→恢复备份→重新接管→start()
 - C 提交：in_flight 标记骑 ActiveConnectionGuard 随响应生命周期（含流式），router.in_flight_ids → 视图行 in_flight + 分组行 in_flight_names → 前端「回答中：成员名」绿边脉冲徽标——同时解决用户"分组行只显静态名"反馈
 - 遗留：①用户截图 503 时的上游失败原因未明（需请求级 DEBUG 日志）②live 被外部覆盖无看门狗（enabled=1 但 live 不指向代理时无自动修复）③B 分组当模型选 未开工
+
+## 2026-11-04 14:20 — 修复 10000% + 跨端应用互删 bug
+- 成功率 10000%：get_provider_stats 返回 0–100，RoutingViewRow 契约 0–1 → 前端 *100 双重缩放；后端两处归一化（普通行 + 分组聚合行）。首个真实流量才暴露
+- 跨端互删（用户确认 B 现象）：apply_model_blocking 用 account.apply_apps 整体覆盖 universal.apps 四开关——对 codex apply 时 apply_apps.claude=false → 共享父供应商 claude 标记被写死 → 后续 sync_universal_to_apps（复数同步会物理删除 enabled=false 的子线路）→ claude 线路+模型没了。修复：|= 只增不删，仅目标端置位；移除走显式指派路径
+- 测试：relay 80 + provider 123 全绿

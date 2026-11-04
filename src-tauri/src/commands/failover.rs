@@ -722,7 +722,8 @@ pub async fn get_routing_view(
             sunk: sunk.contains(&pid),
             today_requests: counts.get(&pid).copied().unwrap_or(0),
             avg_latency_ms: latency.get(&pid).copied(),
-            success_rate: success.get(&pid).copied(),
+            // get_provider_stats 返回 0–100 百分数；视图契约是 0–1 小数（前端 *100 显示）
+            success_rate: success.get(&pid).map(|s| s / 100.0),
             weight,
             provider_id: pid.clone(),
             provider_name: name,
@@ -792,7 +793,8 @@ pub async fn get_routing_view(
         // 注意：除法必须放进 then 闭包里——then_some 会无条件先求值参数，
         // lat_n==0（成员尚无请求记录）时会在 then_some 里先除零崩溃
         row.avg_latency_ms = (lat_n > 0).then(|| lat_weighted / lat_n);
-        row.success_rate = (ok_n > 0).then(|| (ok_weighted / ok_n as f64) as f32);
+        // 与上行同口径：成员 success_rate 是 0–100，归一化到 0–1
+        row.success_rate = (ok_n > 0).then(|| (ok_weighted / ok_n as f64 / 100.0) as f32);
         // 熔断聚合：全部成员断开才算整组断开；任一成员降级则显示半开
         if let Some(r) = &router {
             let mut open = 0usize;
