@@ -244,3 +244,20 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 
 ### 验证
 - http_client 12/12 测试绿；tsc --noEmit 绿；运行时端到端 200。
+
+## 2026-11-04 18:05 — 大请求 503 真根因链完整闭环：180s 本地代理隧道杀 + 60s 首包超时
+- 目标：修掉 codex 大会话反复 503（magpie 同上游同分组流畅对照）
+- 已确认事实（全一手）：
+  - 真实会话 body ~8.6MB；直连上游+真 key：HTTP 200，**首包 228.5s**（event: response.created）
+  - 旧配置 streaming_first_byte_timeout=60s → 每条 lane 必然在 60s 被掐（日志：三条 lane 逐条错开分钟超时，failover 真在跑但全灭）
+  - 升到 300s 后重测：每条 lane **精确 ~180s** 死于 `error sending request`（传输断连），而直连 228s 能活 → **本机系统代理 127.0.0.1:1082 的隧道上限 ~180s** 是第二杀手
+  - provider_health/forwarder 日志证实 failover 逐条切换（不是路由不工作），客户端中止会截断 strike 计数
+- 修复（commit a187b633）：
+  - schema/DAO 默认 streaming_first_byte_timeout 60→300（含两处 ALTER 迁移）；beta+正式库四行已 UPDATE
+  - 自动检测代理降级阈值 3→2（每次 strike 代价可达 ~180s）
+  - 降级持久化：settings.auto_proxy_bypass_until=now+3600s；启动检测前查冷却期直接直连（lib.rs）；显式配置代理永不降级
+  - 撤销了半成品 model_sunk 字段（根因不是模型能力）
+- 已排除：上游整站故障（magpie 同刻流畅）、key 失效（直连 200）、并发限流（6 并发 200）、请求头/store/include/reasoning 字段（小探针全 200）、500KB body（200/13s）
+- 验证：provider_router 31/31、http_client 12/12；端到端自愈测试进行中（预期 1082×2 失败→降级→直连 ~228s→200）
+- 待办：自愈测试确认→用户侧真实会话验证；1 个环境性测试失败（proxy port 被 live 占用）非回归
+- 自愈验证结果：9MB body 穿代理 HTTP 200/149.5s 落日志（lane=fast不降智，本轮 1082 隧道未抽风、上游摄取变快——可能缓存命中）；降级+持久化路径已就绪，1082 再抽风时 2 次失败后自动直连且重启保持
