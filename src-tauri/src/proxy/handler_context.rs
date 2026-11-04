@@ -244,11 +244,13 @@ impl RequestContext {
                 (0, 0, 0)
             };
 
-        // 故障转移关闭时强制 max_retries=0（仅尝试 1 个 provider），与「不超时 + 不切换」语义一致。
+        // 故障转移关闭时仅尝试 1 个 provider，与「不超时 + 不切换」语义一致。
+        // §5.5：max_retries 语义为「最多尝试几条线路」，0 = 全部候选；
+        // 因此关闭故障转移传 1，不是 0。
         let max_retries = if self.app_config.auto_failover_enabled {
             self.app_config.max_retries
         } else {
-            0
+            1
         };
 
         RequestForwarder::new(

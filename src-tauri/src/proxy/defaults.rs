@@ -28,62 +28,18 @@ pub struct AppProxyDefaults {
 }
 
 /// 返回某应用的行级默认值；未知应用按通用档。
-/// 与历史 per-app 字面量一致，仅首包超时按 D2 收敛。
+/// 与历史 per-app 字面量一致，仅首包超时按 D2 收敛；
+/// max_retries 按 §5.5 统一为 0（= 最多尝试全部候选线路）。
 pub fn app_proxy_defaults(app_type: &str) -> AppProxyDefaults {
-    let (retries, fb, idle, cb_fail, cb_succ, cb_timeout, cb_rate, cb_min) = match app_type {
-        "claude" => (
-            6,
-            GENERIC_FIRST_BYTE_TIMEOUT,
-            180,
-            8,
-            3,
-            90,
-            0.7,
-            15,
-        ),
-        "codex" => (
-            3,
-            CODEX_FIRST_BYTE_TIMEOUT,
-            120,
-            4,
-            2,
-            60,
-            0.6,
-            10,
-        ),
-        "gemini" => (
-            5,
-            GENERIC_FIRST_BYTE_TIMEOUT,
-            120,
-            4,
-            2,
-            60,
-            0.6,
-            10,
-        ),
-        "grokbuild" => (
-            3,
-            GENERIC_FIRST_BYTE_TIMEOUT,
-            120,
-            4,
-            2,
-            60,
-            0.6,
-            10,
-        ),
-        _ => (
-            3,
-            GENERIC_FIRST_BYTE_TIMEOUT,
-            120,
-            4,
-            2,
-            60,
-            0.6,
-            10,
-        ),
+    let (fb, idle, cb_fail, cb_succ, cb_timeout, cb_rate, cb_min) = match app_type {
+        "claude" => (GENERIC_FIRST_BYTE_TIMEOUT, 180, 8, 3, 90, 0.7, 15),
+        "codex" => (CODEX_FIRST_BYTE_TIMEOUT, 120, 4, 2, 60, 0.6, 10),
+        "gemini" => (GENERIC_FIRST_BYTE_TIMEOUT, 120, 4, 2, 60, 0.6, 10),
+        "grokbuild" => (GENERIC_FIRST_BYTE_TIMEOUT, 120, 4, 2, 60, 0.6, 10),
+        _ => (GENERIC_FIRST_BYTE_TIMEOUT, 120, 4, 2, 60, 0.6, 10),
     };
     AppProxyDefaults {
-        max_retries: retries,
+        max_retries: 0,
         first_byte_timeout: fb,
         idle_timeout: idle,
         non_streaming_timeout: REQUEST_BUDGET_SECS as i64,
@@ -108,10 +64,9 @@ mod tests {
         for app in ["claude", "gemini", "grokbuild", "anything-else"] {
             assert_eq!(app_proxy_defaults(app).first_byte_timeout, 120, "{app}");
         }
-        // 未动的字段保持历史值
-        assert_eq!(app_proxy_defaults("claude").max_retries, 6);
+        // §5.5：max_retries 默认 0 = 尝试全部候选线路
+        assert_eq!(app_proxy_defaults("claude").max_retries, 0);
         assert_eq!(app_proxy_defaults("claude").idle_timeout, 180);
-        assert_eq!(app_proxy_defaults("gemini").max_retries, 5);
         assert_eq!(app_proxy_defaults("codex").non_streaming_timeout, 600);
     }
 }

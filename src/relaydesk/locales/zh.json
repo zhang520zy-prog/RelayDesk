@@ -756,9 +756,6 @@
   "subscriptionAccountRequired": "备注和 access_token 必填",
   "quotaUnavailable": "额度不可用",
   "delete": "删除",
-  "routingSink": "429沉底",
-  "routingSinkHint": "命中限流(429)的供应商暂时沉到队尾，60秒后自动归位",
-  "sunkProviderHint": "该供应商命中限流正在沉底，点击立即解除",
   "unrest": "解除",
   "weightEditor": "权重",
   "routingLive": "路由实况",
@@ -822,5 +819,9 @@
   "lastUsedHint": "该线路最近一次实际处理请求的时间",
   "lastUsedLive": "最近 {{t}}",
   "poolEdit": "编辑",
-  "poolDone": "完成"
+  "poolDone": "完成",
+  "restHint": "休息至 {time}（{cls}），点击立即重试",
+  "proxyBypassed": "系统代理已暂时绕过，至 {time}",
+  "proxyBypassedHint": "自动检测的代理连续连接失败，已临时直连；到期自动恢复",
+  "restoreProxy": "恢复使用代理"
 }

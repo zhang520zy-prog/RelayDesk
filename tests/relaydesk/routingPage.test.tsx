@@ -22,7 +22,6 @@ function wrapper({ children }: { children: ReactNode }) {
 
 const claudeView: RoutingView = {
   strategy: "order",
-  sinkEnabled: false,
   failoverEnabled: true,
   strategyActive: true,
   candidates: [
@@ -30,7 +29,7 @@ const claudeView: RoutingView = {
       providerId: "p1",
       providerName: "P-One",
       circuit: "closed",
-      sunk: false,
+
       todayRequests: 3,
       avgLatencyMs: 120,
       successRate: 0.97,
@@ -41,7 +40,7 @@ const claudeView: RoutingView = {
       providerId: "p2",
       providerName: "P-Two",
       circuit: "closed",
-      sunk: false,
+
       todayRequests: 0,
       avgLatencyMs: null,
       successRate: null,
@@ -73,7 +72,6 @@ const claudeView: RoutingView = {
 
 const emptyView: RoutingView = {
   strategy: "order",
-  sinkEnabled: false,
   failoverEnabled: false,
   strategyActive: false,
   candidates: [],

@@ -15,8 +15,7 @@ use tokio::sync::RwLock;
 
 /// sticky 会话钉住的保留时长
 const STICKY_TTL: Duration = Duration::from_secs(30 * 60);
-/// 429 沉底默认时长（上游未提供可用 Retry-After 时）
-const SINK_TTL: Duration = Duration::from_secs(60);
+/// 429 沉底默认时长已并入 rest.rs 的分类退避表（BackoffPolicy）
 /// weight 策略的权重上限（防止误填天文数字把展开列表撑爆）
 const MAX_WEIGHT: usize = 16;
 
@@ -123,8 +122,8 @@ pub struct ProviderRouter {
     sticky_sessions: Arc<RwLock<HashMap<String, (String, Instant)>>>,
     /// rotate/weight 策略的轮转游标：app_type -> 已流转次数
     rotate_cursors: Arc<RwLock<HashMap<String, usize>>>,
-    /// 429 沉底表：provider_id -> 解除时间（routing_sink:{app}=on 时参与排序）
-    sunk_providers: Arc<RwLock<HashMap<String, Instant>>>,
+    /// 休息表（§5.1）：失败线路按类别休息，内存态不写盘
+    pub rest_table: crate::proxy::rest::RestTable,
     /// smart 策略读取的额度快照（托管订阅账号按 account_id 查）；
     /// None 时 smart 策略退化为队列原序
     usage_cache: Option<Arc<crate::services::usage_cache::UsageCache>>,
@@ -138,7 +137,7 @@ impl ProviderRouter {
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             sticky_sessions: Arc::new(RwLock::new(HashMap::new())),
             rotate_cursors: Arc::new(RwLock::new(HashMap::new())),
-            sunk_providers: Arc::new(RwLock::new(HashMap::new())),
+            rest_table: crate::proxy::rest::RestTable::new(),
             usage_cache: None,
             in_flight: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
@@ -369,14 +368,12 @@ impl ProviderRouter {
             _ => {}
         }
 
-        // 429 沉底（routing_sink:{app}=on）：命中限流的 provider 排到队尾，
-        // 到点或手动解除后归位；与熔断器互补（熔断=硬失败，沉底=软降权）。
-        if self
-            .read_setting(&format!("routing_sink:{app_type}"))
-            .as_deref()
-            == Some("on")
-        {
-            self.apply_sunk(&mut result).await;
+        // 休息排序 + probeOne + 限流排序（§5.4，默认开启；
+        // rotate/weight 策略下不做限流排序，magpie 同款；
+        // 内部开关 routing_rest_engine=off 时整体退回旧行为）
+        if self.rest_engine_enabled() {
+            self.apply_rest_ordering(app_type, &mut result, strategy.as_str())
+                .await;
         }
 
         Ok(result)
@@ -652,14 +649,61 @@ impl ProviderRouter {
         providers.sort_by_key(|p| latency.get(&p.id).copied().unwrap_or(u64::MAX));
     }
 
-    /// sink：还在沉底期内的 provider 排到队尾（内部顺序不变）。
-    async fn apply_sunk(&self, providers: &mut Vec<Provider>) {
-        let map = self.sunk_providers.read().await;
-        if map.is_empty() {
+    /// 休息排序（§5.4）：
+    /// ready 在前保持顺序；休息中的候选只保留 until 最早的一条（probeOne）。
+    /// 限流排序：曾被限流的 ready 线路按 seq 排到未限流过的 ready 之后
+    /// （rotate/weight 策略下不启用，与 magpie 一致）。
+    /// ready 为空且只有一条候选时，照常尝试这一条。
+    async fn apply_rest_ordering(
+        &self,
+        app_type: &str,
+        providers: &mut Vec<Provider>,
+        strategy: &str,
+    ) {
+        use crate::proxy::rest::{FailClass, RestKey};
+        let snap = self.rest_table.snapshot();
+        if snap.is_empty() {
+            return;
+        }
+        let key_of = |p: &Provider| RestKey {
+            app_type: app_type.to_string(),
+            provider_id: p.id.clone(),
+            model: None,
+        };
+
+        // 限流排序：曾被限流（含已恢复）的线路排后，seq 越大越靠后
+        if strategy != "rotate" && strategy != "weight" {
+            providers.sort_by_key(|p| {
+                snap.get(&key_of(p))
+                    .filter(|e| e.class == FailClass::RateLimit)
+                    .map(|e| e.seq)
+                    .unwrap_or(0)
+            });
+        }
+
+        if providers.len() <= 1 {
             return;
         }
         let now = Instant::now();
-        providers.sort_by_key(|p| u8::from(map.get(&p.id).is_some_and(|until| *until > now)));
+        let mut ready = Vec::with_capacity(providers.len());
+        let mut resting: Vec<(Provider, Instant)> = Vec::new();
+        for p in providers.drain(..) {
+            match snap.get(&key_of(&p)) {
+                Some(entry) if entry.until > now => resting.push((p, entry.until)),
+                _ => ready.push(p),
+            }
+        }
+        // resting 只保留 until 最早的一条（并列取排在前面的）放在 ready 后
+        if !resting.is_empty() {
+            let soonest_idx = resting
+                .iter()
+                .enumerate()
+                .min_by_key(|(idx, (_, until))| (*until, *idx))
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            ready.push(resting.swap_remove(soonest_idx).0);
+        }
+        *providers = ready;
     }
 
     async fn next_rotate_cursor(&self, app_type: &str) -> usize {
@@ -669,24 +713,52 @@ impl ProviderRouter {
         *cursor - 1
     }
 
-    /// 记录一次 429 沉底（forwarder 在可重试失败时调用）。
-    pub async fn sink_provider(&self, provider_id: &str) {
-        let mut map = self.sunk_providers.write().await;
-        map.retain(|_, until| *until > Instant::now());
-        map.insert(provider_id.to_string(), Instant::now() + SINK_TTL);
+    /// 手动解除休息（UI "立即重试"）。前端命令名不变。
+    pub async fn unrest_provider(&self, app_type: &str, provider_id: &str) {
+        self.rest_table.clear(&crate::proxy::rest::RestKey {
+            app_type: app_type.to_string(),
+            provider_id: provider_id.to_string(),
+            model: None,
+        });
     }
 
-    /// 手动解除沉底（UI "Try now"）。
-    pub async fn unrest_provider(&self, provider_id: &str) {
-        self.sunk_providers.write().await.remove(provider_id);
+    /// 休息引擎内部开关（不在界面显示）：`settings.routing_rest_engine=off`
+    /// 时跳过休息排序与休息记录，退回旧行为。默认 on。
+    pub fn rest_engine_enabled(&self) -> bool {
+        self.db
+            .get_setting("routing_rest_engine")
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some("off")
     }
 
-    /// 当前仍在沉底期的 provider 列表（UI 展示用）。
-    pub async fn sunk_provider_ids(&self) -> Vec<String> {
-        let mut map = self.sunk_providers.write().await;
+    /// 该线路当前是否在休息（§5.5 探测线路超时判定用）
+    pub fn is_resting(&self, app_type: &str, provider_id: &str) -> bool {
+        let key = crate::proxy::rest::RestKey {
+            app_type: app_type.to_string(),
+            provider_id: provider_id.to_string(),
+            model: None,
+        };
+        self.rest_table.view(&key, Instant::now()).is_some()
+    }
+
+    /// 当前仍在休息的线路视图（UI "休息至 HH:MM（原因）"）。
+    pub fn resting_provider_views(
+        &self,
+        app_type: &str,
+    ) -> Vec<(String, crate::proxy::rest::RestView)> {
         let now = Instant::now();
-        map.retain(|_, until| *until > now);
-        map.keys().cloned().collect()
+        self.rest_table
+            .snapshot()
+            .into_iter()
+            .filter(|(key, _)| key.app_type == app_type)
+            .filter_map(|(key, _)| {
+                self.rest_table
+                    .view(&key, now)
+                    .map(|v| (key.provider_id, v))
+            })
+            .collect()
     }
 
     /// 读 settings KV（供 forwarder 读 pii_mode 等轻量配置）。
@@ -696,7 +768,8 @@ impl ProviderRouter {
 
     /// 「自动检测代理已降级直连」的冷却期时长（秒）。
     /// 冷却内重启跳过系统代理检测直接直连；到期后重新检测（代理可能已自愈）。
-    pub const AUTO_PROXY_BYPASS_SECS: i64 = 3600;
+    /// 自动代理降级冷却期：30 分钟（§5.6，由设计稿 4.3 修订，原为 1 小时）
+    pub const AUTO_PROXY_BYPASS_SECS: i64 = 30 * 60;
     pub const AUTO_PROXY_BYPASS_KEY: &'static str = "auto_proxy_bypass_until";
 
     /// 持久化自动代理降级冷却截止时间（epoch 秒）。内存态降级标记重启即丢，
@@ -1437,30 +1510,139 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn test_sink_pushes_rate_limited_provider_to_back() {
+    async fn test_rest_pushes_rate_limited_provider_to_back() {
         let _home = TempHome::new();
         let db = failover_app(&["a", "b", "c"]).await;
-        db.set_setting("routing_sink:claude", "on").unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        router.sink_provider("a").await;
+        // 休息机制始终生效（无开关）：分类一次 429 → 沉到队尾
+        let key = crate::proxy::rest::RestKey {
+            app_type: "claude".to_string(),
+            provider_id: "a".to_string(),
+            model: None,
+        };
+        let provider_a =
+            Provider::with_id("a".to_string(), "a".to_string(), serde_json::json!({}), None);
+        let classified = crate::proxy::rest::classify_failure(
+            &crate::proxy::error::ProxyError::UpstreamError {
+                status: 429,
+                body: None,
+                retry_after: None,
+            },
+            &provider_a,
+        );
+        router
+            .rest_table
+            .record_failure(key.clone(), &classified, std::time::Instant::now());
 
         let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "b");
         assert_eq!(providers[2].id, "a");
-        assert_eq!(router.sunk_provider_ids().await, vec!["a".to_string()]);
+        assert_eq!(
+            router
+                .resting_provider_views("claude")
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a"]
+        );
 
-        // 手动解除后回到队首
-        router.unrest_provider("a").await;
+        // 手动解除（跨应用 unrest 用对应 app_type 键）后回到队首
+        router.unrest_provider("claude", "a").await;
         let providers = router.select_providers("claude", None, None).await.unwrap();
         assert_eq!(providers[0].id, "a");
-        assert!(router.sunk_provider_ids().await.is_empty());
+        assert!(router.resting_provider_views("claude").is_empty());
+    }
 
-        // 开关 off 时沉底表不影响排序
-        db.set_setting("routing_sink:claude", "off").unwrap();
-        router.sink_provider("a").await;
+    fn record_rate_limit(
+        router: &ProviderRouter,
+        provider_id: &str,
+        retry_after: std::time::Duration,
+    ) {
+        let provider = Provider::with_id(
+            provider_id.to_string(),
+            provider_id.to_string(),
+            serde_json::json!({}),
+            None,
+        );
+        let classified = crate::proxy::rest::classify_failure(
+            &crate::proxy::error::ProxyError::UpstreamError {
+                status: 429,
+                body: None,
+                retry_after: Some(retry_after),
+            },
+            &provider,
+        );
+        router.rest_table.record_failure(
+            crate::proxy::rest::RestKey {
+                app_type: "claude".to_string(),
+                provider_id: provider_id.to_string(),
+                model: None,
+            },
+            &classified,
+            std::time::Instant::now(),
+        );
+    }
+
+    /// §5.7 probe_one_keeps_soonest_resting：三条休息中的线路，
+    /// 只有「最早恢复」的一条留在候选队尾做探测，其余不进列表。
+    #[tokio::test]
+    #[serial]
+    async fn probe_one_keeps_soonest_resting() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b", "c", "d"]).await;
+        let router = ProviderRouter::new(db);
+        // b 休息 120s、c 180s、d 60s——d 最早恢复
+        record_rate_limit(&router, "b", std::time::Duration::from_secs(120));
+        record_rate_limit(&router, "c", std::time::Duration::from_secs(180));
+        record_rate_limit(&router, "d", std::time::Duration::from_secs(60));
+
         let providers = router.select_providers("claude", None, None).await.unwrap();
-        assert_eq!(providers[0].id, "a");
+        let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "d"], "ready + 最早恢复的探测线路");
+    }
+
+    /// §5.7 dead_lane_not_retried_after_first_failure：b、c 传输失败后
+    /// 第二次选路只含 P1(a) + 一条探测线路，不再两条都等满超时。
+    #[tokio::test]
+    #[serial]
+    async fn dead_lane_not_retried_after_first_failure() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b", "c"]).await;
+        let router = ProviderRouter::new(db);
+        let dead = Provider::with_id(
+            "b".to_string(),
+            "b".to_string(),
+            serde_json::json!({}),
+            None,
+        );
+        let classified = crate::proxy::rest::classify_failure(
+            &crate::proxy::error::ProxyError::ForwardFailed {
+                kind: crate::proxy::TransportKind::Connect,
+                message: "connection refused".to_string(),
+            },
+            &dead,
+        );
+        for id in ["b", "c"] {
+            router.rest_table.record_failure(
+                crate::proxy::rest::RestKey {
+                    app_type: "claude".to_string(),
+                    provider_id: id.to_string(),
+                    model: None,
+                },
+                &classified,
+                std::time::Instant::now(),
+            );
+        }
+
+        let providers = router.select_providers("claude", None, None).await.unwrap();
+        let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "P1 + 一条探测线路");
+        assert_eq!(ids[0], "a");
+        assert!(
+            ids[1] == "b" || ids[1] == "c",
+            "探测线路是最早进入休息的那条"
+        );
     }
 
     fn quota_with(utilization: f64, resets_in_secs: i64) -> SubscriptionQuota {

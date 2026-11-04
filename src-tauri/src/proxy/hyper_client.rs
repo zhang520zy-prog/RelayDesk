@@ -4,7 +4,7 @@
 //! Supports HTTP CONNECT tunneling through upstream proxies.
 //! Falls back to hyper-util Client (title-case headers) when raw write is not feasible.
 
-use super::ProxyError;
+use super::{ProxyError, TransportKind};
 use bytes::Bytes;
 use futures::{stream::Stream, StreamExt};
 use http_body_util::BodyExt;
@@ -181,7 +181,7 @@ impl ProxyResponse {
                 let mut body = bytes::BytesMut::new();
                 while let Some(chunk) = stream.next().await {
                     let chunk = chunk.map_err(|e| {
-                        ProxyError::ForwardFailed(format!("Failed to read response body: {e}"))
+                        ProxyError::ForwardFailed { kind: TransportKind::Body, message: format!("Failed to read response body: {e}") }
                     })?;
                     if body.len() + chunk.len() > max_bytes {
                         return Err(ProxyError::ResponseBodyTooLarge(body.len() + chunk.len()));
@@ -310,7 +310,7 @@ pub async fn send_request(
         .method(method)
         .uri(&uri)
         .body(http_body_util::Full::new(Bytes::from(body)))
-        .map_err(|e| ProxyError::ForwardFailed(format!("Failed to build request: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Failed to build request: {e}") })?;
 
     *req.headers_mut() = headers;
     *req.extensions_mut() = original_extensions;
@@ -319,7 +319,7 @@ pub async fn send_request(
     let resp = tokio::time::timeout(timeout, client.request(req))
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?
-        .map_err(|e| ProxyError::ForwardFailed(format!("上游请求失败: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("上游请求失败: {e}") })?;
 
     Ok(ProxyResponse::Hyper(resp))
 }
@@ -398,7 +398,7 @@ async fn send_raw_request(
     let scheme = uri.scheme_str().unwrap_or("https");
     let host = uri
         .host()
-        .ok_or_else(|| ProxyError::ForwardFailed("URI has no host".into()))?;
+        .ok_or_else(|| ProxyError::ForwardFailed { kind: TransportKind::Send, message: "URI has no host".into() })?;
     let port = uri
         .port_u16()
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
@@ -414,27 +414,27 @@ async fn send_raw_request(
         ProxyStream::Tcp(
             tokio::net::TcpStream::connect((host, port))
                 .await
-                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
+                .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Connect, message: format!("TCP connect failed: {e}") })?,
         )
     };
 
     if scheme == "https" {
         let tls_connector = global_tls_connector();
         let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Invalid server name: {e}") })?;
         let mut tls_stream = tls_connector
             .connect(server_name, stream)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Tls, message: format!("TLS handshake failed: {e}") })?;
 
         tls_stream
             .write_all(&raw)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Write failed: {e}") })?;
         tls_stream
             .flush()
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Flush failed: {e}") })?;
 
         let filtered = WriteFilter::new(tls_stream);
         do_hyper_response(filtered, method.clone()).await
@@ -443,11 +443,11 @@ async fn send_raw_request(
         stream
             .write_all(&raw)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Write failed: {e}") })?;
         stream
             .flush()
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Flush failed: {e}") })?;
 
         let filtered = WriteFilter::new(stream);
         do_hyper_response(filtered, method.clone()).await
@@ -469,11 +469,11 @@ async fn connect_via_proxy(
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let parsed = url::Url::parse(proxy_url)
-        .map_err(|e| ProxyError::ForwardFailed(format!("Invalid proxy URL: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Invalid proxy URL: {e}") })?;
 
     let proxy_host = parsed
         .host_str()
-        .ok_or_else(|| ProxyError::ForwardFailed("Proxy URL has no host".into()))?;
+        .ok_or_else(|| ProxyError::ForwardFailed { kind: TransportKind::Send, message: "Proxy URL has no host".into() })?;
     let proxy_port = parsed
         .port()
         .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
@@ -491,17 +491,17 @@ async fn connect_via_proxy(
     // Connect to the proxy
     let tcp = tokio::net::TcpStream::connect((proxy_host, proxy_port))
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Proxy TCP connect failed: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Connect, message: format!("Proxy TCP connect failed: {e}") })?;
 
     // Wrap with TLS if the proxy URL uses https://
     let mut stream: ProxyStream = if parsed.scheme() == "https" {
         let tls_connector = global_tls_connector();
         let server_name = rustls::pki_types::ServerName::try_from(proxy_host.to_string())
-            .map_err(|e| ProxyError::ForwardFailed(format!("Invalid proxy server name: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Invalid proxy server name: {e}") })?;
         let tls_stream = tls_connector
             .connect(server_name, tcp)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Proxy TLS handshake failed: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Tls, message: format!("Proxy TLS handshake failed: {e}") })?;
         ProxyStream::Tls(Box::new(tls_stream))
     } else {
         ProxyStream::Tcp(tcp)
@@ -520,11 +520,11 @@ async fn connect_via_proxy(
     stream
         .write_all(connect_req.as_bytes())
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT write failed: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("CONNECT write failed: {e}") })?;
     stream
         .flush()
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT flush failed: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("CONNECT flush failed: {e}") })?;
 
     // Read the proxy's response status line
     let mut reader = BufReader::new(&mut stream);
@@ -532,7 +532,7 @@ async fn connect_via_proxy(
     reader
         .read_line(&mut status_line)
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT read failed: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("CONNECT read failed: {e}") })?;
 
     // Expect "HTTP/1.1 200 ..." or "HTTP/1.0 200 ..."
     if !status_line.contains(" 200 ") {
@@ -542,10 +542,10 @@ async fn connect_via_proxy(
                 status_line.trim()
             )));
         }
-        return Err(ProxyError::ForwardFailed(format!(
+        return Err(ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!(
             "Proxy CONNECT rejected: {}",
             status_line.trim()
-        )));
+        ) });
     }
 
     // Drain remaining response headers (until empty line)
@@ -554,7 +554,7 @@ async fn connect_via_proxy(
         reader
             .read_line(&mut line)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT header read: {e}")))?;
+            .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("CONNECT header read: {e}") })?;
         if line.trim().is_empty() {
             break;
         }
@@ -691,7 +691,7 @@ where
         .preserve_header_case(true)
         .handshake::<_, http_body_util::Full<Bytes>>(io)
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Handshake failed: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Handshake failed: {e}") })?;
 
     // Spawn the connection driver (reads responses from the stream)
     tokio::spawn(async move {
@@ -706,12 +706,12 @@ where
         .method(method)
         .uri("/")
         .body(http_body_util::Full::new(Bytes::new()))
-        .map_err(|e| ProxyError::ForwardFailed(format!("Build dummy request: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Build dummy request: {e}") })?;
 
     let resp = sender
         .send_request(dummy_req)
         .await
-        .map_err(|e| ProxyError::ForwardFailed(format!("Response parse failed: {e}")))?;
+        .map_err(|e| ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!("Response parse failed: {e}") })?;
 
     Ok(ProxyResponse::Hyper(resp))
 }

@@ -261,3 +261,25 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 验证：provider_router 31/31、http_client 12/12；端到端自愈测试进行中（预期 1082×2 失败→降级→直连 ~228s→200）
 - 待办：自愈测试确认→用户侧真实会话验证；1 个环境性测试失败（proxy port 被 live 占用）非回归
 - 自愈验证结果：9MB body 穿代理 HTTP 200/149.5s 落日志（lane=fast不降智，本轮 1082 隧道未抽风、上游摄取变快——可能缓存命中）；降级+持久化路径已就绪，1082 再抽风时 2 次失败后自动直连且重启保持
+
+## 2026-11-04 20:15 — 阶段0落地并全量验收通过（df9c490b + bcaff531）
+- 目标：路由重构设计稿阶段0（§4.1–4.3，D1/D2）全部落地 + 验收
+- 已确认事实：cargo test --lib 3047/0失败；--test '*' 全绿（~133）；vitest 232；typecheck/prettier 干净。新测试4个（迁移收敛、attempts列、attempt往返+清理、组合两死一成）全通过。beta+正式库已手动 v20（codex240/其他120 + attempts列 + attempt表）
+- 已排除：统一300s旧修法被D2取代（codex240/其他120）；迁移只动60/90/300未自定义行，150等自定义保留（测试断言）
+- 决策与理由：attempt 记录在 timed_forward 包装层做（4个self.forward调用点含整流重试，逐调用行最诚实）；request_logs.attempts 经 ctx.attempt_count() 穿到全部日志站点（dedup request_id 与 attempt request_id 不同键——attempt表自洽，request_logs只记次数）
+- 验证：组合测试真实 TCP 桩两死一成 → 3行 attempt 顺序 lane-dead-1/2→lane-live success 200 ✓
+- 待办：阶段1 = rest.rs 休息引擎+classify_failure表驱动+Retry-After解析（§5）；管线休息排序+probeOne+限流排序，删 sunk_providers/SINK_TTL/routing_sink；时间预算+探测60s上限；降级修正（阈值回3/仅Connect+Tls/降级前双探测/冷却30min——取代我的阈值2+1h冷却）；阶段1测试矩阵+真实流量验证
+- 注意：D7 规定 forwarder.rs/provider_router.rs 每阶段只能一方改——本线独占 ✓
+
+## 2026-11-04 21:00 — 阶段1（§5.1–5.7）全量落地：rest引擎+预算+双探测降级，3059测试绿
+- 目标：设计稿阶段1 止血——休息引擎、时间预算、代理降级修正，取代早期 ad-hoc 修法
+- 已确认事实（§5.x 对照实现）：
+  - rest.rs 已接线：select_providers 尾部 apply_rest_ordering（ready在前+probeOne+RateLimit排序，rotate/weight不做限流排序）；Retryable臂 classify_failure→rest_table.record_failure，熔断器仅 Connect/Tls 计数，其余 neutral 释放
+  - 时间预算：deadline=now+min(non_streaming_timeout,600默认)；循环内剩余预算检查；attempt_budget=min(60s,剩余)仅对休息中且非唯一候选；first_byte/non_streaming 各段超时均被 attempt_budget 封顶（prime_streaming/validate_stream_start/prepare_success 参数化）
+  - max_retries 语义改「最多尝试几条线路」，0=全部候选（默认）；handler_context 故障转移关时传 1；defaults.rs 全应用 0
+  - 降级：阈值回 3；仅 ForwardFailed{Connect,Tls} 计数（counts_for_auto_demote 谓词）；阈值达后后台双探测（直连 TCP+TLS / 经代理 CONNECT 各≤5s，tokio spawn_blocking，无 runtime 同步跑，测试可注入判定）；「直连通+代理断」才降级否则清零；冷却 3600→1800s；RoutingView.autoProxyBypassUntil + restore_auto_proxy 命令 + 路由页横幅「系统代理已暂时绕过，至 HH:MM」+「恢复使用代理」按钮
+  - 删除：sunk_providers/SINK_TTL/sink_provider/sunk_provider_ids/get_routing_sink/set_routing_sink/list_sunk_providers + 前端 sinkEnabled/routingSink 开关/键 + MSW handlers + RoutingViewRow.sunk→restUntilEpoch/restClass
+  - 内部开关 routing_rest_engine=off 退回旧行为（跳过休息排序与记录，不在界面显示）
+- 已排除：rest表不落盘（设计稿明确内存态）；旧 routing_sink 设置键不再读取（死键，留无妨）
+- 验证：lib 全量 3059/0失败；新增测试 probe_one_keeps_soonest_resting、dead_lane_not_retried_after_first_failure、demote_counts_only_connect_and_tls、demote_requires_direct_probe_success；vitest routingPage 10/10；tsc 绿
+- 待办：提交阶段1；阶段1真实流量验收（§5.8：死线路[FWD-001]每周期≤1次、codex最坏≤300s、无误降级日志、路由页休息徽标）；阶段2（亲和/smart/fast改造+sticky_sessions删除）

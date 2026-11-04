@@ -518,22 +518,14 @@ export const relayApi = {
     return await invoke("set_routing_weight", { providerId, weight });
   },
 
-  /** 429 沉底开关（默认关） */
-  async getRoutingSink(appType: string): Promise<boolean> {
-    return await invoke("get_routing_sink", { appType });
-  },
-
-  async setRoutingSink(appType: string, enabled: boolean): Promise<void> {
-    return await invoke("set_routing_sink", { appType, enabled });
-  },
-
-  /** 手动解除沉底 / 当前沉底列表 */
+  /** 手动解除休息（"立即重试"） */
   async unrestProvider(providerId: string): Promise<void> {
     return await invoke("unrest_provider", { providerId });
   },
 
-  async listSunkProviders(): Promise<string[]> {
-    return await invoke("list_sunk_providers");
+  /** 恢复使用自动检测的系统代理（清降级冷却并重建客户端） */
+  async restoreAutoProxy(): Promise<void> {
+    return await invoke("restore_auto_proxy");
   },
 
   /** 故障转移队列（weight 编辑器 / 沉底名单映射名字用） */
@@ -848,7 +840,10 @@ export interface RoutingViewRow {
   providerId: string;
   providerName: string;
   circuit: "closed" | "half_open" | "open" | "none";
-  sunk: boolean;
+  /** 休息截止 epoch 秒；未休息为 undefined */
+  restUntilEpoch?: number;
+  /** 休息原因分类（Auth/RateLimit/Transport 等） */
+  restClass?: string;
   todayRequests: number;
   avgLatencyMs: number | null;
   /** 近 24h 成功率 0-1；null=无请求记录 */
@@ -895,10 +890,11 @@ export interface RecentRequest {
 
 export interface RoutingView {
   strategy: string;
-  sinkEnabled: boolean;
   failoverEnabled: boolean;
   strategyActive: boolean;
   candidates: RoutingViewRow[];
+  /** 自动检测代理被降级绕过的冷却截止 epoch 秒 */
+  autoProxyBypassUntil?: number;
   /** 最近几条代理请求回放（倒序） */
   recentRequests?: RecentRequest[];
 }

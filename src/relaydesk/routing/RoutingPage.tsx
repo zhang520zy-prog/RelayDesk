@@ -136,6 +136,12 @@ function AppRoutingCard({ app }: { app: string }) {
       d.getMinutes(),
     ).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
   };
+  const fmtClock = (ts: number) => {
+    const d = new Date(ts * 1000);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(
+      d.getMinutes(),
+    ).padStart(2, "0")}`;
+  };
 
   return (
     <section className="rd-setting-section">
@@ -155,6 +161,20 @@ function AppRoutingCard({ app }: { app: string }) {
       </div>
       {error && (
         <p className="rd-routing-state">{t("groupRoutingLoadFailed")}</p>
+      )}
+      {view?.autoProxyBypassUntil != null && (
+        <p className="rd-routing-state">
+          <span title={t("proxyBypassedHint")}>
+            {t("proxyBypassed", { time: fmtClock(view.autoProxyBypassUntil) })}
+          </span>{" "}
+          <button
+            type="button"
+            className="rd-sunk-badge"
+            onClick={() => void write(() => relayApi.restoreAutoProxy())}
+          >
+            {t("restoreProxy")}
+          </button>
+        </p>
       )}
       {view && (
         <>
@@ -212,20 +232,6 @@ function AppRoutingCard({ app }: { app: string }) {
                 </option>
               ))}
             </select>
-          </div>
-          <div className="rd-setting-row">
-            <label className="rd-sink-toggle" title={t("routingSinkHint")}>
-              <input
-                type="checkbox"
-                checked={view.sinkEnabled}
-                onChange={(e) =>
-                  void write(() =>
-                    relayApi.setRoutingSink(app, e.target.checked),
-                  )
-                }
-              />
-              {t("routingSink")}
-            </label>
           </div>
           <div className="rd-pool-block">
             <div className="rd-pool-head">
@@ -582,11 +588,14 @@ function AppRoutingCard({ app }: { app: string }) {
                       {`${t("successRate")} ${Math.round(c.successRate * 100)}%`}
                     </span>
                   )}
-                  {c.sunk && (
+                  {c.restUntilEpoch != null && (
                     <button
                       type="button"
                       className="rd-sunk-badge"
-                      title={t("sunkProviderHint")}
+                      title={t("restHint", {
+                        time: fmtClock(c.restUntilEpoch),
+                        cls: c.restClass ?? "",
+                      })}
                       onClick={() =>
                         void write(() => relayApi.unrestProvider(c.providerId))
                       }

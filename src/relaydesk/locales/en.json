@@ -756,9 +756,6 @@
   "subscriptionAccountRequired": "Label and access_token are required",
   "quotaUnavailable": "quota unavailable",
   "delete": "Delete",
-  "routingSink": "Sink on 429",
-  "routingSinkHint": "Rate-limited (429) providers drop to the back of the queue for 60s",
-  "sunkProviderHint": "Rate-limited and sunk — click to restore now",
   "unrest": "Restore",
   "weightEditor": "Weight",
   "routingLive": "Routing live",
@@ -822,5 +819,9 @@
   "lastUsedHint": "When this lane last handled a request",
   "lastUsedLive": "live {{t}}",
   "poolEdit": "Edit",
-  "poolDone": "Done"
+  "poolDone": "Done",
+  "restHint": "Resting until {time} ({cls}) — click to retry now",
+  "proxyBypassed": "System proxy bypassed until {time}",
+  "proxyBypassedHint": "Detected proxy kept failing to connect; direct until cooldown ends",
+  "restoreProxy": "Restore proxy"
 }

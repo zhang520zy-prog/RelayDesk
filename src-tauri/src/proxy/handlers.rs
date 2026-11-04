@@ -7,6 +7,7 @@
 //! - 各 handler 只保留独特的业务逻辑
 //! - Claude 的格式转换逻辑保留在此文件（用于 OpenRouter 旧接口回退）
 
+use super::error::TransportKind;
 use super::{
     content_encoding::{decompress_body, get_content_encoding, is_supported_content_encoding},
     error_mapper::{get_error_message, map_proxy_error_to_status},
@@ -2041,7 +2042,7 @@ fn codex_proxy_error_json(
     error: &ProxyError,
 ) -> Value {
     let (mut body, upstream_status) = match error {
-        ProxyError::UpstreamError { status, body } => {
+        ProxyError::UpstreamError { status, body, .. } => {
             let parsed_body = body
                 .as_deref()
                 .map(|body| serde_json::from_str::<Value>(body).unwrap_or_else(|_| json!(body)));
@@ -2151,7 +2152,7 @@ fn codex_proxy_error_json(
 
 fn codex_proxy_error_code(error: &ProxyError) -> &'static str {
     match error {
-        ProxyError::ForwardFailed(_) => "relaydesk_forward_failed",
+        ProxyError::ForwardFailed { .. } => "relaydesk_forward_failed",
         ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => "relaydesk_timeout",
         ProxyError::NoAvailableProvider => "relaydesk_no_available_provider",
         ProxyError::AllProvidersCircuitOpen => "relaydesk_all_providers_circuit_open",
@@ -2305,9 +2306,9 @@ async fn responses_sse_stream_to_anthropic_message(
         let mut body = Vec::new();
         while let Some(chunk) = converted.next().await {
             let chunk = chunk.map_err(|error| {
-                ProxyError::ForwardFailed(format!(
+                ProxyError::ForwardFailed { kind: TransportKind::Send, message: format!(
                     "Failed to transform upstream Responses SSE: {error}"
-                ))
+                ) }
             })?;
             body.extend_from_slice(&chunk);
         }
@@ -2992,7 +2993,7 @@ mod tests {
         responses_sse_to_response_value, should_use_claude_transform_streaming, transform,
         upstream_body_parse_error,
     };
-    use crate::proxy::ProxyError;
+    use crate::proxy::{ProxyError, TransportKind};
     use bytes::Bytes;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -3671,7 +3672,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
 
     #[test]
     fn codex_proxy_forward_error_includes_context_and_cause() {
-        let error = ProxyError::ForwardFailed("连接失败: dns lookup failed".to_string());
+        let error = ProxyError::ForwardFailed { kind: TransportKind::Send, message: "连接失败: dns lookup failed".to_string() };
         let body = codex_proxy_error_json("DeepSeek", "deepseek-chat", "/responses", &error);
 
         let message = body["error"]["message"].as_str().unwrap();
@@ -3688,6 +3689,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
     #[test]
     fn codex_proxy_upstream_error_normalizes_nonstandard_body() {
         let error = ProxyError::UpstreamError {
+            retry_after: None,
             status: 502,
             body: Some(
                 r#"{"base_resp":{"status_code":2013,"status_msg":"upstream gateway failed"}}"#
@@ -3708,6 +3710,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         // 模拟上游渠道商 nginx 因 client_max_body_size 返回的 413 HTML 页面
         // （见 issue #666：长上下文 / 大图 / 大日志撞上游体积上限）
         let error = ProxyError::UpstreamError {
+            retry_after: None,
             status: 413,
             body: Some(
                 "<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n\

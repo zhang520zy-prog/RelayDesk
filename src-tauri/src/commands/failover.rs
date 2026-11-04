@@ -439,39 +439,6 @@ pub async fn set_routing_weight(
         .map_err(|e| e.to_string())
 }
 
-/// 获取应用的 429 沉底开关（默认 off）
-#[tauri::command]
-pub async fn get_routing_sink(
-    state: tauri::State<'_, AppState>,
-    app_type: String,
-) -> Result<bool, String> {
-    require_failover_app(&app_type)?;
-    Ok(state
-        .db
-        .get_setting(&format!("routing_sink:{app_type}"))
-        .ok()
-        .flatten()
-        .as_deref()
-        == Some("on"))
-}
-
-/// 设置应用的 429 沉底开关：on=限流命中的 provider 沉到队尾一段时间
-#[tauri::command]
-pub async fn set_routing_sink(
-    state: tauri::State<'_, AppState>,
-    app_type: String,
-    enabled: bool,
-) -> Result<(), String> {
-    require_failover_app(&app_type)?;
-    state
-        .db
-        .set_setting(
-            &format!("routing_sink:{app_type}"),
-            if enabled { "on" } else { "off" },
-        )
-        .map_err(|e| e.to_string())
-}
-
 /// 手动解除 provider 的沉底状态（沉底期满前 "Try now"）
 #[tauri::command]
 pub async fn unrest_provider(
@@ -482,6 +449,10 @@ pub async fn unrest_provider(
         // 传入的是分组 id 时解除其全部成员的沉底——沉底键是成员线路 id，
         // 分组自身 id 永远不会出现在沉底表里。命令不带 app_type，
         // 跨应用找一次分组行（provider id 全局唯一）。
+        let proxy_apps: Vec<String> = crate::app_config::AppType::all()
+            .filter(|app| app.supports_local_proxy())
+            .map(|app| app.as_str().to_string())
+            .collect();
         let member_ids = crate::app_config::AppType::all()
             .filter(|app| app.supports_local_proxy())
             .find_map(|app| {
@@ -493,24 +464,19 @@ pub async fn unrest_provider(
                     .filter(|p| p.is_route_pool())
                     .map(|p| crate::services::route_pool::pool_member_ids(&p))
             });
-        if let Some(ids) = member_ids {
-            for id in ids {
-                router.unrest_provider(&id).await;
+        // 休息键带 app_type：跨应用全清一遍（unrest 语义=该线路立即重试）
+        let ids: Vec<String> = member_ids.unwrap_or_default();
+        for app in &proxy_apps {
+            for id in &ids {
+                router.unrest_provider(app, id).await;
             }
+            router.unrest_provider(app, &provider_id).await;
         }
-        router.unrest_provider(&provider_id).await;
     }
     Ok(())
 }
 
-/// 当前仍在沉底期内的 provider id 列表
-#[tauri::command]
-pub async fn list_sunk_providers(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
-    Ok(match state.proxy_service.provider_router().await {
-        Some(router) => router.sunk_provider_ids().await,
-        None => Vec::new(),
-    })
-}
+
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -519,7 +485,12 @@ pub struct RoutingViewRow {
     pub provider_name: String,
     /// closed / half_open / open；代理未运行时为 none
     pub circuit: String,
-    pub sunk: bool,
+    /// 休息截止 epoch 秒（None=未休息）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_until_epoch: Option<i64>,
+    /// 休息原因标签（Auth/RateLimit/Transport 等的界面文案键）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_class: Option<String>,
     pub today_requests: i64,
     pub avg_latency_ms: Option<u64>,
     /// 近 24h 成功率（0.0-1.0）；无请求记录时为 None，前端显 "—" 不误导
@@ -566,13 +537,15 @@ pub struct RecentRequestView {
 #[serde(rename_all = "camelCase")]
 pub struct RoutingView {
     pub strategy: String,
-    pub sink_enabled: bool,
     pub failover_enabled: bool,
     /// 路由策略实际生效：故障转移开启且有效线路 ≥2 条
     pub strategy_active: bool,
     pub candidates: Vec<RoutingViewRow>,
     /// 最近几条代理请求回放（倒序）
     pub recent_requests: Vec<RecentRequestView>,
+    /// 自动检测代理被降级绕过的冷却截止 epoch 秒（未降级为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_proxy_bypass_until: Option<i64>,
 }
 
 /// 路由实况视图：候选顺序 + 每行熔断/沉底/用量/延迟/权重。
@@ -606,14 +579,6 @@ pub async fn get_routing_view(
         .ok()
         .flatten()
         .unwrap_or_else(|| "order".to_string());
-    let sink_enabled = state
-        .db
-        .get_setting(&format!("routing_sink:{app_type}"))
-        .ok()
-        .flatten()
-        .as_deref()
-        == Some("on");
-
     let current_id = crate::app_config::AppType::from_str(&app_type)
         .ok()
         .and_then(|app| {
@@ -669,10 +634,14 @@ pub async fn get_routing_view(
         .collect();
 
     let router = state.proxy_service.provider_router().await;
-    let sunk: std::collections::HashSet<String> = match &router {
-        Some(r) => r.sunk_provider_ids().await.into_iter().collect(),
-        None => Default::default(),
-    };
+    let resting: std::collections::HashMap<String, crate::proxy::rest::RestView> =
+        match &router {
+            Some(r) => r
+                .resting_provider_views(&app_type)
+                .into_iter()
+                .collect(),
+            None => Default::default(),
+        };
 
     // 分组行的成员名解析需要整表
     let all_providers = state.db.get_all_providers(&app_type).unwrap_or_default();
@@ -719,7 +688,8 @@ pub async fn get_routing_view(
         candidates.push(RoutingViewRow {
             is_current: current_id.as_deref() == Some(pid.as_str()),
             circuit: circuit.to_string(),
-            sunk: sunk.contains(&pid),
+            rest_until_epoch: resting.get(&pid).map(|v| v.until_epoch),
+            rest_class: resting.get(&pid).map(|v| format!("{:?}", v.class)),
             today_requests: counts.get(&pid).copied().unwrap_or(0),
             avg_latency_ms: latency.get(&pid).copied(),
             // get_provider_stats 返回 0–100 百分数；视图契约是 0–1 小数（前端 *100 显示）
@@ -819,8 +789,15 @@ pub async fn get_routing_view(
             }
             .to_string();
         }
-        // 沉底按成员判定：全部成员沉底才视为整组沉底
-        row.sunk = member_ids.iter().all(|id| sunk.contains(*id));
+        // 休息按成员判定：任一成员在休息即显示其最早恢复的休息视图
+        if let Some(view) = member_ids
+            .iter()
+            .filter_map(|id| resting.get(*id))
+            .min_by_key(|v| v.until_epoch)
+        {
+            row.rest_until_epoch = Some(view.until_epoch);
+            row.rest_class = Some(format!("{:?}", view.class));
+        }
     }
 
     // 「策略生效」按展开后的有效线路数判定：队列一格若是分组，
@@ -862,14 +839,56 @@ pub async fn get_routing_view(
         })
         .collect();
 
+    let auto_proxy_bypass_until = state
+        .db
+        .get_setting(
+            crate::proxy::provider_router::ProviderRouter::AUTO_PROXY_BYPASS_KEY,
+        )
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|until| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            *until > now
+        });
+
     Ok(RoutingView {
         strategy,
-        sink_enabled,
         failover_enabled,
         strategy_active: failover_enabled && effective_lanes >= 2,
         candidates,
         recent_requests,
+        auto_proxy_bypass_until,
     })
+}
+
+/// 「恢复使用代理」：清冷却期与降级状态，重新检测系统代理并应用。
+/// 用户显式配置了全局代理时不动（恢复按钮只针对自动检测降级）。
+#[tauri::command]
+pub async fn restore_auto_proxy(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let _ = state.db.set_setting(
+        crate::proxy::provider_router::ProviderRouter::AUTO_PROXY_BYPASS_KEY,
+        "",
+    );
+    crate::proxy::http_client::clear_demote_state();
+
+    if state.db.get_global_proxy_url().ok().flatten().is_some() {
+        // 显式配置优先：应用它并标记非自动检测
+        let url = state.db.get_global_proxy_url().ok().flatten();
+        crate::proxy::http_client::set_proxy_auto_detected(false);
+        crate::proxy::http_client::apply_proxy(url.as_deref())?;
+        return Ok(());
+    }
+
+    let detected = crate::commands::env_doctor::detect_system_proxy();
+    let own = format!(":{}", crate::proxy::http_client::get_proxy_port());
+    let url = detected.filter(|u| !u.ends_with(&own));
+    crate::proxy::http_client::set_proxy_auto_detected(url.is_some());
+    crate::proxy::http_client::apply_proxy(url.as_deref())?;
+    Ok(())
 }
 
 /// 获取指定应用的自动故障转移开关状态（从 proxy_config 表读取）

@@ -39,7 +39,6 @@ export function ModelTargetQuickBar({
   const ROUTED_APPS = new Set(["claude", "codex", "gemini", "grokbuild"]);
   const [view, setView] = useState<RoutingView | null>(null);
   const strategy = view?.strategy ?? null;
-  const sink = view?.sinkEnabled ?? false;
   const refreshView = (app: string) => {
     void relayApi
       .getRoutingView(app)
@@ -75,13 +74,11 @@ export function ModelTargetQuickBar({
     }
   };
 
-  const onSink = async (enabled: boolean) => {
-    if (!program) return;
-    try {
-      await relayApi.setRoutingSink(program, enabled);
-    } finally {
-      refreshView(program);
-    }
+  const fmtClock = (ts: number) => {
+    const d = new Date(ts * 1000);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(
+      d.getMinutes(),
+    ).padStart(2, "0")}`;
   };
 
   const onUnrest = async (providerId: string) => {
@@ -181,15 +178,7 @@ export function ModelTargetQuickBar({
             <option value="weight">{t("strategyWeight")}</option>
             <option value="fast">{t("strategyFast")}</option>
           </select>
-          <label className="rd-sink-toggle" title={t("routingSinkHint")}>
-            <input
-              type="checkbox"
-              checked={sink}
-              onChange={(e) => void onSink(e.target.checked)}
-              disabled={busy}
-            />
-            {t("routingSink")}
-          </label>
+          <></>
         </>
       )}
       {view?.failoverEnabled && (
@@ -221,11 +210,14 @@ export function ModelTargetQuickBar({
               <span className="rd-route-live__row-stat">
                 {c.avgLatencyMs != null ? `~${c.avgLatencyMs}ms` : "—"}
               </span>
-              {c.sunk && (
+              {c.restUntilEpoch != null && (
                 <button
                   type="button"
                   className="rd-sunk-badge"
-                  title={t("sunkProviderHint")}
+                  title={t("restHint", {
+                    time: fmtClock(c.restUntilEpoch),
+                    cls: c.restClass ?? "",
+                  })}
                   onClick={() => void onUnrest(c.providerId)}
                   disabled={busy}
                 >

@@ -6,6 +6,20 @@ use axum::{
 use serde_json::json;
 use thiserror::Error;
 
+/// 传输失败阶段（§5.6）：决定该失败是否应计入自动代理降级。
+/// 只有建连（Connect）和 TLS 握手（Tls）失败说明代理隧道本身坏了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportKind {
+    /// TCP 连接建立失败
+    Connect,
+    /// TLS 握手失败
+    Tls,
+    /// 请求行/头发送失败
+    Send,
+    /// 请求体/响应体传输失败
+    Body,
+}
+
 #[derive(Debug, Error)]
 pub enum ProxyError {
     #[error("上游响应体超过大小上限: {0} 字节")]
@@ -26,8 +40,12 @@ pub enum ProxyError {
     #[error("停止失败: {0}")]
     StopFailed(String),
 
-    #[error("请求转发失败: {0}")]
-    ForwardFailed(String),
+    #[error("请求转发失败: {message}")]
+    ForwardFailed {
+        /// 传输阶段（§5.6）：只有 Connect/Tls 计入自动代理降级
+        kind: TransportKind,
+        message: String,
+    },
 
     #[error("无可用的Provider")]
     NoAvailableProvider,
@@ -43,7 +61,12 @@ pub enum ProxyError {
     ProviderUnhealthy(String),
 
     #[error("上游错误 (状态码 {status}): {body:?}")]
-    UpstreamError { status: u16, body: Option<String> },
+    UpstreamError {
+        status: u16,
+        body: Option<String>,
+        /// 上游 Retry-After 头（秒/HTTP 日期，构造时解析，上限 1 小时）
+        retry_after: Option<std::time::Duration>,
+    },
 
     #[error("超过最大重试次数")]
     MaxRetriesExceeded,
@@ -85,6 +108,7 @@ impl IntoResponse for ProxyError {
             ProxyError::UpstreamError {
                 status: upstream_status,
                 body: upstream_body,
+                ..
             } => {
                 let http_status =
                     StatusCode::from_u16(*upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -127,7 +151,7 @@ impl IntoResponse for ProxyError {
                     ProxyError::StopFailed(_) => {
                         (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
                     }
-                    ProxyError::ForwardFailed(_) => (StatusCode::BAD_GATEWAY, self.to_string()),
+                    ProxyError::ForwardFailed { .. } => (StatusCode::BAD_GATEWAY, self.to_string()),
                     ProxyError::NoAvailableProvider => {
                         (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
                     }

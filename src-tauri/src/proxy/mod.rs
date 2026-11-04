@@ -26,6 +26,7 @@ pub mod pii_mask;
 pub mod provider_router;
 pub mod providers;
 pub mod response_processor;
+pub mod rest;
 pub(crate) mod server;
 pub mod session;
 pub(crate) mod sse;
@@ -43,7 +44,7 @@ pub use circuit_breaker::{
     CircuitBreaker, CircuitBreakerConfig, CircuitBreakerStats, CircuitState,
 };
 #[allow(unused_imports)]
-pub use error::ProxyError;
+pub use error::{ProxyError, TransportKind};
 #[allow(unused_imports)]
 pub use provider_router::ProviderRouter;
 #[allow(unused_imports)]

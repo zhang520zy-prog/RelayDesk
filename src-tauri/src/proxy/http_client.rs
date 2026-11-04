@@ -30,10 +30,16 @@ static AUTO_PROXY_DEMOTED: AtomicBool = AtomicBool::new(false);
 
 /// 连续传输层失败达到该阈值后，自动检测的代理降级为直连。
 /// 取 3：覆盖「队列里全部 lane 在同一死路上各超时一次」的典型场景，
-/// 又对偶发抖动足够宽容。
-/// 每次传输层失败可能代表一整次「首包超时」级别的等待（实测本机代理
-/// 隧道上限 ~180s），等太久用户体验崩坏；2 次足够区分抖动与死路。
-const AUTO_DEMOTE_THRESHOLD: u32 = 2;
+/// 又对偶发抖动足够宽容（§5.6：从 2 恢复到 3，配合降级前双探测）。
+const AUTO_DEMOTE_THRESHOLD: u32 = 3;
+
+/// 降级前双探测的单项超时（§5.6：5 秒内）
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// 探测目标：代表性上游主机（代理隧道能力只看连通性，与具体上游无关）
+const PROBE_HOST: &str = "api.anthropic.com";
+const PROBE_PORT: u16 = 443;
+/// 探测任务并发守卫：阈值达成只放一路验证
+static PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// RelayDesk 代理服务器当前监听的端口
 static RELAYDESK_PROXY_PORT: OnceCell<RwLock<u16>> = OnceCell::new();
@@ -268,13 +274,181 @@ pub fn note_upstream_responded() {
 /// 连续失败达阈值且当前代理是自动检测来源时，降级为直连：
 /// 这类代理往往只是本机某个恰好监听中的工具，抽风时整组 lane
 /// 会堵死在同一跳，换 lane 毫无意义——死的不是上游，是代理跳。
+///
+/// §5.6：达到阈值后先双探测（直连 TCP+TLS、经代理 CONNECT 同一主机，
+/// 各 5s 内），只有「直连通、经代理不通」才降级，其他情况计数清零。
 pub fn note_transport_failure() {
     if !is_auto_detected_proxy_active() {
         return;
     }
     let streak = TRANSPORT_FAIL_STREAK.fetch_add(1, Ordering::Relaxed) + 1;
-    if streak >= AUTO_DEMOTE_THRESHOLD {
+    if streak < AUTO_DEMOTE_THRESHOLD {
+        return;
+    }
+    // 并发守卫：探测在途时不再放第二路
+    if PROBE_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let verify = || -> (bool, bool) {
+        #[cfg(test)]
+        if let Some(v) = test_probe_verdict() {
+            return v;
+        }
+        demote_probe_verdict()
+    };
+    // 有 tokio runtime 就后台跑（生产路径），无 runtime（单测）同步跑
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn_blocking(move || {
+            let (direct_ok, proxy_ok) = verify();
+            apply_demote_verdict(direct_ok, proxy_ok);
+            PROBE_IN_FLIGHT.store(false, Ordering::Release);
+        });
+    } else {
+        let (direct_ok, proxy_ok) = verify();
+        apply_demote_verdict(direct_ok, proxy_ok);
+        PROBE_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+/// 测试注入的探测结果（避免单测触碰真实网络）
+#[cfg(test)]
+static TEST_PROBE_VERDICT: std::sync::Mutex<Option<(bool, bool)>> =
+    std::sync::Mutex::new(None);
+#[cfg(test)]
+fn test_probe_verdict() -> Option<(bool, bool)> {
+    *TEST_PROBE_VERDICT.lock().unwrap()
+}
+#[cfg(test)]
+fn set_test_probe_verdict(v: Option<(bool, bool)>) {
+    *TEST_PROBE_VERDICT.lock().unwrap() = v;
+}
+
+/// 双探测：并行执行「直连 TCP+TLS 握手」和「经代理 CONNECT」，各 ≤5s。
+fn demote_probe_verdict() -> (bool, bool) {
+    let proxy_url = get_current_proxy_url().unwrap_or_default();
+    let direct = std::thread::spawn(|| probe_direct_tls(PROBE_HOST, PROBE_PORT));
+    let via_proxy = std::thread::spawn(move || probe_via_proxy(&proxy_url, PROBE_HOST, PROBE_PORT));
+    let direct_ok = direct.join().unwrap_or(false);
+    let proxy_ok = via_proxy.join().unwrap_or(false);
+    (direct_ok, proxy_ok)
+}
+
+fn apply_demote_verdict(direct_ok: bool, proxy_ok: bool) {
+    if direct_ok && !proxy_ok {
         demote_auto_proxy_to_direct();
+    } else {
+        TRANSPORT_FAIL_STREAK.store(0, Ordering::Relaxed);
+        log::info!(
+            "[GlobalProxy] 降级探测未确认代理故障（直连={direct_ok} 代理={proxy_ok}），计数清零"
+        );
+    }
+}
+
+/// 直连探测：对目标主机做 TCP 连接 + TLS 握手，全程 ≤5s。
+fn probe_direct_tls(host: &str, port: u16) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let Some(addr) = (host, port).to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let native = rustls_native_certs::load_native_certs();
+    root_store.add_parsable_certificates(native.certs);
+    let config = std::sync::Arc::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth(),
+    );
+    let Ok(server_name) = rustls::pki_types::ServerName::try_from(host.to_string()) else {
+        return false;
+    };
+    let Ok(mut conn) = rustls::ClientConnection::new(config, server_name) else {
+        return false;
+    };
+    // 完成握手即算通；超时/证书错误都算不通
+    while conn.is_handshaking() {
+        if conn.complete_io(&mut stream).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// 经代理探测：对同一主机发 CONNECT（http 代理）或 socks5 CONNECT，
+/// 只验证隧道建立（≤5s），不完成上游 TLS。
+fn probe_via_proxy(proxy_url: &str, host: &str, port: u16) -> bool {
+    use std::net::ToSocketAddrs;
+    let Some((scheme, rest)) = proxy_url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.trim_end_matches('/').split('/').next().unwrap_or("");
+    // 剥离可能的 user:pass@
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let Some((phost, pport)) = authority.split_once(':') else {
+        return false;
+    };
+    let Ok(pport) = pport.parse::<u16>() else {
+        return false;
+    };
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(
+        &match (phost, pport).to_socket_addrs() {
+            Ok(mut a) => match a.next() {
+                Some(a) => a,
+                None => return false,
+            },
+            Err(_) => return false,
+        },
+        PROBE_TIMEOUT,
+    ) else {
+        return false;
+    };
+    use std::io::{Read, Write};
+    let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
+    match scheme {
+        "http" | "https" => {
+            let req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n");
+            if stream.write_all(req.as_bytes()).is_err() {
+                return false;
+            }
+            let mut buf = [0u8; 256];
+            let Ok(n) = stream.read(&mut buf) else {
+                return false;
+            };
+            let head = String::from_utf8_lossy(&buf[..n]);
+            head.starts_with("HTTP/")
+                && head.split_whitespace().nth(1).is_some_and(|s| s.starts_with('2'))
+        }
+        "socks5" => {
+            // greeting: VER=5, NMETHODS=1, NO-AUTH
+            if stream.write_all(&[0x05, 0x01, 0x00]).is_err() {
+                return false;
+            }
+            let mut buf = [0u8; 8];
+            if stream.read_exact(&mut buf[..2]).is_err() || buf[0] != 0x05 {
+                return false;
+            }
+            // CONNECT 请求：域名形式
+            let hlen = host.len() as u8;
+            let mut req = vec![0x05, 0x01, 0x00, 0x03, hlen];
+            req.extend_from_slice(host.as_bytes());
+            req.extend_from_slice(&port.to_be_bytes());
+            if stream.write_all(&req).is_err() {
+                return false;
+            }
+            // 响应：VER REP RSV ATYP ... 至少 4 字节头
+            let mut head = [0u8; 4];
+            if stream.read_exact(&mut head).is_err() {
+                return false;
+            }
+            head[0] == 0x05 && head[1] == 0x00
+        }
+        _ => false,
     }
 }
 
@@ -307,6 +481,14 @@ fn demote_auto_proxy_to_direct() {
 /// 自动检测的代理是否已被降级为直连（供状态查询/诊断展示）
 pub fn auto_proxy_demoted() -> bool {
     AUTO_PROXY_DEMOTED.load(Ordering::Relaxed)
+}
+
+/// 「恢复使用代理」：清降级标记、失败计数与在途探测守卫。
+/// 调用方负责随后 apply_proxy 重建客户端。
+pub fn clear_demote_state() {
+    TRANSPORT_FAIL_STREAK.store(0, Ordering::Relaxed);
+    AUTO_PROXY_DEMOTED.store(false, Ordering::Relaxed);
+    PROBE_IN_FLIGHT.store(false, Ordering::Relaxed);
 }
 
 /// 共享的客户端构造参数（超时/连接池/手动解压）。
@@ -571,6 +753,8 @@ mod tests {
     fn reset_demote_state() {
         TRANSPORT_FAIL_STREAK.store(0, Ordering::Relaxed);
         AUTO_PROXY_DEMOTED.store(false, Ordering::Relaxed);
+        PROBE_IN_FLIGHT.store(false, Ordering::Relaxed);
+        set_test_probe_verdict(None);
         if let Some(lock) = PROXY_AUTO_DETECTED.get() {
             *lock.write().unwrap() = false;
         }
@@ -604,11 +788,37 @@ mod tests {
         force_proxy_url(Some("http://127.0.0.1:1082"));
         force_auto_flag(true);
 
+        // 探测确认「直连通、代理断」才降级
+        set_test_probe_verdict(Some((true, false)));
         for _ in 0..AUTO_DEMOTE_THRESHOLD {
             note_transport_failure();
         }
         assert!(auto_proxy_demoted());
         assert_eq!(get_current_proxy_url(), None, "降级后应变为直连");
+        reset_demote_state();
+    }
+
+    #[test]
+    fn demote_requires_direct_probe_success() {
+        let _guard = env_lock().lock().unwrap();
+        reset_demote_state();
+        force_proxy_url(Some("http://127.0.0.1:1082"));
+        force_auto_flag(true);
+
+        // 直连也不通（内网强制代理场景）→ 不降级，计数清零
+        set_test_probe_verdict(Some((false, false)));
+        for _ in 0..AUTO_DEMOTE_THRESHOLD {
+            note_transport_failure();
+        }
+        assert!(!auto_proxy_demoted(), "直连探测失败时不应降级");
+        assert_eq!(get_current_proxy_url().as_deref(), Some("http://127.0.0.1:1082"));
+
+        // 探测发现代理其实还能用 → 不降级，计数清零
+        set_test_probe_verdict(Some((true, true)));
+        for _ in 0..AUTO_DEMOTE_THRESHOLD {
+            note_transport_failure();
+        }
+        assert!(!auto_proxy_demoted(), "代理可达时不应降级");
         reset_demote_state();
     }
 
