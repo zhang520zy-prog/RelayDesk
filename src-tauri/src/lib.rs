@@ -1217,7 +1217,10 @@ pub fn run() {
             }
 
             // 异常退出恢复 + 代理状态自动恢复
-            if !relaydesk_m1_mode() {
+            // 代理接管/故障转移在 M1 模式下仍是核心功能：崩溃残留清理与
+            // 启动恢复必须在所有模式下执行，否则重启后 Live 仍指向本地代理
+            // 而代理从未被拉起——客户端全部打到死端口（503）。
+            {
                 let app_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                 let state = app_handle.state::<AppState>();
@@ -1257,6 +1260,14 @@ pub fn run() {
 
                 // 检查 settings 表中的代理状态，自动恢复代理服务
                 restore_proxy_state_on_startup(&state).await;
+                });
+            }
+
+            // 数据备份 / 定期维护 / 会话用量同步：沿用 M1 门控
+            if !relaydesk_m1_mode() {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                let state = app_handle.state::<AppState>();
 
                 // Periodic backup check (on startup)
                 if let Err(e) = state.db.periodic_backup_if_needed() {
