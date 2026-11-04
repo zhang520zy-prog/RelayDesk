@@ -987,9 +987,12 @@ impl Database {
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
             .prepare(
-                "SELECT provider_id, first_token_ms, started_at FROM proxy_attempt_logs
-                 WHERE app_type = ? AND outcome = 'success' AND first_token_ms IS NOT NULL
-                   AND started_at >= ? ORDER BY started_at",
+                // §8.1 偏差修复：流式 first_token_ms 恒空——用 latency_ms
+                //（上游响应头到达时间）作测量值，否则重启后信号全丢
+                "SELECT provider_id, COALESCE(first_token_ms, latency_ms), started_at
+                 FROM proxy_attempt_logs
+                 WHERE app_type = ? AND outcome = 'success' AND started_at >= ?
+                 ORDER BY started_at",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
         let rows = stmt
@@ -1235,6 +1238,39 @@ mod tests {
                 latency_ms: 1000,
             }],
         )?;
+        // 偏差修复①：流式请求 first_token_ms 恒 NULL——重建信号必须
+        // 落回 latency_ms，否则每次重启 smart 失去所有速度信号。
+        db.insert_attempt_logs(
+            "req-stream",
+            "codex",
+            &[AttemptRecord {
+                attempt_no: 1,
+                provider_id: "lane-fast".into(),
+                model: "m".into(),
+                started_at: now - 10,
+                outcome: "success",
+                status_code: Some(200),
+                error_class: None,
+                error_summary: None,
+                first_token_ms: None,
+                latency_ms: 1_500,
+            }],
+        )?;
+        let samples = db.attempt_first_byte_samples("codex", now - 3600)?;
+        let lane_fast: Vec<i64> = samples
+            .iter()
+            .filter(|(pid, _, _)| pid == "lane-fast")
+            .map(|(_, ms, _)| *ms)
+            .collect();
+        assert_eq!(lane_fast, vec![1500], "NULL first_token 应落回 latency_ms");
+        // 非流式 first_token 仍优先
+        let lane_c: Vec<i64> = samples
+            .iter()
+            .filter(|(pid, _, _)| pid == "lane-c")
+            .map(|(_, ms, _)| *ms)
+            .collect();
+        assert_eq!(lane_c, vec![3200]);
+
         let deleted = db.cleanup_old_attempt_logs(7)?;
         assert_eq!(deleted, 1);
         let conn = crate::database::lock_conn!(db.conn);

@@ -444,4 +444,12 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/get_config_dir_info`, () =>
     success({ dir: "", exists: false }),
   ),
+  // 第三方偏差报告：补齐 App 集成流程里未匹配的 5 个命令
+  http.post(`${TAURI_ENDPOINT}/get_provider_stats`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/get_tool_versions`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/relay_list_saved_logins`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/relay_codex_image_status`, () =>
+    success({ skillInstalled: false, envReady: false, repairable: false }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/set_window_theme`, () => success(null)),
 ];

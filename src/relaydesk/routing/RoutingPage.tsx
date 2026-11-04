@@ -26,15 +26,8 @@ function relayGroupOf(providerId: string): string | null {
 // §8.5/D5 应用级"高级"只保留 smart/order/rotate/weight；
 // fast/usage/sticky 已迁移为 smart（8.4）。
 const STRATEGIES = ["smart", "order", "rotate", "weight"] as const;
-// 分组内策略保持完整集合（D5 只约束应用级）
-const POOL_STRATEGIES = [
-  "order",
-  "usage",
-  "rotate",
-  "weight",
-  "fast",
-  "smart",
-] as const;
+// 分组策略同 D5：只保留四种；存量 fast/usage 后端读取时归一 smart
+const POOL_STRATEGIES = ["smart", "order", "rotate", "weight"] as const;
 
 function AppRoutingCard({ app }: { app: string }) {
   const { t } = useTranslation("relaydesk");

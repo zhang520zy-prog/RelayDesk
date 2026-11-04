@@ -510,10 +510,8 @@ impl ProviderRouter {
             let mut heads: Vec<Provider> =
                 slots.iter().map(|s| s.head().clone()).collect();
             match strategy.as_str() {
-                "usage" => self.apply_usage_ordering(app_type, &mut heads).await,
                 "rotate" => self.apply_rotate(app_type, &mut heads).await,
                 "weight" => self.apply_weight(app_type, &mut heads).await,
-                "fast" => self.apply_fast_ordering(app_type, &mut heads).await,
                 "smart" => self.apply_smart(app_type, &mut heads).await,
                 _ => {}
             }
@@ -612,11 +610,9 @@ impl ProviderRouter {
     ) {
         let pool_key = format!("{app_type}:pool:{}", pool.id);
         match crate::services::route_pool::pool_strategy(pool).as_str() {
-            "usage" => self.apply_usage_ordering(app_type, members).await,
-            // §7.4 sticky 已并入亲和层，存量值按 order 处理
+            // pool_strategy() 已把存量 usage/fast/sticky 归一为 smart
             "rotate" => self.apply_rotate(&pool_key, members).await,
             "weight" => self.apply_weight(&pool_key, members).await,
-            "fast" => self.apply_fast_ordering(app_type, members).await,
             "smart" => self.apply_smart(app_type, members).await,
             _ => {}
         }
@@ -827,14 +823,6 @@ impl ProviderRouter {
         }
     }
 
-    /// usage 策略：当天请求数最少的供应商优先（平票保持原队列顺序）。
-    async fn apply_usage_ordering(&self, app_type: &str, providers: &mut Vec<Provider>) {
-        let counts = self
-            .db
-            .get_provider_request_counts_today(app_type)
-            .unwrap_or_default();
-        providers.sort_by_key(|p| counts.get(&p.id).copied().unwrap_or(0));
-    }
 
     /// rotate 策略：每次请求整体左移一位，轮转首选。
     async fn apply_rotate(&self, app_type: &str, providers: &mut Vec<Provider>) {
@@ -929,22 +917,6 @@ impl ProviderRouter {
             .insert(app_type.to_string(), (pinned_id.to_string(), total));
     }
 
-    /// fast 策略：按近 24h 平均延迟升序；无样本的排最后，平票保持原序。
-    async fn apply_fast_ordering(&self, app_type: &str, providers: &mut Vec<Provider>) {
-        if providers.len() < 2 {
-            return;
-        }
-        let now = chrono::Utc::now().timestamp();
-        let stats = self
-            .db
-            .get_provider_stats(Some(now - 86_400), Some(now), Some(app_type), None, None)
-            .unwrap_or_default();
-        let latency: HashMap<String, u64> = stats
-            .into_iter()
-            .map(|s| (s.provider_id, s.avg_latency_ms))
-            .collect();
-        providers.sort_by_key(|p| latency.get(&p.id).copied().unwrap_or(u64::MAX));
-    }
 
     /// §7 亲和层：命中会话记录时把该线路提至队首（与策略无关）。
     /// - 记录中的线路已不在候选（队列/模型约束）→ 删除记录

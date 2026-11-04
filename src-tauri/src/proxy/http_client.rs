@@ -35,9 +35,11 @@ const AUTO_DEMOTE_THRESHOLD: u32 = 3;
 
 /// 降级前双探测的单项超时（§5.6：5 秒内）
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// 探测目标：代表性上游主机（代理隧道能力只看连通性，与具体上游无关）
-const PROBE_HOST: &str = "api.anthropic.com";
-const PROBE_PORT: u16 = 443;
+/// 探测目标的兜底主机（上游地址解析失败时用）：
+/// §5.6 要求探测「直连目标主机」——即本次失败请求的上游地址，
+/// 由调用方从 provider.base_url 解析后传入。
+const PROBE_HOST_FALLBACK: &str = "api.anthropic.com";
+const PROBE_PORT_FALLBACK: u16 = 443;
 /// 探测任务并发守卫：阈值达成只放一路验证
 static PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -277,7 +279,9 @@ pub fn note_upstream_responded() {
 ///
 /// §5.6：达到阈值后先双探测（直连 TCP+TLS、经代理 CONNECT 同一主机，
 /// 各 5s 内），只有「直连通、经代理不通」才降级，其他情况计数清零。
-pub fn note_transport_failure() {
+/// `probe_target`：本次失败请求的上游 (host, port)，探测直连/代理到该主机的
+/// 连通性。None 时用兜底主机（无法从 provider 解析出地址的情况）。
+pub fn note_transport_failure(probe_target: Option<(String, u16)>) {
     if !is_auto_detected_proxy_active() {
         return;
     }
@@ -289,12 +293,12 @@ pub fn note_transport_failure() {
     if PROBE_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         return;
     }
-    let verify = || -> (bool, bool) {
+    let verify = move || -> (bool, bool) {
         #[cfg(test)]
         if let Some(v) = test_probe_verdict() {
             return v;
         }
-        demote_probe_verdict()
+        demote_probe_verdict(probe_target)
     };
     // 有 tokio runtime 就后台跑（生产路径），无 runtime（单测）同步跑
     if let Ok(rt) = tokio::runtime::Handle::try_current() {
@@ -324,10 +328,13 @@ fn set_test_probe_verdict(v: Option<(bool, bool)>) {
 }
 
 /// 双探测：并行执行「直连 TCP+TLS 握手」和「经代理 CONNECT」，各 ≤5s。
-fn demote_probe_verdict() -> (bool, bool) {
+fn demote_probe_verdict(probe_target: Option<(String, u16)>) -> (bool, bool) {
+    let (host, port) = probe_target
+        .unwrap_or_else(|| (PROBE_HOST_FALLBACK.to_string(), PROBE_PORT_FALLBACK));
     let proxy_url = get_current_proxy_url().unwrap_or_default();
-    let direct = std::thread::spawn(|| probe_direct_tls(PROBE_HOST, PROBE_PORT));
-    let via_proxy = std::thread::spawn(move || probe_via_proxy(&proxy_url, PROBE_HOST, PROBE_PORT));
+    let host2 = host.clone();
+    let direct = std::thread::spawn(move || probe_direct_tls(&host, port));
+    let via_proxy = std::thread::spawn(move || probe_via_proxy(&proxy_url, &host2, port));
     let direct_ok = direct.join().unwrap_or(false);
     let proxy_ok = via_proxy.join().unwrap_or(false);
     (direct_ok, proxy_ok)
@@ -791,7 +798,7 @@ mod tests {
         // 探测确认「直连通、代理断」才降级
         set_test_probe_verdict(Some((true, false)));
         for _ in 0..AUTO_DEMOTE_THRESHOLD {
-            note_transport_failure();
+            note_transport_failure(None);
         }
         assert!(auto_proxy_demoted());
         assert_eq!(get_current_proxy_url(), None, "降级后应变为直连");
@@ -808,7 +815,7 @@ mod tests {
         // 直连也不通（内网强制代理场景）→ 不降级，计数清零
         set_test_probe_verdict(Some((false, false)));
         for _ in 0..AUTO_DEMOTE_THRESHOLD {
-            note_transport_failure();
+            note_transport_failure(None);
         }
         assert!(!auto_proxy_demoted(), "直连探测失败时不应降级");
         assert_eq!(get_current_proxy_url().as_deref(), Some("http://127.0.0.1:1082"));
@@ -816,7 +823,7 @@ mod tests {
         // 探测发现代理其实还能用 → 不降级，计数清零
         set_test_probe_verdict(Some((true, true)));
         for _ in 0..AUTO_DEMOTE_THRESHOLD {
-            note_transport_failure();
+            note_transport_failure(None);
         }
         assert!(!auto_proxy_demoted(), "代理可达时不应降级");
         reset_demote_state();
@@ -830,11 +837,11 @@ mod tests {
         force_auto_flag(true);
 
         for _ in 0..AUTO_DEMOTE_THRESHOLD - 1 {
-            note_transport_failure();
+            note_transport_failure(None);
         }
         note_upstream_responded();
         for _ in 0..AUTO_DEMOTE_THRESHOLD - 1 {
-            note_transport_failure();
+            note_transport_failure(None);
         }
         assert!(!auto_proxy_demoted(), "中途有上游应答应重置计数");
         assert_eq!(get_current_proxy_url().as_deref(), Some("http://127.0.0.1:1082"));
@@ -849,7 +856,7 @@ mod tests {
         force_auto_flag(false);
 
         for _ in 0..10 {
-            note_transport_failure();
+            note_transport_failure(None);
         }
         assert!(!auto_proxy_demoted());
         assert_eq!(get_current_proxy_url().as_deref(), Some("http://127.0.0.1:1082"));
@@ -864,7 +871,7 @@ mod tests {
         force_auto_flag(true);
 
         for _ in 0..10 {
-            note_transport_failure();
+            note_transport_failure(None);
         }
         assert!(!auto_proxy_demoted());
         reset_demote_state();

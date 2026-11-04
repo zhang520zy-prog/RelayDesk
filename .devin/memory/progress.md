@@ -328,3 +328,26 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 8 个 §8.6 测试全绿 + 3 个旧测试按新语义更新；lib 3082、vitest 233、tsc/prettier 干净
 - 偏差：余额"低于近24h平均每小时花费"未实现（无逐线路时耗数据源）；attempt first_token_ms
   恒空，信号实际用 latency_ms；§8.5 "最多尝试几条线路"本就不在路由页（在设置页），无需移动
+
+## 2026-11-05 偏差修复（第三方报告三必修 + 同组项）
+- 目标：修报告必修 3 项 + 分组策略/vitest/缺失测试同组项；Stage 5 冻结至 beta 验收完
+- 已确认事实（一手来源）：
+  - dao/proxy.rs attempt_first_byte_samples 原只读 first_token_ms 非空行 → 重启信号全丢
+  - http_client.rs 探测主机固定 api.anthropic.com → 国内中转网络永不降级
+  - forwarder.rs RELAYDESK_DUMP_BODY_DIR 原样落盘完整请求体（已随 Stage 0 进主线）
+- 修复：
+  - 重建查询改 COALESCE(first_token_ms, latency_ms)（流式 latency=响应头到达时间）
+  - note_transport_failure 接受 (host,port) 参数，由 forwarder 用 adapter.extract_base_url(provider)
+    解析真实上游（parse_probe_target 纯函数）；兜底才回退 anthropic
+  - DUMP_BODY 整段删除，无残留
+  - 分组策略收敛 smart/order/rotate/weight；pool_strategy() 读取点归一 fast/usage/sticky→smart；
+    apply_usage_ordering/apply_fast_ordering 全删（应用级+分组级均不可达）
+  - MSW 补 5 handler（get_provider_stats/get_tool_versions/relay_list_saved_logins/
+    relay_codex_image_status/set_window_theme）→ 28 未匹配归零
+  - 新测试 5：time_budget_caps_total_wait、rest_class_failure_does_not_count_circuit_breaker、
+    repeated_first_byte_timeouts_never_demote、upstream_probe_target_parses_relay_host、
+    dao 测试内断言 NULL first_token 回退 latency_ms、legacy_pool_strategy_normalizes_to_smart
+- 验证：lib 3087/0 败；集成 ~130 绿；vitest 233/0 未匹配；tsc+prettier 干净
+- 待办：beta 重启后按报告 §5 顺序验收（迁移→死线路休息→亲和→倍率[等第二线路]→D4）
+- 遗留轻微项（未修，已挂账）：额度重置时间未解析（固定15min）、余额低档缺小时花费对比、
+  存量 max_retries 旧值截断

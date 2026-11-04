@@ -11,8 +11,9 @@ use serde_json::json;
 pub const POOL_PROVIDER_TYPE: &str = "route_pool";
 pub const POOL_ID_PREFIX: &str = "pool-";
 
-const POOL_STRATEGIES: &[&str] =
-    &["order", "usage", "rotate", "weight", "fast", "smart"];
+// D5：分组策略与应用级一致，只允许 smart/order/rotate/weight；
+// 存量 fast/usage/sticky 读取时归一为 smart（见 pool_strategy）。
+const POOL_STRATEGIES: &[&str] = &["smart", "order", "rotate", "weight"];
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,12 +54,17 @@ pub fn pool_member_ids(provider: &Provider) -> Vec<String> {
 }
 
 pub fn pool_strategy(provider: &Provider) -> String {
-    provider
+    let raw = provider
         .settings_config
         .get("poolStrategy")
         .and_then(|v| v.as_str())
-        .unwrap_or("order")
-        .to_string()
+        .unwrap_or("order");
+    // 存量废弃策略归一为 smart（与应用级 migrate/normalize 同策略）
+    match raw {
+        "smart" | "order" | "rotate" | "weight" => raw.to_string(),
+        "usage" | "fast" | "sticky" => "smart".to_string(),
+        _ => "order".to_string(),
+    }
 }
 
 /// 分组的模型匹配模式列表（settings_config.poolModels）。
@@ -299,6 +305,21 @@ mod tests {
         assert!(list_route_pools(&db, "claude").unwrap().is_empty());
         // 成员线路不受影响
         assert!(db.get_provider_by_id("a", "claude").unwrap().is_some());
+    }
+
+    /// D5：存量 fast/usage/sticky 分组策略读取时归一为 smart。
+    #[test]
+    fn legacy_pool_strategy_normalizes_to_smart() {
+        for legacy in ["fast", "usage", "sticky"] {
+            let mut p = lane("x");
+            p.settings_config = json!({"poolStrategy": legacy});
+            assert_eq!(pool_strategy(&p), "smart", "{legacy} 应归一为 smart");
+        }
+        for valid in ["smart", "order", "rotate", "weight"] {
+            let mut p = lane("x");
+            p.settings_config = json!({"poolStrategy": valid});
+            assert_eq!(pool_strategy(&p), valid);
+        }
     }
 
     #[test]

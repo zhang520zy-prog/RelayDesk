@@ -1308,7 +1308,9 @@ impl RequestForwarder {
                             // §5.6：只有建连/TLS 失败才计入自动代理降级；
                             // 首包超时、空闲超时、上游 5xx 说明代理通路无恙。
                             if counts_for_auto_demote(&e) {
-                                super::http_client::note_transport_failure();
+                                super::http_client::note_transport_failure(
+                                    upstream_probe_target(adapter.as_ref(), provider),
+                                );
                                 // 降级标记在内存里，重启即丢；落盘冷却期让下次
                                 // 启动直接绕开坏代理跳（幂等覆写，代价可忽略）。
                                 if super::http_client::auto_proxy_demoted() {
@@ -2703,21 +2705,6 @@ impl RequestForwarder {
             is_copilot,
         );
 
-        // 诊断：RELAYDESK_DUMP_BODY_DIR 设置时把发往上游的 body 落盘一份（排查用）。
-        if let Ok(dir) = std::env::var("RELAYDESK_DUMP_BODY_DIR") {
-            let path = format!(
-                "{}/body-{}-{}.json",
-                dir.trim_end_matches('/'),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0),
-                provider.id
-            );
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(&path, &body_bytes);
-        }
-
         // 发送请求
         let response = if is_socks_proxy || !preserve_exact_header_case {
             // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
@@ -3940,6 +3927,48 @@ fn is_streaming_request(endpoint: &str, body: &Value, headers: &axum::http::Head
 }
 
 /// 尝试级错误分类（设计稿 4.3 error_class 列；粗粒度桶，阶段 1 细化为表驱动）
+/// 从 provider.base_url 解析降级探测目标 (host, port)——§5.6 要求探测
+/// 本次请求的真实上游主机（国内中转站场景 Anthropic 直连可能不通，
+/// 固定主机会让降级永远不触发）。解析失败返回 None，由调用层兜底。
+fn upstream_probe_target(
+    adapter: &dyn ProviderAdapter,
+    provider: &crate::provider::Provider,
+) -> Option<(String, u16)> {
+    parse_probe_target(&adapter.extract_base_url(provider).ok()?)
+}
+
+/// 把上游 base_url 解析成探测目标 (host, port)。纯函数便于单测：
+/// 国内中转站如 https://relay.example.cn/v1 → ("relay.example.cn", 443)。
+fn parse_probe_target(base_url: &str) -> Option<(String, u16)> {
+    let url = base_url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let scheme_stripped = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url);
+    let authority = scheme_stripped.split('/').next()?;
+    // 剥离可能的 userinfo（上游地址不预期有，但防御一下）
+    let host_port = authority.rsplit('@').next()?;
+    if let Some(rest) = host_port.strip_prefix('[') {
+        // IPv6 [addr]:port
+        let (v6, tail) = rest.split_once(']')?;
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(if url.starts_with("http:") { 80 } else { 443 });
+        return Some((format!("[{v6}]"), port));
+    }
+    if let Some((h, p)) = host_port.rsplit_once(':') {
+        if let Ok(port) = p.parse::<u16>() {
+            return Some((h.to_string(), port));
+        }
+    }
+    let default_port = if url.starts_with("http:") { 80 } else { 443 };
+    Some((host_port.to_string(), default_port))
+}
+
 fn attempt_error_class(error: &ProxyError) -> &'static str {
     match error {
         ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => "timeout",
@@ -4390,6 +4419,41 @@ mod tests {
                 let _ = stream.read(&mut buf);
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    /// 挂起桩：接受连接后永不响应——用来验证时间预算封顶。
+    fn spawn_hanging_upstream() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let port = listener.local_addr().expect("local_addr").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                // 连接保持打开但不回包，让调用方吃满超时
+                std::thread::sleep(std::time::Duration::from_secs(120));
+                drop(stream);
+            }
+        });
+        port
+    }
+
+    /// 固定状态桩：每个连接读请求后回指定状态码 JSON 错误体。
+    fn spawn_status_upstream(status: u16, body: &'static str) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let port = listener.local_addr().expect("local_addr").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 64 * 1024];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 {status} ERR\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -6125,4 +6189,144 @@ mod tests {
         let body = body_with_image("any-model");
         assert!(fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
     }
+    /// 偏差修复①回归测试：降级探测目标解析——国内中转站地址应解析出
+    /// 自身 host:port，而不是固定探测 api.anthropic.com。
+    #[test]
+    fn upstream_probe_target_parses_relay_host() {
+        assert_eq!(
+            parse_probe_target("https://relay.example.cn/v1"),
+            Some(("relay.example.cn".to_string(), 443))
+        );
+        assert_eq!(
+            parse_probe_target("http://10.0.0.8:8080/api"),
+            Some(("10.0.0.8".to_string(), 8080))
+        );
+        assert_eq!(
+            parse_probe_target("http://plain.local/x"),
+            Some(("plain.local".to_string(), 80))
+        );
+        assert_eq!(parse_probe_target(""), None);
+    }
+
+    /// §5.5 缺失测试：时间预算封顶——non_streaming_timeout=1s 时，
+    /// 第一条挂起线路吃满预算后，第二条线路不应再被尝试。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn time_budget_caps_total_wait() -> Result<(), AppError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let hang_port = spawn_hanging_upstream();
+
+        let mut fwd = test_forwarder(Duration::from_secs(1), Duration::from_secs(1));
+        fwd.max_attempts = 3;
+        let providers: Vec<(Provider, crate::proxy::provider_router::CandidateState)> = vec![
+            provider_with_base_url("lane-hang-1", format!("http://127.0.0.1:{hang_port}")),
+            provider_with_base_url("lane-hang-2", format!("http://127.0.0.1:{hang_port}")),
+        ]
+        .into_iter()
+        .map(|p| (p, crate::proxy::provider_router::CandidateState::Ready))
+        .collect();
+        let body = json!({
+            "model": "claude-stub",
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let t0 = std::time::Instant::now();
+        let _ = fwd
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body,
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await;
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "总耗时应被预算封顶而非逐线路超时叠加: {elapsed:?}"
+        );
+        // 预算耗尽后不再发起第二次尝试
+        let recs = fwd.attempt_records.lock().expect("attempt records");
+        assert!(
+            recs.len() <= 1,
+            "预算封顶后不应尝试第二条线路, got {}",
+            recs.len()
+        );
+        Ok(())
+    }
+
+    /// §5.6 缺失测试：休息类失败（429 限流）不计入熔断器统计——
+    /// 熔断只累计建连/TLS 失败，休息引擎接管软失败。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rest_class_failure_does_not_count_circuit_breaker() -> Result<(), AppError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let port = spawn_status_upstream(
+            429,
+            r#"{"error":{"message":"rate limited","type":"rate_limit_error"}}"#,
+        );
+
+        let mut fwd = test_forwarder(Duration::from_secs(3), Duration::from_secs(3));
+        fwd.max_attempts = 1;
+        let providers: Vec<(Provider, crate::proxy::provider_router::CandidateState)> = vec![
+            provider_with_base_url("lane-limited", format!("http://127.0.0.1:{port}")),
+        ]
+        .into_iter()
+        .map(|p| (p, crate::proxy::provider_router::CandidateState::Ready))
+        .collect();
+        let body = json!({
+            "model": "claude-stub",
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let _ = fwd
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body.clone(),
+                HeaderMap::new(),
+                Extensions::new(),
+                providers.clone(),
+            )
+            .await;
+        let _ = fwd
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body,
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await;
+        // 熔断器统计里 429 不应留下失败计数（None=从未创建或零失败）
+        if let Some(stats) = fwd
+            .router
+            .get_circuit_breaker_stats("lane-limited", "claude")
+            .await
+        {
+            assert_eq!(
+                stats.consecutive_failures, 0,
+                "休息类失败不应计入熔断: {stats:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// §5.6 缺失测试③：连续首包超时不触发代理降级——
+    /// 谓词对每类软超时都保持 false，无论重复多少次。
+    #[test]
+    fn repeated_first_byte_timeouts_never_demote() {
+        for _ in 0..10 {
+            assert!(!counts_for_auto_demote(&ProxyError::Timeout(
+                "流式响应首包超时".to_string()
+            )));
+            assert!(!counts_for_auto_demote(&ProxyError::StreamIdleTimeout(
+                120
+            )));
+        }
+    }
+
 }
