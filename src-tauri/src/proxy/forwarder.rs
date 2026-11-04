@@ -567,7 +567,7 @@ impl RequestForwarder {
         body: Value,
         headers: axum::http::HeaderMap,
         extensions: Extensions,
-        providers: Vec<Provider>,
+        candidates: Vec<(Provider, crate::proxy::provider_router::CandidateState)>,
     ) -> Result<ForwardResult, ForwardError> {
         let guard = ActiveConnectionGuard::acquire(self.status.clone()).await;
         {
@@ -577,7 +577,7 @@ impl RequestForwarder {
         }
         let mut result = self
             .forward_with_retry_inner(
-                app_type, method, endpoint, body, headers, extensions, providers,
+                app_type, method, endpoint, body, headers, extensions, candidates,
             )
             .await;
 
@@ -628,7 +628,7 @@ impl RequestForwarder {
     /// * `endpoint` - API 端点
     /// * `body` - 请求体
     /// * `headers` - 请求头
-    /// * `providers` - 已选择的 Provider 列表（由 RequestContext 提供，避免重复调用 select_providers）
+    /// * `candidates` - 选路计划候选（由 RequestContext 提供，携带 Ready/Probe 状态）
     #[allow(clippy::too_many_arguments)]
     async fn forward_with_retry_inner(
         &self,
@@ -638,7 +638,7 @@ impl RequestForwarder {
         body: Value,
         headers: axum::http::HeaderMap,
         extensions: Extensions,
-        providers: Vec<Provider>,
+        candidates: Vec<(Provider, crate::proxy::provider_router::CandidateState)>,
     ) -> Result<ForwardResult, ForwardError> {
         // 获取适配器
         let adapter = get_adapter(app_type).ok_or_else(|| ForwardError {
@@ -650,7 +650,7 @@ impl RequestForwarder {
         })?;
         let app_type_str = app_type.as_str();
 
-        if providers.is_empty() {
+        if candidates.is_empty() {
             return Err(ForwardError {
                 error: ProxyError::NoAvailableProvider,
                 provider: None,
@@ -671,10 +671,10 @@ impl RequestForwarder {
         let deadline = std::time::Instant::now() + budget;
 
         // 单 Provider 场景下跳过熔断器检查（故障转移关闭时）
-        let bypass_circuit_breaker = providers.len() == 1;
+        let bypass_circuit_breaker = candidates.len() == 1;
 
         // 依次尝试每个供应商
-        for provider in providers.iter() {
+        for (provider, candidate_state) in candidates.iter() {
             // 整流器重试标记：每个 provider 独立持有，避免标记跨 provider 短路故障转移
             // —— 首家 provider 整流后被 5xx/timeout 击落时，下家仍能用整流后的请求体走整流流程
             let mut rectifier_retried = false;
@@ -702,10 +702,13 @@ impl RequestForwarder {
                 break;
             }
 
-            // §5.5 本次尝试的预算：探测休息中线路只给 min(60s, 剩余预算)；
-            // 唯一候选不做该限制
-            let attempt_budget = if providers.len() > 1
-                && self.router.is_resting(app_type_str, &provider.id)
+            // §5.5/§6.3 本次尝试的预算：计划标记为 Probe 的线路只给
+            // min(60s, 剩余预算)；唯一候选不做该限制
+            let attempt_budget = if candidates.len() > 1
+                && matches!(
+                    candidate_state,
+                    crate::proxy::provider_router::CandidateState::Probe
+                )
             {
                 remaining_budget.min(Duration::from_secs(60))
             } else {
@@ -1363,7 +1366,7 @@ impl RequestForwarder {
                             let (log_code, log_message) = build_retryable_failure_log(
                                 &provider.name,
                                 attempted_providers,
-                                providers.len(),
+                                candidates.len(),
                                 &e,
                             );
                             log::warn!("[{app_type_str}] [{log_code}] {log_message}");
@@ -1431,7 +1434,7 @@ impl RequestForwarder {
         }
 
         if let Some((log_code, log_message)) =
-            build_terminal_failure_log(attempted_providers, providers.len(), last_error.as_ref())
+            build_terminal_failure_log(attempted_providers, candidates.len(), last_error.as_ref())
         {
             log::warn!("[{app_type_str}] [{log_code}] {log_message}");
         }
@@ -4408,11 +4411,14 @@ mod tests {
 
         let mut fwd = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
         fwd.max_attempts = 3;
-        let providers = vec![
+        let providers: Vec<(Provider, crate::proxy::provider_router::CandidateState)> = vec![
             provider_with_base_url("lane-dead-1", "http://127.0.0.1:1".to_string()),
             provider_with_base_url("lane-dead-2", "http://127.0.0.1:2".to_string()),
             provider_with_base_url("lane-live", format!("http://127.0.0.1:{live_port}")),
-        ];
+        ]
+        .into_iter()
+        .map(|p| (p, crate::proxy::provider_router::CandidateState::Ready))
+        .collect();
         let body = json!({
             "model": "claude-stub",
             "max_tokens": 8,

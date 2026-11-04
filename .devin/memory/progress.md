@@ -283,3 +283,16 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 已排除：rest表不落盘（设计稿明确内存态）；旧 routing_sink 设置键不再读取（死键，留无妨）
 - 验证：lib 全量 3059/0失败；新增测试 probe_one_keeps_soonest_resting、dead_lane_not_retried_after_first_failure、demote_counts_only_connect_and_tls、demote_requires_direct_probe_success；vitest routingPage 10/10；tsc 绿
 - 待办：提交阶段1；阶段1真实流量验收（§5.8：死线路[FWD-001]每周期≤1次、codex最坏≤300s、无误降级日志、路由页休息徽标）；阶段2（亲和/smart/fast改造+sticky_sessions删除）
+
+## 2026-11-04 21:50 — 阶段2（§6.1–6.3）统一选路管线落地，118 测试绿
+- 目标：所有入口走同一管线；策略只在自己的范围内生效
+- 已确认事实：
+  - `plan(&RouteRequest)` 为唯一管线：alias→Entry(单格) / 队列格 / 当前线路 → slots → 应用级策略只给格排序（head 代表参与现有 apply_*，格按 head 新序重排）→ 展开 → apply_rest_ordering 输出 Vec<(Provider, CandidateState)>
+  - RoutePlan.candidates 携带 Ready/Probe；probeOne 保留的休息线路标记 Probe；单候选保留并标记 Probe
+  - rd/ 别名不再提前返回，走同一管线（rest ordering 现在覆盖别名——rd_alias_applies_rest_ordering 绿）
+  - 应用级策略不再打散分组（app_strategy_does_not_split_pool_members：rotate 下 [a,b,x]/[x,a,b] 交替，a,b 永远相邻；pool_internal_order_survives_app_rotate 4 连轮组内序不变）
+  - forwarder 接收 Vec<(Provider, CandidateState)>：attempt_budget 用 state==Probe 判定 60s 上限，不再查 router.is_resting；handler_context.get_providers 删除（死方法），get_candidates 是唯一出口
+  - 删除 select_pool_by_alias；expand_pool 返回成员 Vec（组内序固定后才进格）
+- 偏差：attempt 超时按计划时 Probe 标记而非尝试时实时查询（§6.3 本义；休息状态在单次转发内变化概率可忽略，计划快照即管线语义）；「只剩一条时保留」=既有单候选/bypass 语义保持
+- 验证：provider_router 37/37（含 4 个新 §6.4 测试）、forwarder+router 118/118、cargo check 零警告
+- 待办：提交；阶段3 亲和层（§7：conversation_key 指纹、LRU+affinity.json 持久化、sticky_sessions 删除、sticky 策略迁移为 order）

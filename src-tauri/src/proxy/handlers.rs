@@ -283,7 +283,7 @@ async fn handle_messages_for_app(
             body.clone(),
             headers,
             extensions,
-            ctx.get_providers(),
+            ctx.get_candidates(),
         )
         .await
     {
@@ -881,7 +881,7 @@ pub async fn handle_chat_completions(
             body,
             headers,
             extensions,
-            ctx.get_providers(),
+            ctx.get_candidates(),
         )
         .await
     {
@@ -984,7 +984,7 @@ async fn handle_responses_for_app(
             body,
             headers,
             extensions,
-            ctx.get_providers(),
+            ctx.get_candidates(),
         )
         .await
     {
@@ -1133,7 +1133,7 @@ async fn handle_codex_standalone_passthrough(
             body,
             headers,
             extensions,
-            ctx.get_providers(),
+            ctx.get_candidates(),
         )
         .await
     {
@@ -1224,7 +1224,7 @@ async fn handle_responses_compact_for_app(
             body,
             headers,
             extensions,
-            ctx.get_providers(),
+            ctx.get_candidates(),
         )
         .await
     {
@@ -2251,7 +2251,7 @@ pub async fn handle_gemini(
             body,
             headers,
             extensions,
-            ctx.get_providers(),
+            ctx.get_candidates(),
         )
         .await
     {

@@ -39,8 +39,8 @@ pub struct RequestContext {
     pub app_config: AppProxyConfig,
     /// 选中的 Provider（故障转移链的第一个）
     pub provider: Provider,
-    /// 完整的 Provider 列表（用于故障转移）
-    providers: Vec<Provider>,
+    /// 完整的候选列表（用于故障转移；§6.3 携带计划状态）
+    candidates: Vec<(Provider, crate::proxy::provider_router::CandidateState)>,
     /// 请求开始时的"当前供应商"（用于判断是否需要同步 UI/托盘）
     ///
     /// 这里使用本地 settings 的设备级 current provider。
@@ -164,9 +164,13 @@ impl RequestContext {
         };
         // 路由分组按请求模型过滤；"unknown"=无模型请求不过滤
         let routing_model = (request_model != "unknown").then_some(request_model.as_str());
-        let providers = state
+        let plan = state
             .provider_router
-            .select_providers(app_type_str, sticky_key, routing_model)
+            .plan(&crate::proxy::provider_router::RouteRequest {
+                app_type: app_type_str,
+                session_key: sticky_key,
+                request_model: routing_model,
+            })
             .await
             .map_err(|e| match e {
                 crate::error::AppError::AllProvidersCircuitOpen => {
@@ -176,9 +180,10 @@ impl RequestContext {
                 _ => ProxyError::DatabaseError(e.to_string()),
             })?;
 
-        let provider = providers
+        let candidates = plan.candidates;
+        let provider = candidates
             .first()
-            .cloned()
+            .map(|(p, _)| p.clone())
             .ok_or(ProxyError::NoAvailableProvider)?;
 
         log::debug!(
@@ -186,7 +191,7 @@ impl RequestContext {
             tag,
             provider.name,
             request_model,
-            providers.len(),
+            candidates.len(),
             session_id
         );
 
@@ -194,7 +199,7 @@ impl RequestContext {
             start_time,
             app_config,
             provider,
-            providers,
+            candidates,
             current_provider_id,
             request_model,
             outbound_model: None,
@@ -277,11 +282,11 @@ impl RequestContext {
         )
     }
 
-    /// 获取 Provider 列表（用于故障转移）
-    ///
-    /// 返回在创建上下文时已选择的 providers，避免重复调用 select_providers()
-    pub fn get_providers(&self) -> Vec<Provider> {
-        self.providers.clone()
+    /// §6.3：选路计划候选（携带 Ready/Probe 状态，转发循环据此决定尝试超时）
+    pub fn get_candidates(
+        &self,
+    ) -> Vec<(Provider, crate::proxy::provider_router::CandidateState)> {
+        self.candidates.clone()
     }
 
     /// 计算请求延迟（毫秒）

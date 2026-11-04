@@ -15,7 +15,53 @@ use tokio::sync::RwLock;
 
 /// sticky 会话钉住的保留时长
 const STICKY_TTL: Duration = Duration::from_secs(30 * 60);
-/// 429 沉底默认时长已并入 rest.rs 的分类退避表（BackoffPolicy）
+/// §6.1 选路计划的候选状态：Ready = 正常候选；Probe = 休息中、
+/// 作为唯一探测线路保留在队尾（§5.4 probeOne）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateState {
+    Ready,
+    Probe,
+}
+
+/// §6.1 选路计划：候选按顺序携带状态，转发循环据此决定尝试超时。
+#[derive(Debug)]
+pub struct RoutePlan {
+    pub candidates: Vec<(Provider, CandidateState)>,
+}
+
+impl RoutePlan {
+    pub fn providers(&self) -> Vec<Provider> {
+        self.candidates.iter().map(|(p, _)| p.clone()).collect()
+    }
+}
+
+/// §6.1 选路请求输入。
+pub struct RouteRequest<'a> {
+    pub app_type: &'a str,
+    pub session_key: Option<&'a str>,
+    pub request_model: Option<&'a str>,
+}
+
+/// §6.1 队列格：一条线路或一个分组（成员已按分组策略排好序）。
+enum RouteSlot {
+    Lane(Provider),
+    Pool(Vec<Provider>),
+}
+
+impl RouteSlot {
+    fn head(&self) -> &Provider {
+        match self {
+            RouteSlot::Lane(p) => p,
+            RouteSlot::Pool(members) => &members[0],
+        }
+    }
+    fn into_providers(self) -> Vec<Provider> {
+        match self {
+            RouteSlot::Lane(p) => vec![p],
+            RouteSlot::Pool(members) => members,
+        }
+    }
+}
 /// weight 策略的权重上限（防止误填天文数字把展开列表撑爆）
 const MAX_WEIGHT: usize = 16;
 
@@ -194,18 +240,72 @@ impl ProviderRouter {
         session_key: Option<&str>,
         request_model: Option<&str>,
     ) -> Result<Vec<Provider>, AppError> {
+        self.plan(&RouteRequest {
+            app_type,
+            session_key,
+            request_model,
+        })
+        .await
+        .map(|plan| plan.providers())
+    }
+
+    /// §6.1 统一选路管线：resolve_entry → load_slots → expand_slots →
+    /// drop_hard_failures → （第3阶段亲和）→ rest.order。
+    /// `rd/` 别名作为 Entry::Alias 走同一管线（单格分组槽）。
+    pub async fn plan(&self, req: &RouteRequest<'_>) -> Result<RoutePlan, AppError> {
+        let RouteRequest {
+            app_type,
+            session_key,
+            request_model,
+        } = *req;
+
+        let mut slots: Vec<RouteSlot> = Vec::new();
+        let mut total_providers = 0usize;
+        let mut circuit_open_count = 0usize;
+        // ---- resolve_entry: rd/<别名> 直通分组（大小写不敏感名或 id），
+        // 跳过模型模式过滤；找不到或成员全熔断时如实报错。
         if let Some(alias) = request_model
             .map(str::trim)
             .and_then(|m| m.strip_prefix("rd/"))
             .map(str::trim)
             .filter(|a| !a.is_empty())
         {
-            return self.select_pool_by_alias(app_type, alias, session_key).await;
+            let all_providers = self.db.get_all_providers(app_type)?;
+            let alias_lower = alias.to_lowercase();
+            let pool = all_providers.values().find(|provider| {
+                provider.is_route_pool()
+                    && (provider.name.trim().eq_ignore_ascii_case(alias)
+                        || provider.name.trim().to_lowercase() == alias_lower
+                        || provider.id == alias)
+            });
+            let Some(pool) = pool else {
+                log::warn!("[{app_type}] rd/ 别名 {alias:?} 未匹配到任何路由分组");
+                return Err(AppError::NoProvidersConfigured);
+            };
+            let members = self
+                .expand_pool(
+                    app_type,
+                    pool,
+                    &all_providers,
+                    session_key,
+                    None,
+                    &mut std::collections::HashSet::new(),
+                    &mut total_providers,
+                    &mut circuit_open_count,
+                )
+                .await;
+            if members.is_empty() {
+                if total_providers > 0 && circuit_open_count == total_providers {
+                    log::warn!("[{app_type}] rd/ 别名 {alias:?} 分组 {} 成员全部熔断", pool.id);
+                    return Err(AppError::AllProvidersCircuitOpen);
+                }
+                log::warn!("[{app_type}] rd/ 别名 {alias:?} 分组 {} 无可用成员", pool.id);
+                return Err(AppError::NoProvidersConfigured);
+            }
+            slots.push(RouteSlot::Pool(members));
+            return self.finish_plan(app_type, session_key, slots).await;
         }
 
-        let mut result = Vec::new();
-        let mut total_providers = 0usize;
-        let mut circuit_open_count = 0usize;
         let current_id = AppType::from_str(app_type)
             .ok()
             .and_then(|app_enum| {
@@ -238,9 +338,9 @@ impl ProviderRouter {
             // Keep it as a single route even if an old failover setting remains
             // enabled; retrying would reuse its inbound token for another card.
             total_providers = 1;
-            result.push(current_provider.expect("checked above"));
+            slots.push(RouteSlot::Lane(current_provider.expect("checked above")));
         } else if auto_failover_enabled {
-            // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
+            // 故障转移开启：队列格按序展开（Lane 格 / Pool 格）
             let all_providers = self.db.get_all_providers(app_type)?;
 
             // 使用 DAO 返回的排序结果，确保和前端展示一致
@@ -257,18 +357,21 @@ impl ProviderRouter {
                     continue;
                 };
                 if provider.is_route_pool() {
-                    self.expand_pool(
-                        app_type,
-                        &provider,
-                        &all_providers,
-                        session_key,
-                        request_model,
-                        &mut result,
-                        &mut selected_ids,
-                        &mut total_providers,
-                        &mut circuit_open_count,
-                    )
-                    .await;
+                    let members = self
+                        .expand_pool(
+                            app_type,
+                            &provider,
+                            &all_providers,
+                            session_key,
+                            request_model,
+                            &mut selected_ids,
+                            &mut total_providers,
+                            &mut circuit_open_count,
+                        )
+                        .await;
+                    if !members.is_empty() {
+                        slots.push(RouteSlot::Pool(members));
+                    }
                     continue;
                 }
                 if !provider_supports_failover(app_type, &provider)
@@ -282,7 +385,7 @@ impl ProviderRouter {
                 let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
 
                 if breaker.is_available().await {
-                    result.push(provider);
+                    slots.push(RouteSlot::Lane(provider));
                 } else {
                     circuit_open_count += 1;
                 }
@@ -296,22 +399,25 @@ impl ProviderRouter {
                 match current_provider {
                     Some(current) if current.is_route_pool() => {
                         let mut fallback_ids = std::collections::HashSet::new();
-                        self.expand_pool(
-                            app_type,
-                            &current,
-                            &all_providers,
-                            session_key,
-                            request_model,
-                            &mut result,
-                            &mut fallback_ids,
-                            &mut total_providers,
-                            &mut circuit_open_count,
-                        )
-                        .await;
+                        let members = self
+                            .expand_pool(
+                                app_type,
+                                &current,
+                                &all_providers,
+                                session_key,
+                                request_model,
+                                &mut fallback_ids,
+                                &mut total_providers,
+                                &mut circuit_open_count,
+                            )
+                            .await;
+                        if !members.is_empty() {
+                            slots.push(RouteSlot::Pool(members));
+                        }
                     }
                     Some(current) => {
                         total_providers = 1;
-                        result.push(current);
+                        slots.push(RouteSlot::Lane(current));
                     }
                     None => {}
                 }
@@ -322,26 +428,36 @@ impl ProviderRouter {
                 if current.is_route_pool() {
                     let all_providers = self.db.get_all_providers(app_type)?;
                     let mut selected_ids = std::collections::HashSet::new();
-                    self.expand_pool(
-                        app_type,
-                        &current,
-                        &all_providers,
-                        session_key,
-                        request_model,
-                        &mut result,
-                        &mut selected_ids,
-                        &mut total_providers,
-                        &mut circuit_open_count,
-                    )
-                    .await;
+                    let members = self
+                        .expand_pool(
+                            app_type,
+                            &current,
+                            &all_providers,
+                            session_key,
+                            request_model,
+                            &mut selected_ids,
+                            &mut total_providers,
+                            &mut circuit_open_count,
+                        )
+                        .await;
+                    if !members.is_empty() {
+                        slots.push(RouteSlot::Pool(members));
+                    }
                 } else {
                     total_providers = 1;
-                    result.push(current);
+                    slots.push(RouteSlot::Lane(current));
                 }
             }
         }
 
-        if result.is_empty() {
+        let candidate_total: usize = slots
+            .iter()
+            .map(|s| match s {
+                RouteSlot::Lane(_) => 1,
+                RouteSlot::Pool(m) => m.len(),
+            })
+            .sum();
+        if candidate_total == 0 {
             if total_providers > 0 && circuit_open_count == total_providers {
                 log::warn!("[{app_type}] [FO-004] 所有供应商均已熔断");
                 return Err(AppError::AllProvidersCircuitOpen);
@@ -351,87 +467,72 @@ impl ProviderRouter {
             }
         }
 
-        // 路由策略：在候选列表定序后再按策略重排
+        self.finish_plan(app_type, session_key, slots).await
+    }
+
+    /// §6.1 管线尾段：应用级策略只给**队列格**排序（分组格作为整体参与，
+    /// 内部顺序不再被打乱）→ 展开 → 休息排序/probeOne/限流排序。
+    async fn finish_plan(
+        &self,
+        app_type: &str,
+        session_key: Option<&str>,
+        mut slots: Vec<RouteSlot>,
+    ) -> Result<RoutePlan, AppError> {
+        // 路由策略：只给队列格排序（§6.2）。对每个格取其 head 成员
+        // 参与现有排序实现，再把格按 head 新序重排——分组内部顺序不变。
         let strategy = self
             .db
             .get_setting(&format!("routing_strategy:{app_type}"))
             .ok()
             .flatten()
             .unwrap_or_else(|| "order".to_string());
-        match strategy.as_str() {
-            "usage" => self.apply_usage_ordering(app_type, &mut result).await,
-            "sticky" => self.apply_sticky(session_key, &mut result).await,
-            "rotate" => self.apply_rotate(app_type, &mut result).await,
-            "weight" => self.apply_weight(app_type, &mut result).await,
-            "fast" => self.apply_fast_ordering(app_type, &mut result).await,
-            "smart" => self.apply_smart(&mut result),
-            _ => {}
+        if slots.len() > 1 {
+            let mut heads: Vec<Provider> =
+                slots.iter().map(|s| s.head().clone()).collect();
+            match strategy.as_str() {
+                "usage" => self.apply_usage_ordering(app_type, &mut heads).await,
+                "sticky" => self.apply_sticky(session_key, &mut heads).await,
+                "rotate" => self.apply_rotate(app_type, &mut heads).await,
+                "weight" => self.apply_weight(app_type, &mut heads).await,
+                "fast" => self.apply_fast_ordering(app_type, &mut heads).await,
+                "smart" => self.apply_smart(&mut heads),
+                _ => {}
+            }
+            let rank: HashMap<String, usize> = heads
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.id.clone(), i))
+                .collect();
+            slots.sort_by_key(|s| {
+                rank.get(s.head().id.as_str()).copied().unwrap_or(usize::MAX)
+            });
         }
+
+        // 展开为候选列表（组内顺序保持分组策略给出的结果）
+        let result: Vec<Provider> = slots
+            .into_iter()
+            .flat_map(|s| s.into_providers())
+            .collect();
 
         // 休息排序 + probeOne + 限流排序（§5.4，默认开启；
         // rotate/weight 策略下不做限流排序，magpie 同款；
         // 内部开关 routing_rest_engine=off 时整体退回旧行为）
-        if self.rest_engine_enabled() {
-            self.apply_rest_ordering(app_type, &mut result, strategy.as_str())
-                .await;
-        }
-
-        Ok(result)
-    }
-
-    /// `rd/<别名>` 直通：按分组名（大小写不敏感）或分组 id 定位分组，
-    /// 展开其成员作为候选。别名显式点名即视为承接请求——忽略该分组的
-    /// 模型模式过滤（模式是为「队列里被动命中」设计的，点名不需要再匹配）。
-    /// 找不到分组或成员全熔断时如实报错，不静默落到队列上。
-    async fn select_pool_by_alias(
-        &self,
-        app_type: &str,
-        alias: &str,
-        session_key: Option<&str>,
-    ) -> Result<Vec<Provider>, AppError> {
-        let all_providers = self.db.get_all_providers(app_type)?;
-        let alias_lower = alias.to_lowercase();
-        let pool = all_providers.values().find(|provider| {
-            provider.is_route_pool()
-                && (provider.name.trim().eq_ignore_ascii_case(alias)
-                    || provider.name.trim().to_lowercase() == alias_lower
-                    || provider.id == alias)
-        });
-
-        let Some(pool) = pool else {
-            log::warn!("[{app_type}] rd/ 别名 {alias:?} 未匹配到任何路由分组");
-            return Err(AppError::NoProvidersConfigured);
+        let candidates = if self.rest_engine_enabled() {
+            self.apply_rest_ordering(app_type, result, strategy.as_str())
+                .await
+        } else {
+            result
+                .into_iter()
+                .map(|p| (p, CandidateState::Ready))
+                .collect()
         };
 
-        let mut result = Vec::new();
-        let mut total_providers = 0usize;
-        let mut circuit_open_count = 0usize;
-        self.expand_pool(
-            app_type,
-            pool,
-            &all_providers,
-            session_key,
-            None,
-            &mut result,
-            &mut std::collections::HashSet::new(),
-            &mut total_providers,
-            &mut circuit_open_count,
-        )
-        .await;
-
-        if result.is_empty() {
-            if total_providers > 0 && circuit_open_count == total_providers {
-                log::warn!("[{app_type}] rd/ 别名 {alias:?} 分组 {} 成员全部熔断", pool.id);
-                return Err(AppError::AllProvidersCircuitOpen);
-            }
-            log::warn!("[{app_type}] rd/ 别名 {alias:?} 分组 {} 无可用成员", pool.id);
-            return Err(AppError::NoProvidersConfigured);
-        }
-        Ok(result)
+        Ok(RoutePlan { candidates })
     }
 
     /// 展开路由分组：成员线路（同端、非分组）按成员校验（存在/failover
-    /// 支持/熔断器/与已选去重）后按分组自身策略排序，原地并入候选。
+    /// 支持/熔断器/与已选去重）后按分组自身策略排序返回（组内顺序
+    /// 从此固定，应用级策略只能整体移动该格）。
     /// 分组配了模型模式且请求模型不匹配时整组跳过（该格作废）。
     #[allow(clippy::too_many_arguments)]
     async fn expand_pool(
@@ -441,18 +542,17 @@ impl ProviderRouter {
         all_providers: &indexmap::IndexMap<String, Provider>,
         session_key: Option<&str>,
         request_model: Option<&str>,
-        result: &mut Vec<Provider>,
         selected_ids: &mut std::collections::HashSet<String>,
         total_providers: &mut usize,
         circuit_open_count: &mut usize,
-    ) {
+    ) -> Vec<Provider> {
         if !crate::services::route_pool::pool_matches_model(pool, request_model) {
             log::debug!(
                 "[{app_type}] 路由分组 {} 跳过：模型 {:?} 不在其模型模式内",
                 pool.id,
                 request_model
             );
-            return;
+            return Vec::new();
         }
         let mut members: Vec<Provider> = Vec::new();
         for member_id in crate::services::route_pool::pool_member_ids(pool) {
@@ -478,7 +578,7 @@ impl ProviderRouter {
             self.apply_pool_strategy(app_type, pool, session_key, &mut members)
                 .await;
         }
-        result.extend(members);
+        members
     }
 
     /// 分组内策略：成员子列表独立排序；rotate/weight 游标按分组隔离
@@ -649,21 +749,25 @@ impl ProviderRouter {
         providers.sort_by_key(|p| latency.get(&p.id).copied().unwrap_or(u64::MAX));
     }
 
-    /// 休息排序（§5.4）：
-    /// ready 在前保持顺序；休息中的候选只保留 until 最早的一条（probeOne）。
+    /// 休息排序（§5.4）：返回带状态的候选列表。
+    /// ready 在前保持顺序（CandidateState::Ready）；休息中的候选只保留
+    /// until 最早的一条作为探测线路（CandidateState::Probe）。
     /// 限流排序：曾被限流的 ready 线路按 seq 排到未限流过的 ready 之后
     /// （rotate/weight 策略下不启用，与 magpie 一致）。
-    /// ready 为空且只有一条候选时，照常尝试这一条。
+    /// ready 为空且只有一条候选时，照常尝试这一条（标记 Probe）。
     async fn apply_rest_ordering(
         &self,
         app_type: &str,
-        providers: &mut Vec<Provider>,
+        mut providers: Vec<Provider>,
         strategy: &str,
-    ) {
+    ) -> Vec<(Provider, CandidateState)> {
         use crate::proxy::rest::{FailClass, RestKey};
         let snap = self.rest_table.snapshot();
         if snap.is_empty() {
-            return;
+            return providers
+                .into_iter()
+                .map(|p| (p, CandidateState::Ready))
+                .collect();
         }
         let key_of = |p: &Provider| RestKey {
             app_type: app_type.to_string(),
@@ -681,19 +785,28 @@ impl ProviderRouter {
             });
         }
 
-        if providers.len() <= 1 {
-            return;
-        }
         let now = Instant::now();
+        if providers.len() <= 1 {
+            return providers
+                .into_iter()
+                .map(|p| {
+                    let state = match snap.get(&key_of(&p)) {
+                        Some(entry) if entry.until > now => CandidateState::Probe,
+                        _ => CandidateState::Ready,
+                    };
+                    (p, state)
+                })
+                .collect();
+        }
         let mut ready = Vec::with_capacity(providers.len());
         let mut resting: Vec<(Provider, Instant)> = Vec::new();
-        for p in providers.drain(..) {
+        for p in providers.into_iter() {
             match snap.get(&key_of(&p)) {
                 Some(entry) if entry.until > now => resting.push((p, entry.until)),
-                _ => ready.push(p),
+                _ => ready.push((p, CandidateState::Ready)),
             }
         }
-        // resting 只保留 until 最早的一条（并列取排在前面的）放在 ready 后
+        // resting 只保留 until 最早的一条（并列取排在前面的）放在 ready 后做探测
         if !resting.is_empty() {
             let soonest_idx = resting
                 .iter()
@@ -701,9 +814,9 @@ impl ProviderRouter {
                 .min_by_key(|(idx, (_, until))| (*until, *idx))
                 .map(|(idx, _)| idx)
                 .unwrap_or(0);
-            ready.push(resting.swap_remove(soonest_idx).0);
+            ready.push((resting.swap_remove(soonest_idx).0, CandidateState::Probe));
         }
-        *providers = ready;
+        ready
     }
 
     async fn next_rotate_cursor(&self, app_type: &str) -> usize {
@@ -1643,6 +1756,150 @@ mod tests {
             ids[1] == "b" || ids[1] == "c",
             "探测线路是最早进入休息的那条"
         );
+    }
+
+    // ---------- 第 2 阶段：统一选路管线（§6.4）----------
+
+    /// §6.4 rd_alias_applies_rest_ordering：rd/ 别名走同一管线，
+    /// 休息中的成员同样被 probeOne 排尾。
+    #[tokio::test]
+    #[serial]
+    async fn rd_alias_applies_rest_ordering() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["x", "y", "z"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.save_provider(
+            "claude",
+            &pool_provider("mypool", &["x", "y", "z"], "order"),
+        )
+        .unwrap();
+        let router = ProviderRouter::new(db);
+        // x 限流休息 → 沉到队尾做探测
+        record_rate_limit(&router, "x", std::time::Duration::from_secs(60));
+
+        let providers = router
+            .select_providers("claude", None, Some("rd/mypool"))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["y", "z", "x"], "休息成员被 probeOne 排尾");
+    }
+
+    /// §6.4 app_strategy_does_not_split_pool_members：应用级 rotate 轮转
+    /// 队列格，分组成员始终保持相邻。
+    #[tokio::test]
+    #[serial]
+    async fn app_strategy_does_not_split_pool_members() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["x", "a", "b"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.save_provider("claude", &pool_provider("pool-1", &["a", "b"], "order"))
+            .unwrap();
+        db.add_to_failover_queue("claude", "x").unwrap();
+        db.add_to_failover_queue("claude", "pool-1").unwrap();
+        db.set_setting("routing_strategy:claude", "rotate").unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        let first: Vec<String> = router
+            .select_providers("claude", None, None)
+            .await
+            .unwrap()
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        let second: Vec<String> = router
+            .select_providers("claude", None, None)
+            .await
+            .unwrap()
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        assert_eq!(first, vec!["a", "b", "x"], "rotate 把分组格整体提首");
+        assert_eq!(second, vec!["x", "a", "b"], "下一轮回转");
+        // 任何一轮里 a、b 都必须相邻
+        for seq in [&first, &second] {
+            let ia = seq.iter().position(|i| i == "a").unwrap();
+            let ib = seq.iter().position(|i| i == "b").unwrap();
+            assert_eq!(ib, ia + 1);
+        }
+    }
+
+    /// §6.4 pool_internal_order_survives_app_rotate：应用级 rotate 连续 4 次，
+    /// 分组内部顺序始终等于分组策略给出的顺序。
+    #[tokio::test]
+    #[serial]
+    async fn pool_internal_order_survives_app_rotate() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["x", "a", "b", "c"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.save_provider(
+            "claude",
+            &pool_provider("pool-1", &["a", "b", "c"], "order"),
+        )
+        .unwrap();
+        db.add_to_failover_queue("claude", "x").unwrap();
+        db.add_to_failover_queue("claude", "pool-1").unwrap();
+        db.set_setting("routing_strategy:claude", "rotate").unwrap();
+        enable_failover(&db, "claude").await;
+
+        let router = ProviderRouter::new(db);
+        for _ in 0..4 {
+            let ids: Vec<String> = router
+                .select_providers("claude", None, None)
+                .await
+                .unwrap()
+                .iter()
+                .map(|p| p.id.clone())
+                .collect();
+            // 分组成员在候选中的相对顺序永远 a<b<c
+            let pos: Vec<usize> = ["a", "b", "c"]
+                .iter()
+                .map(|id| ids.iter().position(|p| p == id).unwrap())
+                .collect();
+            assert!(pos[0] < pos[1] && pos[1] < pos[2], "组内顺序被打乱: {ids:?}");
+        }
+    }
+
+    /// §6.4 plan_keeps_single_resting_candidate：唯一候选在休息中仍然返回
+    ///（标记为 Probe；转发层对唯一候选不施加 60s 探测上限）。
+    #[tokio::test]
+    #[serial]
+    async fn plan_keeps_single_resting_candidate() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a"]).await;
+        let router = ProviderRouter::new(db);
+        record_rate_limit(&router, "a", std::time::Duration::from_secs(60));
+
+        let plan = router
+            .plan(&RouteRequest {
+                app_type: "claude",
+                session_key: None,
+                request_model: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(plan.candidates.len(), 1);
+        assert_eq!(plan.candidates[0].0.id, "a");
+        assert_eq!(plan.candidates[0].1, CandidateState::Probe);
     }
 
     fn quota_with(utilization: f64, resets_in_secs: i64) -> SubscriptionQuota {
