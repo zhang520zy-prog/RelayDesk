@@ -495,6 +495,7 @@ pub(crate) fn create_usage_collector(
     let model_extractor = parser_config.model_extractor;
     let session_id = ctx.session_id.clone();
     let attempts = ctx.attempt_count();
+    let conv_key = ctx.conv_key.clone();
 
     Some(SseUsageCollector::new(
         start_time,
@@ -509,6 +510,7 @@ pub(crate) fn create_usage_collector(
                 let session_id = session_id.clone();
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
+                let conv_key = conv_key.clone();
 
                 tokio::spawn(async move {
                     log_usage_internal(
@@ -525,6 +527,7 @@ pub(crate) fn create_usage_collector(
                         status_code,
                         Some(session_id),
                         attempts,
+                        conv_key,
                     )
                     .await;
                 });
@@ -536,6 +539,7 @@ pub(crate) fn create_usage_collector(
                 let session_id = session_id.clone();
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
+                let conv_key = conv_key.clone();
 
                 tokio::spawn(async move {
                     log_usage_internal(
@@ -552,6 +556,7 @@ pub(crate) fn create_usage_collector(
                         status_code,
                         Some(session_id),
                         attempts,
+                        conv_key,
                     )
                     .await;
                 });
@@ -591,6 +596,7 @@ fn spawn_log_usage(
     let latency_ms = ctx.latency_ms();
     let session_id = ctx.session_id.clone();
     let attempts = ctx.attempt_count();
+    let conv_key = ctx.conv_key.clone();
 
     tokio::spawn(async move {
         log_usage_internal(
@@ -607,6 +613,7 @@ fn spawn_log_usage(
             status_code,
             Some(session_id),
             attempts,
+                        conv_key,
         )
         .await;
     });
@@ -641,8 +648,17 @@ async fn log_usage_internal(
     status_code: u16,
     session_id: Option<String>,
     attempts: u32,
+    conv_key: Option<String>,
 ) {
     use super::usage::logger::UsageLogger;
+
+    // §7.2：本轮实际命中的缓存 token 记进亲和记录（跨轮粘住判定输入）
+    if let Some(key) = conv_key.as_deref() {
+        state.provider_router.affinity.note_cache(
+            key,
+            (usage.cache_read_tokens + usage.cache_creation_tokens) as u64,
+        );
+    }
 
     let logger = UsageLogger::new(&state.db);
     let (multiplier, pricing_model_source) =
@@ -1115,6 +1131,7 @@ mod tests {
             200,
             None,
             1,
+            None,
         )
         .await;
 
@@ -1186,6 +1203,7 @@ mod tests {
             200,
             None,
             1,
+            None,
         )
         .await;
 
@@ -1267,6 +1285,7 @@ mod tests {
             200,
             None,
             1,
+            None,
         )
         .await;
 

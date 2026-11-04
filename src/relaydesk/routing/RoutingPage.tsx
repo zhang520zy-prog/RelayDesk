@@ -27,7 +27,6 @@ const STRATEGIES = [
   "order",
   "smart",
   "usage",
-  "sticky",
   "rotate",
   "weight",
   "fast",

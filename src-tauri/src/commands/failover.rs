@@ -368,23 +368,29 @@ pub async fn remove_from_failover_queue(
         .map_err(|e| e.to_string())
 }
 
-/// 获取应用的路由策略（order/usage/sticky/rotate/weight/fast，默认 order）
+/// 获取应用的路由策略（order/usage/rotate/weight/fast，默认 order）。
+/// §7.4：存量的 "sticky" 值读取时归一为 "order"（会话钉住已由亲和层接管）。
 #[tauri::command]
 pub async fn get_routing_strategy(
     state: tauri::State<'_, AppState>,
     app_type: String,
 ) -> Result<String, String> {
     require_failover_app(&app_type)?;
-    Ok(state
+    let raw = state
         .db
         .get_setting(&format!("routing_strategy:{app_type}"))
         .ok()
         .flatten()
-        .unwrap_or_else(|| "order".to_string()))
+        .unwrap_or_else(|| "order".to_string());
+    Ok(if raw == "sticky" {
+        "order".to_string()
+    } else {
+        raw
+    })
 }
 
 /// 设置应用的路由策略：
-/// order=队列顺序, usage=当天用量最少优先, sticky=会话钉住命中的供应商,
+/// order=队列顺序, usage=当天用量最少优先,
 /// rotate=每请求轮转首选, weight=按 routing_weight:{id} 权重轮转, fast=近24h延迟最低优先
 #[tauri::command]
 pub async fn set_routing_strategy(
@@ -395,7 +401,7 @@ pub async fn set_routing_strategy(
     require_failover_app(&app_type)?;
     if !matches!(
         strategy.as_str(),
-        "order" | "usage" | "sticky" | "rotate" | "weight" | "fast"
+        "order" | "usage" | "rotate" | "weight" | "fast"
     ) {
         return Err(format!("未知路由策略: {strategy}"));
     }

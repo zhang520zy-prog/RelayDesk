@@ -11,9 +11,8 @@ use serde_json::json;
 pub const POOL_PROVIDER_TYPE: &str = "route_pool";
 pub const POOL_ID_PREFIX: &str = "pool-";
 
-const POOL_STRATEGIES: &[&str] = &[
-    "order", "usage", "sticky", "rotate", "weight", "fast", "smart",
-];
+const POOL_STRATEGIES: &[&str] =
+    &["order", "usage", "rotate", "weight", "fast", "smart"];
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

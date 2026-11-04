@@ -296,3 +296,17 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 偏差：attempt 超时按计划时 Probe 标记而非尝试时实时查询（§6.3 本义；休息状态在单次转发内变化概率可忽略，计划快照即管线语义）；「只剩一条时保留」=既有单候选/bypass 语义保持
 - 验证：provider_router 37/37（含 4 个新 §6.4 测试）、forwarder+router 118/118、cargo check 零警告
 - 待办：提交；阶段3 亲和层（§7：conversation_key 指纹、LRU+affinity.json 持久化、sticky_sessions 删除、sticky 策略迁移为 order）
+
+## Stage 3 亲和层完成（待提交）
+
+- `proxy/affinity.rs`：conversation_key（客户端 session > prompt_cache_key > 内容指纹，
+  codex=app+model+instructions前4KB+首user消息，gemini=systemInstruction+contents[0]）、
+  is_within_turn（responses=function_call_output末位 / chat=role:tool / anthropic=tool_result）、
+  AffinityStore（LRU 512、24h 淘汰、哈希键、affinity.json 原子写 5s 节流 + Drop 落盘、坏文件忽略）
+- 管线：finish_plan 展开后、rest 排序前插 apply_affinity（与策略无关）；
+  钉住线路休息中不粘但保留记录；不在候选集→删记录（别名池不越界）
+- 跨轮粘住条件：上轮 cache_read+cache_creation ≥1024 且未过冷却（默认5min/codex官方1h）
+- sticky 全删：apply_sticky/record_sticky/sticky_sessions/STICKY_TTL/forwarder记录点；
+  策略下拉、校验、池策略列表、locale 文案移除 sticky；存量值读取归一 order
+- 8/8 规格测试 + 3 个附加全绿；lib 全量 3073 绿；vitest 159；tsc/prettier 干净
+- 待办：真实 codex 多轮会话指纹验证（spec 要求，合成样例不能代替）

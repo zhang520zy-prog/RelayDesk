@@ -173,7 +173,6 @@ export function ModelTargetQuickBar({
           >
             <option value="order">{t("strategyOrder")}</option>
             <option value="usage">{t("strategyUsage")}</option>
-            <option value="sticky">{t("strategySticky")}</option>
             <option value="rotate">{t("strategyRotate")}</option>
             <option value="weight">{t("strategyWeight")}</option>
             <option value="fast">{t("strategyFast")}</option>

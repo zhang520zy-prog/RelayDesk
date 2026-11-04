@@ -218,6 +218,8 @@ pub struct RequestForwarder {
     session_id: String,
     /// Session ID 是否由客户端提供；生成值不能作为上游缓存身份。
     session_client_provided: bool,
+    /// §7 亲和会话键（成功时 record_success）
+    conv_key: Option<String>,
     /// 整流器配置
     rectifier_config: RectifierConfig,
     /// 优化器配置
@@ -303,6 +305,7 @@ impl RequestForwarder {
         current_provider_id_at_start: String,
         session_id: String,
         session_client_provided: bool,
+        conv_key: Option<String>,
         streaming_first_byte_timeout: u64,
         _streaming_idle_timeout: u64,
         rectifier_config: RectifierConfig,
@@ -331,6 +334,7 @@ impl RequestForwarder {
             current_provider_id_at_start,
             session_id,
             session_client_provided,
+            conv_key,
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
@@ -454,11 +458,9 @@ impl RequestForwarder {
             model: None,
         });
 
-        // sticky 路由：钉住本次会话命中的 provider
-        if self.session_client_provided && !self.session_id.is_empty() {
-            self.router
-                .record_sticky(&self.session_id, provider_id)
-                .await;
+        // §7 亲和：记录本次会话命中的线路（下轮粘住，保住上游缓存）
+        if let Some(key) = &self.conv_key {
+            self.router.affinity.record_success(key, provider_id);
         }
         if used_half_open_permit {
             if let Err(e) = self
@@ -4356,6 +4358,7 @@ mod tests {
             current_provider_id_at_start: String::new(),
             session_id: String::new(),
             session_client_provided: false,
+            conv_key: None,
             rectifier_config: RectifierConfig::default(),
             optimizer_config: OptimizerConfig::default(),
             copilot_optimizer_config: CopilotOptimizerConfig::default(),

@@ -10,11 +10,9 @@ use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerC
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::RwLock;
 
-/// sticky 会话钉住的保留时长
-const STICKY_TTL: Duration = Duration::from_secs(30 * 60);
 /// §6.1 选路计划的候选状态：Ready = 正常候选；Probe = 休息中、
 /// 作为唯一探测线路保留在队尾（§5.4 probeOne）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,8 +36,13 @@ impl RoutePlan {
 /// §6.1 选路请求输入。
 pub struct RouteRequest<'a> {
     pub app_type: &'a str,
+    /// 客户端提供的会话键（priority-1 亲和来源；生成 UUID 不传）
     pub session_key: Option<&'a str>,
     pub request_model: Option<&'a str>,
+    /// §7.1 预算的会话键（handler_context 计算）
+    pub conv_key: Option<String>,
+    /// §7.2 同一轮内（请求末条为工具结果）
+    pub within_turn: bool,
 }
 
 /// §6.1 队列格：一条线路或一个分组（成员已按分组策略排好序）。
@@ -164,8 +167,8 @@ pub struct ProviderRouter {
     in_flight: Arc<std::sync::Mutex<HashMap<String, HashSet<String>>>>,
     /// 熔断器管理器 - key 格式: "app_type:provider_id"
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
-    /// sticky 路由策略的会话钉住表：session_key -> (provider_id, 记录时间)
-    sticky_sessions: Arc<RwLock<HashMap<String, (String, Instant)>>>,
+    /// §7 亲和层：会话键 → 上次命中的线路（LRU + affinity.json 持久化）
+    pub affinity: crate::proxy::affinity::AffinityStore,
     /// rotate/weight 策略的轮转游标：app_type -> 已流转次数
     rotate_cursors: Arc<RwLock<HashMap<String, usize>>>,
     /// 休息表（§5.1）：失败线路按类别休息，内存态不写盘
@@ -181,7 +184,9 @@ impl ProviderRouter {
         Self {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
-            sticky_sessions: Arc::new(RwLock::new(HashMap::new())),
+            affinity: crate::proxy::affinity::AffinityStore::new(
+                crate::proxy::affinity::AffinityStore::default_path(),
+            ),
             rotate_cursors: Arc::new(RwLock::new(HashMap::new())),
             rest_table: crate::proxy::rest::RestTable::new(),
             usage_cache: None,
@@ -244,6 +249,8 @@ impl ProviderRouter {
             app_type,
             session_key,
             request_model,
+            conv_key: session_key.map(|k| format!("sess:{k}")),
+            within_turn: false,
         })
         .await
         .map(|plan| plan.providers())
@@ -255,8 +262,8 @@ impl ProviderRouter {
     pub async fn plan(&self, req: &RouteRequest<'_>) -> Result<RoutePlan, AppError> {
         let RouteRequest {
             app_type,
-            session_key,
             request_model,
+            ..
         } = *req;
 
         let mut slots: Vec<RouteSlot> = Vec::new();
@@ -287,7 +294,6 @@ impl ProviderRouter {
                     app_type,
                     pool,
                     &all_providers,
-                    session_key,
                     None,
                     &mut std::collections::HashSet::new(),
                     &mut total_providers,
@@ -303,7 +309,7 @@ impl ProviderRouter {
                 return Err(AppError::NoProvidersConfigured);
             }
             slots.push(RouteSlot::Pool(members));
-            return self.finish_plan(app_type, session_key, slots).await;
+            return self.finish_plan(req, slots).await;
         }
 
         let current_id = AppType::from_str(app_type)
@@ -362,7 +368,6 @@ impl ProviderRouter {
                             app_type,
                             &provider,
                             &all_providers,
-                            session_key,
                             request_model,
                             &mut selected_ids,
                             &mut total_providers,
@@ -404,7 +409,6 @@ impl ProviderRouter {
                                 app_type,
                                 &current,
                                 &all_providers,
-                                session_key,
                                 request_model,
                                 &mut fallback_ids,
                                 &mut total_providers,
@@ -433,7 +437,6 @@ impl ProviderRouter {
                             app_type,
                             &current,
                             &all_providers,
-                            session_key,
                             request_model,
                             &mut selected_ids,
                             &mut total_providers,
@@ -467,17 +470,17 @@ impl ProviderRouter {
             }
         }
 
-        self.finish_plan(app_type, session_key, slots).await
+        self.finish_plan(req, slots).await
     }
 
     /// §6.1 管线尾段：应用级策略只给**队列格**排序（分组格作为整体参与，
     /// 内部顺序不再被打乱）→ 展开 → 休息排序/probeOne/限流排序。
     async fn finish_plan(
         &self,
-        app_type: &str,
-        session_key: Option<&str>,
+        req: &RouteRequest<'_>,
         mut slots: Vec<RouteSlot>,
     ) -> Result<RoutePlan, AppError> {
+        let app_type = req.app_type;
         // 路由策略：只给队列格排序（§6.2）。对每个格取其 head 成员
         // 参与现有排序实现，再把格按 head 新序重排——分组内部顺序不变。
         let strategy = self
@@ -486,12 +489,13 @@ impl ProviderRouter {
             .ok()
             .flatten()
             .unwrap_or_else(|| "order".to_string());
+        // §7.4：sticky 策略已被亲和层取代，存量设置按 order 处理
+        let strategy = if strategy == "sticky" { "order".to_string() } else { strategy };
         if slots.len() > 1 {
             let mut heads: Vec<Provider> =
                 slots.iter().map(|s| s.head().clone()).collect();
             match strategy.as_str() {
                 "usage" => self.apply_usage_ordering(app_type, &mut heads).await,
-                "sticky" => self.apply_sticky(session_key, &mut heads).await,
                 "rotate" => self.apply_rotate(app_type, &mut heads).await,
                 "weight" => self.apply_weight(app_type, &mut heads).await,
                 "fast" => self.apply_fast_ordering(app_type, &mut heads).await,
@@ -509,10 +513,13 @@ impl ProviderRouter {
         }
 
         // 展开为候选列表（组内顺序保持分组策略给出的结果）
-        let result: Vec<Provider> = slots
+        let mut result: Vec<Provider> = slots
             .into_iter()
             .flat_map(|s| s.into_providers())
             .collect();
+
+        // §7 亲和层：同一会话尽量留原线路，与策略无关
+        self.apply_affinity(req, &mut result);
 
         // 休息排序 + probeOne + 限流排序（§5.4，默认开启；
         // rotate/weight 策略下不做限流排序，magpie 同款；
@@ -540,7 +547,6 @@ impl ProviderRouter {
         app_type: &str,
         pool: &Provider,
         all_providers: &indexmap::IndexMap<String, Provider>,
-        session_key: Option<&str>,
         request_model: Option<&str>,
         selected_ids: &mut std::collections::HashSet<String>,
         total_providers: &mut usize,
@@ -575,7 +581,7 @@ impl ProviderRouter {
             }
         }
         if members.len() > 1 {
-            self.apply_pool_strategy(app_type, pool, session_key, &mut members)
+            self.apply_pool_strategy(app_type, pool, &mut members)
                 .await;
         }
         members
@@ -587,13 +593,12 @@ impl ProviderRouter {
         &self,
         app_type: &str,
         pool: &Provider,
-        session_key: Option<&str>,
         members: &mut Vec<Provider>,
     ) {
         let pool_key = format!("{app_type}:pool:{}", pool.id);
         match crate::services::route_pool::pool_strategy(pool).as_str() {
             "usage" => self.apply_usage_ordering(app_type, members).await,
-            "sticky" => self.apply_sticky(session_key, members).await,
+            // §7.4 sticky 已并入亲和层，存量值按 order 处理
             "rotate" => self.apply_rotate(&pool_key, members).await,
             "weight" => self.apply_weight(&pool_key, members).await,
             "fast" => self.apply_fast_ordering(app_type, members).await,
@@ -669,25 +674,6 @@ impl ProviderRouter {
         providers.sort_by_key(|p| counts.get(&p.id).copied().unwrap_or(0));
     }
 
-    /// sticky 策略：会话已钉住的 provider 提至队首（保住上游 prompt cache）。
-    async fn apply_sticky(&self, session_key: Option<&str>, providers: &mut Vec<Provider>) {
-        let Some(key) = session_key else {
-            return;
-        };
-        let pinned = {
-            let map = self.sticky_sessions.read().await;
-            map.get(key)
-                .filter(|(_, at)| at.elapsed() < STICKY_TTL)
-                .map(|(id, _)| id.clone())
-        };
-        if let Some(pinned_id) = pinned {
-            if let Some(pos) = providers.iter().position(|p| p.id == pinned_id) {
-                let provider = providers.remove(pos);
-                providers.insert(0, provider);
-            }
-        }
-    }
-
     /// rotate 策略：每次请求整体左移一位，轮转首选。
     async fn apply_rotate(&self, app_type: &str, providers: &mut Vec<Provider>) {
         if providers.len() < 2 {
@@ -747,6 +733,40 @@ impl ProviderRouter {
             .map(|s| (s.provider_id, s.avg_latency_ms))
             .collect();
         providers.sort_by_key(|p| latency.get(&p.id).copied().unwrap_or(u64::MAX));
+    }
+
+    /// §7 亲和层：命中会话记录时把该线路提至队首（与策略无关）。
+    /// - 记录中的线路已不在候选（队列/模型约束）→ 删除记录
+    /// - 在线但休息中 → 不粘，保留记录
+    /// - 同一轮内（工具结果）总是粘住；跨轮需上轮缓存 ≥1024 token 且在冷却窗内
+    fn apply_affinity(&self, req: &RouteRequest<'_>, candidates: &mut Vec<Provider>) {
+        let Some(key) = req.conv_key.as_deref() else {
+            return;
+        };
+        let Some(rec) = self.affinity.get(key) else {
+            return;
+        };
+        let Some(pos) = candidates.iter().position(|p| p.id == rec.provider_id) else {
+            self.affinity.remove(key);
+            return;
+        };
+        if self.is_resting(req.app_type, &rec.provider_id) {
+            return;
+        }
+        if !req.within_turn {
+            let cooldown = if super::providers::is_codex_official_provider(&candidates[pos]) {
+                crate::proxy::affinity::CODEX_OFFICIAL_COOLDOWN
+            } else {
+                crate::proxy::affinity::DEFAULT_COOLDOWN
+            };
+            if !(rec.last_cache_tokens >= crate::proxy::affinity::MIN_CACHE_TOKENS
+                && rec.last_at.elapsed() < cooldown)
+            {
+                return;
+            }
+        }
+        let pinned = candidates.remove(pos);
+        candidates.insert(0, pinned);
     }
 
     /// 休息排序（§5.4）：返回带状态的候选列表。
@@ -899,17 +919,6 @@ impl ProviderRouter {
     }
 
     /// 记录会话 → provider 钉住关系（forwarder 在请求成功后调用）。
-    pub async fn record_sticky(&self, session_key: &str, provider_id: &str) {
-        let mut map = self.sticky_sessions.write().await;
-        map.retain(|_, (_, at)| at.elapsed() < STICKY_TTL);
-        if map.len() >= 10_000 {
-            map.clear();
-        }
-        map.insert(
-            session_key.to_string(),
-            (provider_id.to_string(), Instant::now()),
-        );
-    }
 
     /// 请求执行前获取熔断器“放行许可”
     ///
@@ -1451,7 +1460,9 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn test_sticky_strategy_pins_session_provider() {
+    /// §7.4 sticky 已并入亲和层：旧 "sticky" 策略值按 order 处理；
+    /// 会话钉住由 affinity 记录实现，且与应用级策略无关（用 rotate 验证）。
+    async fn affinity_applies_under_any_strategy() {
         let _home = TempHome::new();
         let db = Arc::new(Database::memory().unwrap());
 
@@ -1466,10 +1477,12 @@ mod tests {
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
-        db.set_setting("routing_strategy:claude", "sticky").unwrap();
+        db.set_setting("routing_strategy:claude", "rotate").unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        router.record_sticky("sess-1", "b").await;
+        // 亲和记录：sess-1 上轮命中 b，且缓存 ≥1024 token → 跨轮也粘住
+        router.affinity.record_success("sess:sess-1", "b");
+        router.affinity.note_cache("sess:sess-1", 2048);
 
         let providers = router
             .select_providers("claude", Some("sess-1"), None)
@@ -1477,12 +1490,117 @@ mod tests {
             .unwrap();
         assert_eq!(providers[0].id, "b");
 
-        // 其他会话保持队列顺序
+        // 无亲和时 rotate 会交替队首；sess-1 连续第二次仍钉在 b → 亲和压过策略
         let providers = router
-            .select_providers("claude", Some("sess-2"), None)
+            .select_providers("claude", Some("sess-1"), None)
             .await
             .unwrap();
-        assert_eq!(providers[0].id, "a");
+        assert_eq!(providers[0].id, "b");
+    }
+
+    fn plan_req<'a>(conv_key: Option<&'a str>, within_turn: bool) -> RouteRequest<'a> {
+        RouteRequest {
+            app_type: "claude",
+            session_key: None,
+            request_model: None,
+            conv_key: conv_key.map(str::to_string),
+            within_turn,
+        }
+    }
+
+    /// §7.2 跨轮粘住需要上轮缓存 ≥1024 token；冷缓存不粘，按队列序。
+    #[tokio::test]
+    #[serial]
+    async fn affinity_released_on_cold_cache() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        let router = ProviderRouter::new(db);
+        router.affinity.record_success("sess:k", "b");
+        router.affinity.note_cache("sess:k", 100); // < 1024
+
+        let plan = router.plan(&plan_req(Some("sess:k"), false)).await.unwrap();
+        assert_eq!(plan.providers()[0].id, "a");
+    }
+
+    /// §7.2 同一轮内（工具结果末位）总是粘住，不看缓存量。
+    #[tokio::test]
+    #[serial]
+    async fn affinity_held_within_turn() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        let router = ProviderRouter::new(db);
+        router.affinity.record_success("sess:k", "b"); // 无缓存记录
+
+        let plan = router.plan(&plan_req(Some("sess:k"), true)).await.unwrap();
+        assert_eq!(plan.providers()[0].id, "b");
+    }
+
+    /// §7.2 被钉线路休息中 → 本次不粘但保留记录；休息结束后重新粘住。
+    #[tokio::test]
+    #[serial]
+    async fn affinity_survives_rest_and_returns() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        let router = ProviderRouter::new(db);
+        router.affinity.record_success("sess:k", "b");
+        router.affinity.note_cache("sess:k", 2048);
+
+        // b 休息中：不粘，记录保留
+        router.rest_table.record_failure(
+            crate::proxy::rest::RestKey {
+                app_type: "claude".to_string(),
+                provider_id: "b".to_string(),
+                model: None,
+            },
+            &crate::proxy::rest::ClassifiedFailure {
+                class: crate::proxy::rest::FailClass::Transport,
+                retry_after: None,
+                resets_at: None,
+                summary: "test".to_string(),
+            },
+            std::time::Instant::now(),
+        );
+        let plan = router.plan(&plan_req(Some("sess:k"), false)).await.unwrap();
+        assert_eq!(plan.providers()[0].id, "a");
+        assert!(router.affinity.get("sess:k").is_some(), "休息不删记录");
+
+        // 休息结束（清掉）→ 重新粘住
+        router.rest_table.clear(&crate::proxy::rest::RestKey {
+            app_type: "claude".to_string(),
+            provider_id: "b".to_string(),
+            model: None,
+        });
+        let plan = router.plan(&plan_req(Some("sess:k"), false)).await.unwrap();
+        assert_eq!(plan.providers()[0].id, "b");
+    }
+
+    /// §7.2 钉住的线路不在候选集（别名分组外）→ 删除记录，且不越出分组。
+    #[tokio::test]
+    #[serial]
+    async fn affinity_never_escapes_alias_pool() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b", "c"]).await;
+        db.save_provider("claude", &pool_provider("pool-1", &["a"], "order"))
+            .unwrap();
+        let router = ProviderRouter::new(db);
+        router.affinity.record_success("sess:k", "b");
+        router.affinity.note_cache("sess:k", 2048);
+
+        // 别名分组只含 a：钉住的 b 不在候选 → 记录删除 + 不越界
+        let req = RouteRequest {
+            app_type: "claude",
+            session_key: None,
+            request_model: Some("rd/pool-1"),
+            conv_key: Some("sess:k".to_string()),
+            within_turn: false,
+        };
+        let plan = router.plan(&req).await.unwrap();
+        let ids: Vec<String> = plan.providers().iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids, vec!["a"]);
+        assert!(
+            router.affinity.get("sess:k").is_none(),
+            "候选集外的钉住记录应删除"
+        );
     }
 
     #[tokio::test]
@@ -1894,6 +2012,8 @@ mod tests {
                 app_type: "claude",
                 session_key: None,
                 request_model: None,
+                conv_key: None,
+                within_turn: false,
             })
             .await
             .unwrap();

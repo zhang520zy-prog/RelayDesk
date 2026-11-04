@@ -730,7 +730,7 @@
   "noModelsMatch": "无匹配模型",
   "quotaWindows": "订阅配额窗口",
   "routingStrategy": "路由策略",
-  "routingStrategyHint": "order=队列顺序 · usage=当天用量最少 · sticky=钉住会话 · rotate=每请求轮转 · weight=按权重 · fast=近24h延迟最低",
+  "routingStrategyHint": "order=队列顺序 · usage=当天用量最少 · rotate=每请求轮转 · weight=按权重 · fast=近24h延迟最低",
   "strategyOrder": "按序",
   "strategySmart": "智能额度",
   "strategyUsage": "均衡用量",

@@ -64,6 +64,8 @@ pub struct RequestContext {
     pub session_id: String,
     /// Session ID 是否由客户端提供。生成的 UUID 不能作为上游缓存 key，否则每个请求都会换 key。
     pub session_client_provided: bool,
+    /// §7 亲和会话键（conversation_key 预算结果）
+    pub conv_key: Option<String>,
     /// 整流器配置
     pub rectifier_config: RectifierConfig,
     /// 优化器配置
@@ -157,19 +159,26 @@ impl RequestContext {
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
         // sticky 策略只对客户端真实会话键生效（生成的 UUID 无跨请求意义）
-        let sticky_key = if session_result.client_provided {
-            Some(session_id.as_str())
-        } else {
-            None
-        };
+        let client_session = session_result
+            .client_provided
+            .then_some(session_id.as_str());
+        // §7.1 亲和会话键：客户端键 > prompt_cache_key > 内容指纹
+        let conv_key = crate::proxy::affinity::conversation_key(
+            app_type_str,
+            client_session,
+            body,
+        );
+        let within_turn = crate::proxy::affinity::is_within_turn(app_type_str, body);
         // 路由分组按请求模型过滤；"unknown"=无模型请求不过滤
         let routing_model = (request_model != "unknown").then_some(request_model.as_str());
         let plan = state
             .provider_router
             .plan(&crate::proxy::provider_router::RouteRequest {
                 app_type: app_type_str,
-                session_key: sticky_key,
+                session_key: client_session,
                 request_model: routing_model,
+                conv_key: conv_key.clone(),
+                within_turn,
             })
             .await
             .map_err(|e| match e {
@@ -208,6 +217,7 @@ impl RequestContext {
             app_type,
             session_id,
             session_client_provided: session_result.client_provided,
+            conv_key: conv_key.clone(),
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
@@ -270,6 +280,7 @@ impl RequestContext {
             self.current_provider_id.clone(),
             self.session_id.clone(),
             self.session_client_provided,
+            self.conv_key.clone(),
             first_byte_timeout,
             idle_timeout,
             self.rectifier_config.clone(),

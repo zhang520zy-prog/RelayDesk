@@ -730,7 +730,7 @@
   "noModelsMatch": "No matching models",
   "quotaWindows": "Subscription quota",
   "routingStrategy": "Routing strategy",
-  "routingStrategyHint": "order=queue order · usage=least used today · sticky=pin session · rotate=round-robin · weight=by weight · fast=lowest 24h latency",
+  "routingStrategyHint": "order=queue order · usage=least used today · rotate=round-robin · weight=by weight · fast=lowest 24h latency",
   "strategyOrder": "Ordered",
   "strategySmart": "Smart quota",
   "strategyUsage": "Least used",
