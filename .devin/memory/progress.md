@@ -602,3 +602,18 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   tsc 通过
 - 无 T4：模板无意图规则、无分类器、无额外请求（目录采集只读 DB+已缓存中转模型）
 - 下一步：T5 决策记录显示命中规则（§3.6）→ T6 路由页按 §3.7 改版
+
+## T5 完成（§3.6 决策记录：命中规则可观测）
+- route_why 链路：expand_pool 规则命中/同轮沿用生成说明串 →
+  RoutePlan.route_why → RequestContext → log_usage_internal →
+  RequestLog.route_why → proxy_request_logs.route_why 列
+  （schema v21 add_column_if_missing + 两处建表补齐）→
+  RecentRequestView.routeWhy → 前端可展开"为什么"行
+- 命中说明含规则条件描述（describe_rule_cond：压缩/图片/强度≥≤/
+  tokens≥N）与目标成员；同轮沿用单独标注；无规则命中为 NULL
+- 修复：新建库走 CREATE TABLE 原样路径（两处分），迁移臂不跑——
+  route_why 列同步加进 v0 建表与主建表，12 个测试失败清零
+- 测试：route_why_records_rule_hit_and_turn_reuse（命中记 why +
+  同轮工具回传记沿用 why + 无命中无 why）
+- 验证：lib 3153/0 败、fmt 净、clippy 13 ≤ 基线 14、tsc 通过
+- 下一步：T6 路由页按 §3.7 改版（最后一个任务）

@@ -211,6 +211,7 @@ impl Database {
             provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
             attempts INTEGER NOT NULL DEFAULT 1,
+            route_why TEXT,
             data_source TEXT NOT NULL DEFAULT 'proxy'
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -592,6 +593,11 @@ impl Database {
                         Self::migrate_v19_to_v20(conn)?;
                         Self::set_user_version(conn, 20)?;
                     }
+                    20 => {
+                        log::debug!("迁移数据库从 v20 到 v21（请求日志加路由决策说明列）");
+                        Self::migrate_v20_to_v21(conn)?;
+                        Self::set_user_version(conn, 21)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -795,6 +801,7 @@ impl Database {
             "attempts",
             "INTEGER NOT NULL DEFAULT 1",
         )?;
+        Self::add_column_if_missing(conn, "proxy_request_logs", "route_why", "TEXT")?;
         // 尝试级记录表（设计稿 4.3）
         conn.execute(
             "CREATE TABLE IF NOT EXISTS proxy_attempt_logs (
@@ -1718,6 +1725,15 @@ impl Database {
                 "attempts",
                 "INTEGER NOT NULL DEFAULT 1",
             )?;
+        }
+        Ok(())
+    }
+
+    /// v20 -> v21：§3.6 T5 决策记录——proxy_request_logs 加 route_why
+    /// （分组规则命中/同轮沿用的可读说明），历史行 NULL。
+    fn migrate_v20_to_v21(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(conn, "proxy_request_logs", "route_why", "TEXT")?;
         }
         Ok(())
     }

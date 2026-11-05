@@ -2980,6 +2980,7 @@ async fn log_usage(
         None, // provider_type
         is_streaming,
         attempts,
+        None, // route_why
     ) {
         log::warn!("[USG-001] 记录使用量失败: {e}");
     }

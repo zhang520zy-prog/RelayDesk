@@ -72,6 +72,8 @@ pub struct RequestContext {
     pub optimizer_config: OptimizerConfig,
     /// Copilot 优化器配置
     pub copilot_optimizer_config: CopilotOptimizerConfig,
+    /// §3.6 T5：路由组的规则决策说明（落进 proxy_request_logs.route_why）
+    pub route_why: Option<String>,
     /// 本请求唯一 ID（生成于 ctx 创建时），用于 proxy_attempt_logs 关联
     pub request_id: String,
     /// 转发循环逐次尝试记录（设计稿 4.3），请求结束时批量落库。
@@ -186,7 +188,10 @@ impl RequestContext {
                 _ => ProxyError::DatabaseError(e.to_string()),
             })?;
 
-        let candidates = plan.candidates;
+        let crate::proxy::provider_router::RoutePlan {
+            candidates,
+            route_why,
+        } = plan;
         let provider = candidates
             .first()
             .map(|(p, _)| p.clone())
@@ -215,6 +220,7 @@ impl RequestContext {
             session_id,
             session_client_provided: session_result.client_provided,
             conv_key: conv_key.clone(),
+            route_why,
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,

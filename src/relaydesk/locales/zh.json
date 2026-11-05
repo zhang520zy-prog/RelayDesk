@@ -841,5 +841,6 @@
   "tplEdit": "先编辑",
   "autoGroupsToggle": "自动创建路由组",
   "autoGroupsToggleHint": "同一模型由多条线路提供时自动生成 rd/auto/<模型> 分组，做模型级故障转移",
-  "poolAutoBadge": "自动"
+  "poolAutoBadge": "自动",
+  "routeWhy": "这次请求是怎么路由的"
 }

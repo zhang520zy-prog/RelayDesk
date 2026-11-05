@@ -25,6 +25,9 @@ pub enum CandidateState {
 #[derive(Debug)]
 pub struct RoutePlan {
     pub candidates: Vec<(Provider, CandidateState)>,
+    /// §3.6 T5 决策记录：命中的规则/同轮沿用（最近请求回放展示"为什么用这个模型"）。
+    /// 无规则命中或不是分组请求时为 None。
+    pub route_why: Option<String>,
 }
 
 impl RoutePlan {
@@ -292,6 +295,8 @@ impl ProviderRouter {
         let mut slots: Vec<RouteSlot> = Vec::new();
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
+        // §3.6 T5：分组规则命中的可读说明（expand_pool 写入）
+        let mut route_why: Option<String> = None;
         // ---- resolve_entry: rd/<别名> 直通分组（大小写不敏感名或 id），
         // 跳过模型模式过滤；找不到或成员全熔断时如实报错。
         if let Some(alias) = request_model
@@ -322,6 +327,7 @@ impl ProviderRouter {
                     &mut total_providers,
                     &mut circuit_open_count,
                     req,
+                    &mut route_why,
                 )
                 .await;
             if members.is_empty() {
@@ -339,7 +345,7 @@ impl ProviderRouter {
                 return Err(AppError::NoProvidersConfigured);
             }
             slots.push(RouteSlot::Pool(members));
-            return self.finish_plan(req, slots).await;
+            return self.finish_plan(req, slots, route_why).await;
         }
 
         let current_id = AppType::from_str(app_type)
@@ -403,6 +409,7 @@ impl ProviderRouter {
                             &mut total_providers,
                             &mut circuit_open_count,
                             req,
+                            &mut route_why,
                         )
                         .await;
                     if !members.is_empty() {
@@ -445,6 +452,7 @@ impl ProviderRouter {
                                 &mut total_providers,
                                 &mut circuit_open_count,
                                 req,
+                                &mut route_why,
                             )
                             .await;
                         if !members.is_empty() {
@@ -474,6 +482,7 @@ impl ProviderRouter {
                             &mut total_providers,
                             &mut circuit_open_count,
                             req,
+                            &mut route_why,
                         )
                         .await;
                     if !members.is_empty() {
@@ -503,7 +512,7 @@ impl ProviderRouter {
             }
         }
 
-        self.finish_plan(req, slots).await
+        self.finish_plan(req, slots, route_why).await
     }
 
     /// §6.1 管线尾段：应用级策略只给**队列格**排序（分组格作为整体参与，
@@ -512,6 +521,7 @@ impl ProviderRouter {
         &self,
         req: &RouteRequest<'_>,
         mut slots: Vec<RouteSlot>,
+        route_why: Option<String>,
     ) -> Result<RoutePlan, AppError> {
         let app_type = req.app_type;
         self.ensure_signals_rebuilt(app_type);
@@ -568,7 +578,10 @@ impl ProviderRouter {
                 .collect()
         };
 
-        Ok(RoutePlan { candidates })
+        Ok(RoutePlan {
+            candidates,
+            route_why,
+        })
     }
 
     /// 展开路由分组：成员线路（同端、非分组）按成员校验（存在/failover
@@ -586,6 +599,8 @@ impl ProviderRouter {
         total_providers: &mut usize,
         circuit_open_count: &mut usize,
         req: &RouteRequest<'_>,
+        // §3.6 T5：规则命中时写入可读决策说明
+        route_why: &mut Option<String>,
     ) -> Vec<Provider> {
         if !crate::services::route_pool::pool_matches_model(pool, request_model) {
             log::debug!(
@@ -643,6 +658,7 @@ impl ProviderRouter {
                         &members,
                         &facts,
                     ) {
+                        *route_why = Some(Self::describe_decision(pool, &rules, &dec, &members));
                         if dec.member_idx > 0 {
                             let m = members.remove(dec.member_idx);
                             members.insert(0, m);
@@ -670,6 +686,64 @@ impl ProviderRouter {
     /// 下轮规则评估取 max(体÷4, 该值)。
     pub fn note_turn_input(&self, conv_key: &str, input_tokens: u64) {
         self.turn_rules.note_input(conv_key, input_tokens);
+    }
+
+    /// §3.6 T5：把规则决策转成一句可读说明（最近请求回放
+    /// 「为什么用这个模型」）。规则条件用中文词，成员为「线路·模型」。
+    fn describe_decision(
+        pool: &Provider,
+        rules: &[crate::proxy::route_rules::RouteRule],
+        dec: &crate::proxy::route_rules::RuleDecision,
+        members: &[Provider],
+    ) -> String {
+        let member_desc = {
+            let name = members
+                .get(dec.member_idx)
+                .map(|m| m.name.as_str())
+                .unwrap_or(dec.member_key.0.as_str());
+            match &dec.member_key.1 {
+                Some(model) => format!("{name}·{model}"),
+                None => name.to_string(),
+            }
+        };
+        if dec.reused {
+            return format!("组「{}」同轮回传·沿用本轮判断→{}", pool.name, member_desc);
+        }
+        let cond = dec
+            .rule
+            .and_then(|i| rules.get(i))
+            .map(Self::describe_rule_cond)
+            .unwrap_or_default();
+        if cond.is_empty() {
+            format!("组「{}」→{}", pool.name, member_desc)
+        } else {
+            format!("组「{}」规则:{}→{}", pool.name, cond, member_desc)
+        }
+    }
+
+    /// 规则条件的可读词（多条件 AND 用 + 连接）。
+    fn describe_rule_cond(r: &crate::proxy::route_rules::RouteRule) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if r.compact {
+            parts.push("压缩".to_string());
+        }
+        if r.images {
+            parts.push("带图".to_string());
+        }
+        if let Some(e) = &r.effort {
+            parts.push(if e == "on" {
+                "带推理强度".to_string()
+            } else {
+                format!("推理≥{e}")
+            });
+        }
+        if let Some(e) = &r.effort_max {
+            parts.push(format!("推理≤{e}"));
+        }
+        if let Some(t) = r.tokens {
+            parts.push(format!("上下文≥{}k", t / 1000));
+        }
+        parts.join("+")
     }
 
     /// 分组内策略：成员子列表独立排序；rotate/weight 游标按分组隔离
@@ -3119,6 +3193,54 @@ mod tests {
         let req2 = plan_req_body(None, false, &txt_body);
         let plan2 = router.plan(&req2).await.unwrap();
         assert_eq!(plan2.providers()[0].id, "a", "无命中保持成员序");
+    }
+
+    /// §3.6 T5：plan.route_why 记命中规则的可读说明，同轮回传记"沿用"，
+    /// 无命中为 None——最近请求回放的"为什么用这个模型"。
+    #[tokio::test]
+    #[serial]
+    async fn route_why_records_rule_hit_and_turn_reuse() {
+        let _home = TempHome::new();
+        let pool = pool_with_rules(
+            "pool-r",
+            json!([{"lane": "a", "model": "big"}, {"lane": "b", "model": "small"}]),
+            json!([{"useLane": "b", "useModel": "small", "effortMax": "medium"}]),
+        );
+        let db = rules_pool_db(pool).await;
+        let router = ProviderRouter::new(db);
+
+        // 新一轮 low → 命中"推理≤medium"判给 b/small
+        let body = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"hi"}
+        ]}], "reasoning": {"effort": "low"}});
+        let req = plan_req_body(Some("sess:w1"), false, &body);
+        let plan = router.plan(&req).await.unwrap();
+        let why = plan.route_why.as_deref().unwrap_or("");
+        assert!(why.contains("规则:"), "why 应记命中条件: {why}");
+        assert!(why.contains("推理≤medium"), "{why}");
+        assert!(why.contains("small"), "why 应点名成员模型: {why}");
+
+        // 同轮工具回传 → 沿用，why 记"同轮回传"
+        let tool = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"x"}
+        ]},{"type":"function_call_output","output":"ok"}]});
+        let req2 = plan_req_body(Some("sess:w1"), true, &tool);
+        let plan2 = router.plan(&req2).await.unwrap();
+        let why2 = plan2.route_why.as_deref().unwrap_or("");
+        assert!(why2.contains("同轮回传"), "同轮应记沿用: {why2}");
+        assert!(why2.contains("small"), "{why2}");
+
+        // 新一轮 high → 无命中 → 无 why
+        let plain = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"hi"}
+        ]}], "reasoning": {"effort": "high"}});
+        let req3 = plan_req_body(Some("sess:w2"), false, &plain);
+        let plan3 = router.plan(&req3).await.unwrap();
+        assert!(
+            plan3.route_why.is_none(),
+            "无命中不应有 why: {:?}",
+            plan3.route_why
+        );
     }
 
     /// §3.3：一轮内工具回传沿用本轮开始时的判断，不重判。

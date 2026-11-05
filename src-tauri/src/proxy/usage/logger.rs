@@ -87,6 +87,8 @@ pub struct RequestLog {
     pub cost_multiplier: String,
     /// 本请求实际发生的转发尝试次数（设计稿 4.3）
     pub attempts: u32,
+    /// §3.6 T5：分组规则的决策说明（"为什么用这个模型"），无规则命中为 None
+    pub route_why: Option<String>,
 }
 
 /// 使用量记录器
@@ -175,8 +177,8 @@ impl<'a> UsageLogger<'a> {
                 input_token_semantics,
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, first_token_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, attempts, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"
+                provider_type, is_streaming, cost_multiplier, attempts, route_why, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)"
         );
         let affected_rows = conn
             .execute(
@@ -207,6 +209,7 @@ impl<'a> UsageLogger<'a> {
                     log.is_streaming as i64,
                     log.cost_multiplier,
                     log.attempts as i64,
+                    log.route_why,
                     created_at,
                 ],
             )
@@ -291,6 +294,7 @@ impl<'a> UsageLogger<'a> {
             is_streaming: false,
             cost_multiplier: "1.0".to_string(),
             attempts,
+            route_why: None,
         };
 
         self.log_request(&log)
@@ -334,6 +338,7 @@ impl<'a> UsageLogger<'a> {
             is_streaming,
             cost_multiplier: "1.0".to_string(),
             attempts,
+            route_why: None,
         };
 
         self.log_request(&log)
@@ -467,6 +472,7 @@ impl<'a> UsageLogger<'a> {
         provider_type: Option<String>,
         is_streaming: bool,
         attempts: u32,
+        route_why: Option<String>,
     ) -> Result<(), AppError> {
         let pricing = self.get_model_pricing(&pricing_model)?;
 
@@ -504,6 +510,7 @@ impl<'a> UsageLogger<'a> {
             is_streaming,
             cost_multiplier: cost_multiplier.to_string(),
             attempts,
+            route_why,
         };
 
         self.log_request(&log)
@@ -540,6 +547,7 @@ mod tests {
             is_streaming: true,
             cost_multiplier: "1".to_string(),
             attempts: 1,
+            route_why: None,
         }
     }
 
@@ -585,6 +593,7 @@ mod tests {
             Some("claude".to_string()),
             false,
             2,
+            Some("组「测试」规则:压缩→lane·model".to_string()),
         )?;
 
         // 验证记录已插入
@@ -801,6 +810,7 @@ mod tests {
             is_streaming: false,
             cost_multiplier: "1".to_string(),
             attempts: 1,
+            route_why: None,
         };
 
         logger.log_request(&log)?;

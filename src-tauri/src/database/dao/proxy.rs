@@ -26,6 +26,8 @@ pub struct RecentRequestLog {
     pub error_message: Option<String>,
     pub duration_ms: Option<i64>,
     pub created_at: i64,
+    /// §3.6 T5：命中的分组规则/同轮沿用说明（历史行 None）
+    pub route_why: Option<String>,
 }
 
 pub(crate) fn validate_cost_multiplier(value: &str) -> Result<Decimal, AppError> {
@@ -289,7 +291,7 @@ impl Database {
         let mut stmt = conn
             .prepare(
                 "SELECT request_id, provider_id, request_model, model, status_code,
-                        error_message, duration_ms, created_at
+                        error_message, duration_ms, created_at, route_why
                  FROM proxy_request_logs
                  WHERE app_type = ?1 AND data_source = 'proxy'
                  ORDER BY created_at DESC, rowid DESC LIMIT ?2",
@@ -306,6 +308,7 @@ impl Database {
                     error_message: row.get(5)?,
                     duration_ms: row.get(6)?,
                     created_at: row.get(7)?,
+                    route_why: row.get(8)?,
                 })
             })
             .map_err(|e| AppError::Database(e.to_string()))?;

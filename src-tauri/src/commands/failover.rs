@@ -549,6 +549,8 @@ pub struct RecentRequestView {
     pub error_message: Option<String>,
     pub duration_ms: Option<i64>,
     pub created_at: i64,
+    /// §3.6 T5：命中的分组规则/同轮沿用说明（"为什么用这个模型"）
+    pub route_why: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -898,6 +900,7 @@ pub async fn get_routing_view(
                 error_message: log.error_message,
                 duration_ms: log.duration_ms,
                 created_at: log.created_at,
+                route_why: log.route_why,
             }
         })
         .collect();

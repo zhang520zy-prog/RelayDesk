@@ -977,6 +977,8 @@ export interface RecentRequest {
   errorMessage?: string;
   durationMs?: number;
   createdAt: number;
+  /** §3.6 T5：命中的分组规则/同轮沿用说明（"为什么用这个模型"） */
+  routeWhy?: string;
 }
 
 export interface RoutingView {

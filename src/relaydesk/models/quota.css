@@ -309,6 +309,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* §3.7.6 最近请求展开"为什么用这个模型" */
+.rd-route-recent__why-btn {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--rd-text-dim);
+  font-size: 10px;
+  cursor: pointer;
+}
+.rd-route-recent__why-btn:hover {
+  color: var(--rd-teal);
+}
+.rd-route-recent__why {
+  padding: 2px 8px 6px 26px;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+
 .rd-route-live__row-serving {
   flex-shrink: 0;
   padding: 1px 6px;
