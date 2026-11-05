@@ -3,8 +3,11 @@ import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronUp, Plus, RefreshCw, X } from "lucide-react";
 import {
   relayApi,
+  type AppProxyConfig,
+  type PoolMemberInput,
   type RelayGroup,
   type RoutePoolView,
+  type RouteRule,
   type RouteTemplateSpec,
   type RoutingView,
 } from "@/lib/api/relay";
@@ -29,6 +32,29 @@ function relayGroupOf(providerId: string): string | null {
 const STRATEGIES = ["smart", "order", "rotate", "weight"] as const;
 // 分组策略同 D5：只保留四种；存量 fast/usage 后端读取时归一 smart
 const POOL_STRATEGIES = ["smart", "order", "rotate", "weight"] as const;
+// §3.7.4 成员推理强度下拉（空 = 跟随请求）；档序对齐 route_pool::effort_rank
+const EFFORT_LEVELS = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+// §3.7.4 新增规则的条件选项（T4 意图上线后再加）
+const RULE_CONDS = [
+  "compact",
+  "images",
+  "effort",
+  "effortMax",
+  "tokens",
+] as const;
+type RuleDraft = {
+  cond: string;
+  effort: string;
+  tokens: string;
+  member: string;
+};
 
 function AppRoutingCard({ app }: { app: string }) {
   const { t } = useTranslation("relaydesk");
@@ -43,13 +69,19 @@ function AppRoutingCard({ app }: { app: string }) {
     { id: string; name: string; isPool: boolean }[]
   >([]);
   const [relayGroups, setRelayGroups] = useState<RelayGroup[]>([]);
-  // §3.5 T3 一键模板卡片 + 自动成组开关（默认开）
+  // §3.5 T3 一键模板卡片 + 自动成组开关（默认开）；§3.7.3 卡片收进"从模板开始"
   const [templates, setTemplates] = useState<RouteTemplateSpec[]>([]);
   const [autoGroupsOn, setAutoGroupsOn] = useState(true);
+  const [tplOpen, setTplOpen] = useState(false);
   // 分组卡两态：editingPools[id]=true 时显示改名/策略/成员编辑控件，否则纯展示
   const [editingPools, setEditingPools] = useState<Record<string, boolean>>({});
   // §3.7.6 最近请求行点开看"这次请求是怎么路由的"
   const [expandedReqs, setExpandedReqs] = useState<Record<string, boolean>>({});
+  // §3.7.4 成员编辑器的每线路模型目录 + 规则草稿
+  const [laneModels, setLaneModels] = useState<Record<string, string[]>>({});
+  const [ruleDrafts, setRuleDrafts] = useState<Record<string, RuleDraft>>({});
+  // §3.7.2 高级区：最多尝试线路数 / 首包超时（应用级代理配置）
+  const [appCfg, setAppCfg] = useState<AppProxyConfig | null>(null);
   const refresh = () => {
     relayApi
       .getRoutingView(app)
@@ -86,6 +118,16 @@ function AppRoutingCard({ app }: { app: string }) {
       .getAutoGroupsEnabled(app)
       .then(setAutoGroupsOn)
       .catch(() => {});
+    relayApi
+      .listLaneModels(app)
+      .then((rows) =>
+        setLaneModels(Object.fromEntries(rows.map((r) => [r.id, r.models]))),
+      )
+      .catch(() => {});
+    relayApi
+      .getAppProxyConfig(app)
+      .then(setAppCfg)
+      .catch(() => setAppCfg(null));
   };
   useEffect(() => {
     refresh();
@@ -156,6 +198,49 @@ function AppRoutingCard({ app }: { app: string }) {
     ).padStart(2, "0")}`;
   };
 
+  // §3.7.2 顶部状态条：最近一次请求落在哪条线路哪个模型
+  const latestReq = view?.recentRequests?.[0];
+  const latestLane = latestReq
+    ? view?.candidates.find((c) => c.providerId === latestReq.providerId)
+    : undefined;
+
+  // §3.7.4/3.7.6 规则一句话化：条件 AND 连接 + 目标成员
+  const ruleCondText = (r: RouteRule) => {
+    const parts: string[] = [];
+    if (r.compact) parts.push(t("ruleCondCompact"));
+    if (r.images) parts.push(t("ruleCondImages"));
+    if (r.effort) parts.push(t("ruleCondEffort", { v: r.effort }));
+    if (r.effortMax) parts.push(t("ruleCondEffortMax", { v: r.effortMax }));
+    if (r.tokens != null) parts.push(t("ruleCondTokens", { n: r.tokens }));
+    return parts.join(t("ruleAnd"));
+  };
+  const ruleTargetText = (pool: RoutePoolView, r: RouteRule) => {
+    const m =
+      pool.members.find(
+        (x) => x.id === r.useLane && (!r.useModel || x.model === r.useModel),
+      ) ?? pool.members.find((x) => x.id === r.useLane);
+    return m ? `${m.name}${m.model ? `·${m.model}` : ""}` : r.useLane;
+  };
+  const memberChainText = (pool: RoutePoolView) =>
+    pool.members
+      .map(
+        (m) =>
+          `${m.name}${m.model ? `·${m.model}` : ""}${m.effort ? `@${m.effort}` : ""}`,
+      )
+      .join(" → ");
+  // 成员视图 → 写回参（保 model/effort 规格）
+  const memberInputs = (pool: RoutePoolView): PoolMemberInput[] =>
+    pool.members.map((x) => ({ lane: x.id, model: x.model, effort: x.effort }));
+  // rd/<名> 请求模型 → 分组显示名（找不到原样回退）
+  const poolTarget = (model?: string) => {
+    if (!model?.startsWith("rd/")) return null;
+    const want = model.slice(3).toLowerCase();
+    const p = pools.find((p) => p.name.toLowerCase() === want);
+    return t("poolTarget", { name: p?.name ?? model.slice(3) });
+  };
+  const restClassLabel = (cls?: string) =>
+    cls ? t(`restClass_${cls}`, { defaultValue: cls }) : "";
+
   return (
     <section className="rd-setting-section">
       <div className="rd-routing-card-head">
@@ -205,6 +290,31 @@ function AppRoutingCard({ app }: { app: string }) {
               {t("failoverToggle")}
             </label>
           </div>
+          {view.failoverEnabled && latestReq && (
+            <div className="rd-route-now">
+              <p className="rd-route-now__line">
+                {t("currentRoute", {
+                  lane: latestReq.providerName,
+                  model:
+                    latestReq.upstreamModel ?? latestReq.requestModel ?? "—",
+                  fb:
+                    latestLane?.firstByteMs != null
+                      ? `${(latestLane.firstByteMs / 1000).toFixed(1)}s`
+                      : t("noData"),
+                })}
+                {latestLane?.inFlight && (
+                  <span className="rd-route-live__row-serving">
+                    {t("currentRouteServing")}
+                  </span>
+                )}
+              </p>
+              <p className="rd-route-now__why">
+                {t("routeWhyLabel", {
+                  why: latestReq.routeWhy ?? t("routeWhyDefault"),
+                })}
+              </p>
+            </div>
+          )}
           {view.failoverEnabled && (
             <p
               className={`rd-route-live__status${todayTotal > 0 ? " rd-route-live__status--on" : ""}`}
@@ -227,46 +337,6 @@ function AppRoutingCard({ app }: { app: string }) {
             </p>
           )}
           <p className="rd-routing-desc">{t(`routingDesc_${view.strategy}`)}</p>
-          <details className="rd-advanced">
-            <summary>{t("advancedSettings")}</summary>
-            <div className="rd-setting-row">
-              <label htmlFor={`rd-strategy-${app}`}>
-                {t("routingStrategy")}
-              </label>
-              <select
-                id={`rd-strategy-${app}`}
-                className="rd-select"
-                value={view.strategy}
-                onChange={(e) =>
-                  void write(() =>
-                    relayApi.setRoutingStrategy(app, e.target.value),
-                  )
-                }
-                title={t("routingStrategyHint")}
-              >
-                {STRATEGIES.map((s) => (
-                  <option key={s} value={s}>
-                    {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="rd-setting-row">
-              <label className="rd-sink-toggle" title={t("autoGroupsToggleHint")}>
-                <input
-                  type="checkbox"
-                  checked={autoGroupsOn}
-                  onChange={(e) =>
-                    void write(async () => {
-                      await relayApi.setAutoGroupsEnabled(app, e.target.checked);
-                      await relayApi.syncAutoGroups(app);
-                    })
-                  }
-                />
-                {t("autoGroupsToggle")}
-              </label>
-            </div>
-          </details>
           <div className="rd-pool-block">
             <div className="rd-pool-head">
               <span className="rd-pool-title">{t("routePools")}</span>
@@ -291,8 +361,18 @@ function AppRoutingCard({ app }: { app: string }) {
                 <Plus size={12} aria-hidden="true" />
                 {t("newRoutePool")}
               </button>
+              {templates.length > 0 && (
+                <button
+                  type="button"
+                  className="rd-pool-new"
+                  aria-expanded={tplOpen}
+                  onClick={() => setTplOpen((o) => !o)}
+                >
+                  {t("tplStart")}
+                </button>
+              )}
             </div>
-            {templates.length > 0 && (
+            {tplOpen && templates.length > 0 && (
               <div className="rd-tpl-row" aria-label={t("routeTemplates")}>
                 {templates.map((tpl) => {
                   const apply = (edit: boolean) =>
@@ -388,7 +468,7 @@ function AppRoutingCard({ app }: { app: string }) {
                         )}
                       </span>
                     )}
-                    {editing ? (
+                    {editing && (
                       <select
                         className="rd-select rd-pool-strategy"
                         value={pool.strategy}
@@ -408,12 +488,6 @@ function AppRoutingCard({ app }: { app: string }) {
                           </option>
                         ))}
                       </select>
-                    ) : (
-                      <span className="rd-pool-strategyview">
-                        {t(
-                          `strategy${pool.strategy[0].toUpperCase()}${pool.strategy.slice(1)}`,
-                        )}
-                      </span>
                     )}
                     {!editing && pool.models.length > 0 && (
                       <span
@@ -503,103 +577,396 @@ function AppRoutingCard({ app }: { app: string }) {
                       />
                     </div>
                   )}
-                  <div className="rd-pool-members">
-                    {pool.members.map((m) => (
-                      <span key={m.id} className="rd-pool-chip">
-                        {m.name}
-                        {m.model ? `·${m.model}` : ""}
-                        {m.effort ? `@${m.effort}` : ""}
-                        {editing && (
-                          <button
-                            type="button"
-                            aria-label={`${m.name} ${t("unrest")}`}
-                            onClick={() =>
-                              void write(() =>
-                                relayApi.updateRoutePool(app, pool.id, {
-                                  members: pool.members
-                                    .filter((x) => x.id !== m.id)
-                                    .map((x) => ({
-                                      lane: x.id,
-                                      model: x.model,
-                                      effort: x.effort,
-                                    })),
-                                }),
-                              )
-                            }
-                          >
-                            <X size={10} />
-                          </button>
-                        )}
+                  {!editing ? (
+                    <div className="rd-pool-summary">
+                      <span className="rd-pool-chain">
+                        {memberChainText(pool) || "—"}
                       </span>
-                    ))}
-                    {editing && (
-                      <select
-                        className="rd-select rd-pool-add"
-                        value=""
-                        aria-label={t("addPoolMember")}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (!v) return;
-                          if (v.startsWith("group:")) {
-                            void write(() =>
-                              relayApi.addRelayGroupToPool(
-                                app,
-                                pool.id,
-                                v.slice(6),
-                              ),
+                      {(pool.rules ?? []).map((r, ri) => (
+                        <span key={ri} className="rd-pool-ruleline">
+                          {ruleCondText(r)} → {ruleTargetText(pool, r)}
+                        </span>
+                      ))}
+                      {(pool.rules ?? []).length === 0 && (
+                        <span className="rd-pool-ruleline rd-pool-ruleline--dim">
+                          {t("poolNoRules")}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rd-pool-members">
+                        {pool.members.map((m, mi) => {
+                          const models = laneModels[m.id] ?? [];
+                          const setMember = (patch: {
+                            lane?: string;
+                            model?: string;
+                            effort?: string;
+                          }) => {
+                            const next: PoolMemberInput[] = memberInputs(
+                              pool,
+                            ).map((x, i) =>
+                              i === mi && typeof x === "object"
+                                ? { ...x, ...patch }
+                                : x,
                             );
-                          } else {
                             void write(() =>
                               relayApi.updateRoutePool(app, pool.id, {
-                                members: [
-                                  ...pool.members.map((x) => ({
-                                    lane: x.id,
-                                    model: x.model,
-                                    effort: x.effort,
-                                  })),
-                                  v,
-                                ],
+                                members: next,
                               }),
                             );
-                          }
-                          e.target.value = "";
-                        }}
-                      >
-                        <option value="">{t("addPoolMember")}</option>
-                        {relayGroups.length > 0 && (
-                          <optgroup label={t("poolRelayGroups")}>
-                            {relayGroups
+                          };
+                          const swap = (j: number) => {
+                            if (j < 0 || j >= pool.members.length) return;
+                            const next = memberInputs(pool);
+                            [next[mi], next[j]] = [next[j], next[mi]];
+                            void write(() =>
+                              relayApi.updateRoutePool(app, pool.id, {
+                                members: next,
+                              }),
+                            );
+                          };
+                          return (
+                            <div key={`${m.id}-${mi}`} className="rd-member">
+                              <select
+                                className="rd-select rd-member-lane"
+                                value={m.id}
+                                aria-label={t("memberLane")}
+                                onChange={(e) =>
+                                  setMember({
+                                    lane: e.target.value,
+                                    model: undefined,
+                                  })
+                                }
+                              >
+                                {allLanes
+                                  .filter((l) => !l.isPool)
+                                  .map((l) => (
+                                    <option key={l.id} value={l.id}>
+                                      {l.name}
+                                    </option>
+                                  ))}
+                                {!allLanes.some((l) => l.id === m.id) && (
+                                  <option value={m.id}>{m.name}</option>
+                                )}
+                              </select>
+                              {models.length > 0 ? (
+                                <select
+                                  className="rd-select rd-member-model"
+                                  value={m.model ?? ""}
+                                  aria-label={t("memberModel")}
+                                  onChange={(e) =>
+                                    setMember({
+                                      model: e.target.value || undefined,
+                                    })
+                                  }
+                                >
+                                  <option value="">
+                                    {t("memberFollowRequest")}
+                                  </option>
+                                  {models.map((mo) => (
+                                    <option key={mo} value={mo}>
+                                      {mo}
+                                    </option>
+                                  ))}
+                                  {m.model && !models.includes(m.model) && (
+                                    <option value={m.model}>{m.model}</option>
+                                  )}
+                                </select>
+                              ) : (
+                                <input
+                                  key={`${m.id}:${m.model ?? ""}`}
+                                  className="rd-member-modeltext"
+                                  defaultValue={m.model ?? ""}
+                                  placeholder={t("memberFollowRequest")}
+                                  aria-label={t("memberModel")}
+                                  onBlur={(e) => {
+                                    const v = e.target.value.trim();
+                                    if (v !== (m.model ?? ""))
+                                      setMember({
+                                        model: v || undefined,
+                                      });
+                                  }}
+                                />
+                              )}
+                              <select
+                                className="rd-select rd-member-effort"
+                                value={m.effort ?? ""}
+                                aria-label={t("memberEffort")}
+                                onChange={(e) =>
+                                  setMember({
+                                    effort: e.target.value || undefined,
+                                  })
+                                }
+                              >
+                                <option value="">
+                                  {t("memberFollowRequest")}
+                                </option>
+                                {EFFORT_LEVELS.map((lv) => (
+                                  <option key={lv} value={lv}>
+                                    {lv}
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="rd-member-mgmt">
+                                <button
+                                  type="button"
+                                  aria-label={`${m.name} ${t("moveUp")}`}
+                                  disabled={mi === 0}
+                                  onClick={() => swap(mi - 1)}
+                                >
+                                  <ChevronUp size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`${m.name} ${t("moveDown")}`}
+                                  disabled={mi === pool.members.length - 1}
+                                  onClick={() => swap(mi + 1)}
+                                >
+                                  <ChevronDown size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`${m.name} ${t("unrest")}`}
+                                  onClick={() =>
+                                    void write(() =>
+                                      relayApi.updateRoutePool(app, pool.id, {
+                                        members: pool.members
+                                          .filter((x) => x.id !== m.id)
+                                          .map((x) => ({
+                                            lane: x.id,
+                                            model: x.model,
+                                            effort: x.effort,
+                                          })),
+                                      }),
+                                    )
+                                  }
+                                >
+                                  <X size={10} />
+                                </button>
+                              </span>
+                            </div>
+                          );
+                        })}
+                        <select
+                          className="rd-select rd-pool-add"
+                          value=""
+                          aria-label={t("addPoolMember")}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (!v) return;
+                            if (v.startsWith("group:")) {
+                              void write(() =>
+                                relayApi.addRelayGroupToPool(
+                                  app,
+                                  pool.id,
+                                  v.slice(6),
+                                ),
+                              );
+                            } else {
+                              void write(() =>
+                                relayApi.updateRoutePool(app, pool.id, {
+                                  members: [...memberInputs(pool), v],
+                                }),
+                              );
+                            }
+                            e.target.value = "";
+                          }}
+                        >
+                          <option value="">{t("addPoolMember")}</option>
+                          {relayGroups.length > 0 && (
+                            <optgroup label={t("poolRelayGroups")}>
+                              {relayGroups
+                                .filter(
+                                  (g) =>
+                                    !pool.members.some(
+                                      (m) =>
+                                        m.id ===
+                                        `universal-${app}-relay-${g.name}`,
+                                    ),
+                                )
+                                .map((g) => (
+                                  <option
+                                    key={g.name}
+                                    value={`group:${g.name}`}
+                                  >
+                                    {g.name}
+                                  </option>
+                                ))}
+                            </optgroup>
+                          )}
+                          <optgroup label={t("poolExistingLanes")}>
+                            {allLanes
                               .filter(
-                                (g) =>
-                                  !pool.members.some(
-                                    (m) =>
-                                      m.id ===
-                                      `universal-${app}-relay-${g.name}`,
-                                  ),
+                                (l) =>
+                                  !l.isPool &&
+                                  !pool.members.some((m) => m.id === l.id),
                               )
-                              .map((g) => (
-                                <option key={g.name} value={`group:${g.name}`}>
-                                  {g.name}
+                              .map((l) => (
+                                <option key={l.id} value={l.id}>
+                                  {l.name}
                                 </option>
                               ))}
                           </optgroup>
+                        </select>
+                      </div>
+                      <div className="rd-pool-rules">
+                        <span className="rd-pool-rulestitle">
+                          {t("poolRules")}
+                        </span>
+                        {(pool.rules ?? []).map((r, ri) => (
+                          <div key={ri} className="rd-pool-rule">
+                            <span>
+                              {ruleCondText(r)} → {ruleTargetText(pool, r)}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`${t("deletePool")} ${ri + 1}`}
+                              onClick={() =>
+                                void write(() =>
+                                  relayApi.updateRoutePool(app, pool.id, {
+                                    rules: (pool.rules ?? []).filter(
+                                      (_, i) => i !== ri,
+                                    ),
+                                  }),
+                                )
+                              }
+                            >
+                              <X size={10} />
+                            </button>
+                          </div>
+                        ))}
+                        {(pool.rules ?? []).length === 0 && (
+                          <span className="rd-pool-ruleline rd-pool-ruleline--dim">
+                            {t("poolNoRules")}
+                          </span>
                         )}
-                        <optgroup label={t("poolExistingLanes")}>
-                          {allLanes
-                            .filter(
-                              (l) =>
-                                !l.isPool &&
-                                !pool.members.some((m) => m.id === l.id),
-                            )
-                            .map((l) => (
-                              <option key={l.id} value={l.id}>
-                                {l.name}
-                              </option>
-                            ))}
-                        </optgroup>
-                      </select>
-                    )}
-                  </div>
+                        {pool.members.length > 0 && (
+                          <div className="rd-pool-ruleadd">
+                            {(() => {
+                              const draft = ruleDrafts[pool.id] ?? {
+                                cond: "",
+                                effort: "low",
+                                tokens: "32000",
+                                member: "",
+                              };
+                              const setDraft = (p: Partial<RuleDraft>) =>
+                                setRuleDrafts((d) => ({
+                                  ...d,
+                                  [pool.id]: { ...draft, ...p },
+                                }));
+                              const addRule = () => {
+                                const idx = Number(draft.member);
+                                const m = pool.members[idx];
+                                if (!m) return;
+                                const rule: RouteRule = {
+                                  useLane: m.id,
+                                  useModel: m.model,
+                                };
+                                if (draft.cond === "compact")
+                                  rule.compact = true;
+                                else if (draft.cond === "images")
+                                  rule.images = true;
+                                else if (draft.cond === "effort")
+                                  rule.effort = draft.effort;
+                                else if (draft.cond === "effortMax")
+                                  rule.effortMax = draft.effort;
+                                else if (draft.cond === "tokens")
+                                  rule.tokens = Number(draft.tokens) || 0;
+                                else return;
+                                if (draft.cond === "tokens" && !rule.tokens)
+                                  return;
+                                void write(() =>
+                                  relayApi.updateRoutePool(app, pool.id, {
+                                    rules: [...(pool.rules ?? []), rule],
+                                  }),
+                                );
+                              };
+                              return (
+                                <>
+                                  <select
+                                    className="rd-select"
+                                    value={draft.cond}
+                                    aria-label={t("ruleCondPick")}
+                                    onChange={(e) =>
+                                      setDraft({ cond: e.target.value })
+                                    }
+                                  >
+                                    <option value="">
+                                      {t("ruleCondPick")}
+                                    </option>
+                                    {RULE_CONDS.map((c) => (
+                                      <option key={c} value={c}>
+                                        {t(`ruleCondOption_${c}`)}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {(draft.cond === "effort" ||
+                                    draft.cond === "effortMax") && (
+                                    <select
+                                      className="rd-select"
+                                      value={draft.effort}
+                                      aria-label={t("memberEffort")}
+                                      onChange={(e) =>
+                                        setDraft({ effort: e.target.value })
+                                      }
+                                    >
+                                      {EFFORT_LEVELS.map((lv) => (
+                                        <option key={lv} value={lv}>
+                                          {lv}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                  {draft.cond === "tokens" && (
+                                    <input
+                                      type="number"
+                                      className="rd-pool-ruletokens"
+                                      min={0}
+                                      step={1000}
+                                      value={draft.tokens}
+                                      aria-label={t("ruleCondOption_tokens")}
+                                      onChange={(e) =>
+                                        setDraft({ tokens: e.target.value })
+                                      }
+                                    />
+                                  )}
+                                  <span className="rd-pool-rulearrow">→</span>
+                                  <select
+                                    className="rd-select"
+                                    value={draft.member}
+                                    aria-label={t("ruleMemberPick")}
+                                    onChange={(e) =>
+                                      setDraft({ member: e.target.value })
+                                    }
+                                  >
+                                    <option value="">
+                                      {t("ruleMemberPick")}
+                                    </option>
+                                    {pool.members.map((m, i) => (
+                                      <option key={`${m.id}-${i}`} value={i}>
+                                        {m.name}
+                                        {m.model ? `·${m.model}` : ""}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      !draft.cond || draft.member === ""
+                                    }
+                                    onClick={addRule}
+                                  >
+                                    {t("ruleAdd")}
+                                  </button>
+                                </>
+                              );
+                            })()}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               );
             })}
@@ -658,38 +1025,41 @@ function AppRoutingCard({ app }: { app: string }) {
                       </span>
                     )}
                   </span>
+                  {c.restUntilEpoch != null ? (
+                    <>
+                      <span className="rd-route-live__row-state rd-route-live__row-state--rest">
+                        {t("restUntilLabel", {
+                          time: fmtClock(c.restUntilEpoch),
+                          cls: restClassLabel(c.restClass),
+                        })}
+                        {c.probeNextEpoch != null &&
+                          ` · ${t("probeHint", { time: fmtClock(c.probeNextEpoch) })}`}
+                      </span>
+                      <button
+                        type="button"
+                        className="rd-sunk-badge"
+                        onClick={() =>
+                          void write(() =>
+                            relayApi.unrestProvider(c.providerId),
+                          )
+                        }
+                      >
+                        {t("retryNow")}
+                      </button>
+                    </>
+                  ) : (
+                    <span className="rd-route-live__row-state">
+                      {t("laneStateReady")}
+                    </span>
+                  )}
                   <span
-                    className={`rd-route-live__row-dot rd-route-live__row-dot--${c.circuit}`}
-                    title={t(`circuit_${c.circuit}`)}
-                  />
-                  {c.lastUsedAt != null && (
-                    <span
-                      className={`rd-route-live__row-stat rd-route-live__row-last${
-                        c.lastUsedAt === newestUsedAt
-                          ? " rd-route-live__row-last--live"
-                          : ""
-                      }`}
-                      title={t("lastUsedHint")}
-                    >
-                      {c.lastUsedAt === newestUsedAt
-                        ? t("lastUsedLive", { t: fmtTime(c.lastUsedAt) })
-                        : fmtTime(c.lastUsedAt)}
-                    </span>
-                  )}
-                  <span className="rd-route-live__row-stat">
-                    {t("todayCount", { n: c.todayRequests })}
+                    className="rd-route-live__row-stat"
+                    title={t("firstByteHint")}
+                  >
+                    {c.firstByteMs != null
+                      ? t("firstByte", { ms: Math.round(c.firstByteMs) })
+                      : t("firstByteNone")}
                   </span>
-                  <span className="rd-route-live__row-stat">
-                    {c.avgLatencyMs != null ? `~${c.avgLatencyMs}ms` : "—"}
-                  </span>
-                  {c.firstByteMs != null && (
-                    <span
-                      className="rd-route-live__row-stat"
-                      title={t("firstByteHint")}
-                    >
-                      {t("firstByte", { ms: Math.round(c.firstByteMs) })}
-                    </span>
-                  )}
                   {c.slow === true && (
                     <span
                       className="rd-route-live__row-stat rd-route-live__row-stat--bad"
@@ -706,6 +1076,14 @@ function AppRoutingCard({ app }: { app: string }) {
                       {t("laneGroupRatio", { r: c.groupRatio })}
                     </span>
                   )}
+                  <span className="rd-route-live__row-stat">
+                    {t("todayCount", { n: c.todayRequests })}
+                  </span>
+                  {c.avgLatencyMs != null && (
+                    <span className="rd-route-live__row-stat">
+                      {t("avgLatency", { ms: c.avgLatencyMs })}
+                    </span>
+                  )}
                   {c.successRate != null && (
                     <span
                       className={`rd-route-live__row-stat${c.successRate < 1 ? " rd-route-live__row-stat--bad" : ""}`}
@@ -714,24 +1092,19 @@ function AppRoutingCard({ app }: { app: string }) {
                       {`${t("successRate")} ${Math.round(c.successRate * 100)}%`}
                     </span>
                   )}
-                  {c.restUntilEpoch != null && (
-                    <button
-                      type="button"
-                      className="rd-sunk-badge"
-                      title={`${t("restHint", {
-                        time: fmtClock(c.restUntilEpoch),
-                        cls: c.restClass ?? "",
-                      })}${
-                        c.probeNextEpoch != null
-                          ? ` · ${t("probeHint", { time: fmtClock(c.probeNextEpoch) })}`
+                  {c.lastUsedAt != null && (
+                    <span
+                      className={`rd-route-live__row-stat rd-route-live__row-last${
+                        c.lastUsedAt === newestUsedAt
+                          ? " rd-route-live__row-last--live"
                           : ""
                       }`}
-                      onClick={() =>
-                        void write(() => relayApi.unrestProvider(c.providerId))
-                      }
+                      title={t("lastUsedHint")}
                     >
-                      {t("unrest")}
-                    </button>
+                      {c.lastUsedAt === newestUsedAt
+                        ? t("lastUsedLive", { t: fmtTime(c.lastUsedAt) })
+                        : fmtTime(c.lastUsedAt)}
+                    </span>
                   )}
                   {view.strategy === "weight" && (
                     <input
@@ -798,6 +1171,11 @@ function AppRoutingCard({ app }: { app: string }) {
               {view.recentRequests!.map((r, i) => {
                 const key = `${r.providerId}-${r.createdAt}-${i}`;
                 const open = !!expandedReqs[key];
+                const target = poolTarget(r.requestModel) ?? r.providerName;
+                const dur =
+                  r.durationMs != null
+                    ? `${(r.durationMs / 1000).toFixed(1)}s`
+                    : t("noData");
                 return (
                   <div key={key}>
                     <div className="rd-route-recent__row">
@@ -828,27 +1206,40 @@ function AppRoutingCard({ app }: { app: string }) {
                       >
                         {r.statusCode}
                       </span>
-                      <span className="rd-route-recent__dur">
-                        {r.durationMs != null
-                          ? `${(r.durationMs / 1000).toFixed(1)}s`
-                          : "—"}
-                      </span>
-                      {r.routeWhy && (
-                        <button
-                          type="button"
-                          className="rd-route-recent__why-btn"
-                          aria-label={t("routeWhy")}
-                          aria-expanded={open}
-                          onClick={() =>
-                            setExpandedReqs((e) => ({ ...e, [key]: !open }))
-                          }
-                        >
-                          {open ? "▾" : "▸"}
-                        </button>
-                      )}
+                      <span className="rd-route-recent__dur">{dur}</span>
+                      <button
+                        type="button"
+                        className="rd-route-recent__why-btn"
+                        aria-label={t("routeWhy")}
+                        aria-expanded={open}
+                        onClick={() =>
+                          setExpandedReqs((e) => ({ ...e, [key]: !open }))
+                        }
+                      >
+                        {open ? "▾" : "▸"}
+                      </button>
                     </div>
-                    {open && r.routeWhy && (
-                      <div className="rd-route-recent__why">{r.routeWhy}</div>
+                    {open && (
+                      <div className="rd-route-recent__why">
+                        <p>
+                          {t("whyStepRequest", {
+                            model: r.requestModel ?? "—",
+                            target,
+                          })}
+                        </p>
+                        <p>
+                          {t("whyStepRule", {
+                            text: r.routeWhy ?? t("routeWhyDefault"),
+                          })}
+                        </p>
+                        <p>{t("whyStepLane", { name: r.providerName })}</p>
+                        <p>
+                          {t("whyStepResult", { code: r.statusCode, dur })}
+                          {r.upstreamModel &&
+                            r.upstreamModel !== r.requestModel &&
+                            ` · ${t("whyViaModel", { model: r.upstreamModel })}`}
+                        </p>
+                      </div>
                     )}
                   </div>
                 );
@@ -874,6 +1265,118 @@ function AppRoutingCard({ app }: { app: string }) {
               ))}
             </select>
           )}
+          <details className="rd-advanced">
+            <summary>{t("advancedSettings")}</summary>
+            <div className="rd-setting-row">
+              <label htmlFor={`rd-strategy-${app}`}>
+                {t("routingStrategy")}
+              </label>
+              <select
+                id={`rd-strategy-${app}`}
+                className="rd-select"
+                value={view.strategy}
+                onChange={(e) =>
+                  void write(() =>
+                    relayApi.setRoutingStrategy(app, e.target.value),
+                  )
+                }
+                title={t("routingStrategyHint")}
+              >
+                {STRATEGIES.map((s) => (
+                  <option key={s} value={s}>
+                    {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {appCfg && (
+              <>
+                <div className="rd-setting-row">
+                  <label
+                    htmlFor={`rd-maxretries-${app}`}
+                    title={t("advMaxRetriesHint")}
+                  >
+                    {t("advMaxRetries")}
+                  </label>
+                  <input
+                    id={`rd-maxretries-${app}`}
+                    type="number"
+                    className="rd-adv-num"
+                    min={0}
+                    max={50}
+                    key={`mr-${appCfg.maxRetries}`}
+                    defaultValue={appCfg.maxRetries}
+                    title={t("advMaxRetriesHint")}
+                    onBlur={(e) => {
+                      const v = Math.max(
+                        0,
+                        Math.min(50, Math.floor(Number(e.target.value) || 0)),
+                      );
+                      if (v !== appCfg.maxRetries)
+                        void write(() =>
+                          relayApi.updateAppProxyConfig({
+                            ...appCfg,
+                            maxRetries: v,
+                          }),
+                        );
+                    }}
+                  />
+                </div>
+                <div className="rd-setting-row">
+                  <label
+                    htmlFor={`rd-fbto-${app}`}
+                    title={t("advFirstByteTimeoutHint")}
+                  >
+                    {t("advFirstByteTimeout")}
+                  </label>
+                  <input
+                    id={`rd-fbto-${app}`}
+                    type="number"
+                    className="rd-adv-num"
+                    min={5}
+                    max={600}
+                    key={`fb-${appCfg.streamingFirstByteTimeout}`}
+                    defaultValue={appCfg.streamingFirstByteTimeout}
+                    title={t("advFirstByteTimeoutHint")}
+                    onBlur={(e) => {
+                      const v = Math.max(
+                        5,
+                        Math.min(600, Math.floor(Number(e.target.value) || 0)),
+                      );
+                      if (v !== appCfg.streamingFirstByteTimeout)
+                        void write(() =>
+                          relayApi.updateAppProxyConfig({
+                            ...appCfg,
+                            streamingFirstByteTimeout: v,
+                          }),
+                        );
+                    }}
+                  />
+                </div>
+              </>
+            )}
+            <div className="rd-setting-row">
+              <label
+                className="rd-sink-toggle"
+                title={t("autoGroupsToggleHint")}
+              >
+                <input
+                  type="checkbox"
+                  checked={autoGroupsOn}
+                  onChange={(e) =>
+                    void write(async () => {
+                      await relayApi.setAutoGroupsEnabled(
+                        app,
+                        e.target.checked,
+                      );
+                      await relayApi.syncAutoGroups(app);
+                    })
+                  }
+                />
+                {t("autoGroupsToggle")}
+              </label>
+            </div>
+          </details>
         </>
       )}
     </section>

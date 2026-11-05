@@ -646,6 +646,20 @@ export const relayApi = {
     return await invoke("list_route_templates", { appType });
   },
 
+  /** §3.7.4 成员编辑器模型下拉：每条队列线路可提供的模型 id */
+  async listLaneModels(appType: string): Promise<LaneModels[]> {
+    return await invoke("list_lane_models", { appType });
+  },
+
+  /** §3.7.2 高级区：应用级代理配置（最多尝试线路数/首包超时等） */
+  async getAppProxyConfig(appType: string): Promise<AppProxyConfig> {
+    return await invoke("get_proxy_config_for_app", { appType });
+  },
+
+  async updateAppProxyConfig(config: AppProxyConfig): Promise<void> {
+    return await invoke("update_proxy_config_for_app", { config });
+  },
+
   /** 按模板一键成组（同名组已存在则更新，幂等） */
   async applyRouteTemplate(
     appType: string,
@@ -665,10 +679,7 @@ export const relayApi = {
     return await invoke("get_auto_groups_enabled", { appType });
   },
 
-  async setAutoGroupsEnabled(
-    appType: string,
-    enabled: boolean,
-  ): Promise<void> {
+  async setAutoGroupsEnabled(appType: string, enabled: boolean): Promise<void> {
     return await invoke("set_auto_groups_enabled", { appType, enabled });
   },
 
@@ -916,7 +927,9 @@ export interface PoolMemberView {
 }
 
 /** 写成员参数：裸 id（沿用请求模型）或 {lane,model?,effort?} 对象 */
-export type PoolMemberInput = string | { lane: string; model?: string; effort?: string };
+export type PoolMemberInput =
+  | string
+  | { lane: string; model?: string; effort?: string };
 
 /** §3.3 路由规则：已设条件 AND 命中，useLane/useModel 命名的成员排第一 */
 export interface RouteRule {
@@ -959,10 +972,40 @@ export interface RouteTemplateSpec {
   /** 规则的一句话描述 */
   rulesSummary: string;
   /** 成员视图：{lane, laneName, model, effort} */
-  members: { lane: string; laneName?: string; model?: string; effort?: string }[];
+  members: {
+    lane: string;
+    laneName?: string;
+    model?: string;
+    effort?: string;
+  }[];
   rules: RouteRule[];
   /** 置灰原因；缺省=可添加 */
   disabled?: string;
+}
+
+/** §3.7.4 成员编辑器：某条线路可提供的模型列表 */
+export interface LaneModels {
+  id: string;
+  name: string;
+  models: string[];
+}
+
+/** §3.7.2 高级区读写的应用级代理配置（camelCase 与后端一致） */
+export interface AppProxyConfig {
+  appType: string;
+  enabled: boolean;
+  autoFailoverEnabled: boolean;
+  /** 最多尝试几条线路（0=全部候选） */
+  maxRetries: number;
+  /** 流式首包超时（秒） */
+  streamingFirstByteTimeout: number;
+  streamingIdleTimeout: number;
+  nonStreamingTimeout: number;
+  circuitFailureThreshold: number;
+  circuitSuccessThreshold: number;
+  circuitTimeoutSeconds: number;
+  circuitErrorRateThreshold: number;
+  circuitMinRequests: number;
 }
 
 /** 最近一条代理请求的路由回放行 */

@@ -747,6 +747,228 @@
   vertical-align: 1px;
 }
 
+/* §3.7.2 顶部状态条：当前路由 + 一句原因 */
+.rd-route-now {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--rd-line);
+  border-radius: 8px;
+  background: var(--rd-raised);
+}
+.rd-route-now__line {
+  margin: 0;
+  font-size: var(--rd-font-body, 14px);
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rd-route-now__why {
+  margin: 0;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+
+/* §3.7.2 分组卡锁定态：成员链 + 规则行 */
+.rd-pool-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+.rd-pool-chain {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rd-pool-ruleline {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+.rd-pool-ruleline--dim {
+  opacity: 0.75;
+}
+
+/* §3.7.4 成员行：线路 + 模型 + 推理强度 + 排序 */
+.rd-member {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 0;
+}
+.rd-member-lane {
+  width: auto;
+  max-width: 160px;
+  padding: 2px 6px;
+  font-size: var(--rd-font-caption, 12px);
+}
+.rd-member-model {
+  width: auto;
+  max-width: 180px;
+  padding: 2px 6px;
+  font-size: var(--rd-font-caption, 12px);
+}
+.rd-member-modeltext {
+  width: 140px;
+  padding: 2px 6px;
+  border: 1px solid var(--rd-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--rd-text);
+  font-size: var(--rd-font-caption, 12px);
+}
+.rd-member-modeltext:focus {
+  border-color: var(--rd-teal);
+  outline: none;
+}
+.rd-member-effort {
+  width: auto;
+  max-width: 120px;
+  padding: 2px 6px;
+  font-size: var(--rd-font-caption, 12px);
+}
+.rd-member-mgmt {
+  display: inline-flex;
+  gap: 2px;
+}
+.rd-member-mgmt button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--rd-text-dim);
+  cursor: pointer;
+}
+.rd-member-mgmt button:hover:not(:disabled) {
+  color: var(--rd-teal);
+  background: var(--rd-raised);
+}
+.rd-member-mgmt button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.rd-pool-members {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+/* §3.7.4 规则块 */
+.rd-pool-rules {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--rd-line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rd-pool-rulestitle {
+  font-size: var(--rd-font-caption, 12px);
+  font-weight: 600;
+  color: var(--rd-text-dim);
+}
+.rd-pool-rule {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--rd-font-caption, 12px);
+}
+.rd-pool-rule button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--rd-text-dim);
+  cursor: pointer;
+}
+.rd-pool-rule button:hover {
+  color: var(--rd-bad, #dc2626);
+}
+.rd-pool-ruleadd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rd-pool-ruleadd .rd-select {
+  width: auto;
+  max-width: 150px;
+  padding: 2px 6px;
+  font-size: var(--rd-font-caption, 12px);
+}
+.rd-pool-rulearrow {
+  color: var(--rd-text-dim);
+}
+.rd-pool-ruletokens {
+  width: 90px;
+  padding: 2px 6px;
+  border: 1px solid var(--rd-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--rd-text);
+  font-size: var(--rd-font-caption, 12px);
+}
+.rd-pool-ruleadd button {
+  padding: 2px 10px;
+  font-size: var(--rd-font-caption, 12px);
+  border: 1px solid var(--rd-teal);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rd-teal);
+  cursor: pointer;
+}
+.rd-pool-ruleadd button:hover:not(:disabled) {
+  background: var(--rd-teal);
+  color: var(--rd-bg);
+}
+.rd-pool-ruleadd button:disabled {
+  border-color: var(--rd-line);
+  color: var(--rd-text-dim);
+  cursor: default;
+}
+
+/* §3.7.2 线路行：状态文字取代枚举点 */
+.rd-route-live__row-state {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-teal);
+  white-space: nowrap;
+}
+.rd-route-live__row-state--rest {
+  color: var(--rd-warn, #b45309);
+}
+
+/* §3.7.2 高级区数字输入 */
+.rd-adv-num {
+  width: 72px;
+  padding: 3px 6px;
+  border: 1px solid var(--rd-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--rd-text);
+  font-size: var(--rd-font-caption, 12px);
+}
+.rd-adv-num:focus {
+  border-color: var(--rd-teal);
+  outline: none;
+}
+
 .rd-spin {
   animation: rd-spin 0.9s linear infinite;
 }

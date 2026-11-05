@@ -1706,6 +1706,7 @@ pub fn run() {
             commands::delete_route_pool,
             commands::add_relay_group_to_pool,
             commands::list_route_templates,
+            commands::list_lane_models,
             commands::apply_route_template,
             commands::sync_auto_groups,
             commands::get_auto_groups_enabled,

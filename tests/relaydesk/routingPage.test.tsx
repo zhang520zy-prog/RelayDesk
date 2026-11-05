@@ -302,6 +302,114 @@ describe("RoutingPage queue management", () => {
     });
   });
 
+  it("shows pool member chain and rule lines in the locked card (§3.7.2)", async () => {
+    server.use(
+      post("list_route_pools", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(
+          appType === "claude"
+            ? [
+                {
+                  id: "pool-1",
+                  name: "难题给强模型",
+                  strategy: "order",
+                  members: [
+                    { id: "lane-a", name: "Lane A", model: "gpt-6.1-sol" },
+                    { id: "lane-b", name: "Lane B", model: "gpt-5.6-luna" },
+                  ],
+                  models: [],
+                  rules: [
+                    {
+                      useLane: "lane-b",
+                      useModel: "gpt-5.6-luna",
+                      compact: true,
+                    },
+                  ],
+                  inQueue: true,
+                },
+              ]
+            : [],
+        );
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    // 成员链 "Lane A·gpt-6.1-sol → Lane B·gpt-5.6-luna"（渲染为一条文本）
+    expect(
+      await screen.findByText(/Lane A·gpt-6\.1-sol → Lane B·gpt-5\.6-luna/),
+    ).toBeInTheDocument();
+    // 规则行："压缩对话时 → Lane B·gpt-5.6-luna"
+    expect(
+      screen.getByText(/压缩对话时 → Lane B·gpt-5\.6-luna/),
+    ).toBeInTheDocument();
+  });
+
+  it("expands a recent request into the four routing steps (§3.7.6)", async () => {
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        if (appType !== "claude") return HttpResponse.json(emptyView);
+        return HttpResponse.json({
+          ...claudeView,
+          recentRequests: [
+            {
+              providerId: "p1",
+              providerName: "P-One",
+              requestModel: "claude-sonnet-4-5",
+              upstreamModel: "claude-sonnet-4-5",
+              statusCode: 200,
+              durationMs: 9500,
+              createdAt: 1_763_700_000,
+              routeWhy: "命中规则：压缩对话时",
+            },
+          ],
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<RoutingPage />, { wrapper });
+    await user.click(
+      await screen.findByRole("button", { name: "这次请求是怎么路由的" }),
+    );
+    expect(
+      screen.getByText(/请求 claude-sonnet-4-5 → P-One/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/规则：命中规则：压缩对话时/)).toBeInTheDocument();
+    expect(screen.getByText(/线路：P-One/)).toBeInTheDocument();
+    expect(screen.getByText(/结果：200 · 总耗时 9\.5s/)).toBeInTheDocument();
+  });
+
+  it("reveals the three template cards behind 从模板开始 (§3.7.3)", async () => {
+    server.use(
+      post("list_route_templates", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(
+          appType === "claude"
+            ? [
+                {
+                  kind: "smart",
+                  name: "难题给强模型",
+                  preview: "gpt-6.1-sol → gpt-5.6-luna",
+                  rulesSummary: "压缩、低推理强度用便宜模型",
+                  members: [],
+                  rules: [],
+                },
+              ]
+            : [],
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    render(<RoutingPage />, { wrapper });
+    // 未点开前卡片不可见
+    expect(
+      screen.queryByText("gpt-6.1-sol → gpt-5.6-luna"),
+    ).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: /从模板开始/ }));
+    expect(
+      await screen.findByText("gpt-6.1-sol → gpt-5.6-luna"),
+    ).toBeInTheDocument();
+  });
+
   it("keeps the strategy select inside the collapsed advanced section (§8.5)", async () => {
     render(<RoutingPage />, { wrapper });
     const select = (

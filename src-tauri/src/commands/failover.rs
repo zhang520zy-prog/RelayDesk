@@ -1230,6 +1230,27 @@ pub async fn apply_route_template(
         .ok_or_else(|| "路由分组不存在".to_string())
 }
 
+/// §3.7.4 成员编辑器的模型下拉数据：队列线路各自可提供的模型 id
+///（中转线路=其分组目录，其他线路=modelCatalog；编外线路返回空表）。
+#[tauri::command]
+pub async fn list_lane_models(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<Vec<serde_json::Value>, String> {
+    require_failover_app(&app_type)?;
+    let catalogs = lane_catalogs(&state, &app_type).await?;
+    Ok(catalogs
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "id": c.lane_id,
+                "name": c.lane_name,
+                "models": c.models.iter().map(|m| m.id.clone()).collect::<Vec<_>>(),
+            })
+        })
+        .collect())
+}
+
 /// §3.5 M2：同步自动组 rd/auto/<model>（路由页加载时调用）。
 /// 开关关闭时清掉全部自动组并返回。
 #[tauri::command]

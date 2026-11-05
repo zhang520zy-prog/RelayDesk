@@ -439,6 +439,33 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/reset_circuit_breaker`, () => success(true)),
   http.post(`${TAURI_ENDPOINT}/get_circuit_breaker_stats`, () => success(null)),
   http.post(`${TAURI_ENDPOINT}/list_route_pools`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/list_route_templates`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/list_lane_models`, () => success([])),
+  http.post(`${TAURI_ENDPOINT}/sync_auto_groups`, () =>
+    success({ created: [], updated: [], removed: [] }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/get_auto_groups_enabled`, () => success(true)),
+  http.post(`${TAURI_ENDPOINT}/set_auto_groups_enabled`, () => success(null)),
+  http.post(`${TAURI_ENDPOINT}/get_providers`, () => success({})),
+  http.post(`${TAURI_ENDPOINT}/get_proxy_config_for_app`, () =>
+    success({
+      appType: "claude",
+      enabled: true,
+      autoFailoverEnabled: true,
+      maxRetries: 0,
+      streamingFirstByteTimeout: 300,
+      streamingIdleTimeout: 60,
+      nonStreamingTimeout: 600,
+      circuitFailureThreshold: 4,
+      circuitSuccessThreshold: 2,
+      circuitTimeoutSeconds: 60,
+      circuitErrorRateThreshold: 50,
+      circuitMinRequests: 5,
+    }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/update_proxy_config_for_app`, () =>
+    success(null),
+  ),
   http.post(`${TAURI_ENDPOINT}/relay_list_groups`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_universal_providers`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_config_dir_info`, () =>
