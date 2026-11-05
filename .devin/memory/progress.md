@@ -560,3 +560,45 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   失效/压缩独立/effort_max 模板形态/token 下限/新轮覆盖旧记忆）
 - 验证：lib 3143/0 败、tsc 通过
 - 下一步：T3 三模板+自动成组 rd/auto/<model> 界面（§3.5）
+
+## T3 完成（§3.5 三模板 + 自动成组 + 路由页界面）
+- 新模块 services/route_templates.rs（对齐 magpie grouptemplate.go 装配
+  思路，数据源换成线路模型目录）：
+  - collect_lane_catalogs：按队列顺序取线路模型——中转线路经
+    relay_group_of（universal-<app>-relay-<group>[-kN]→分组名）查
+    RelayGroupModels；其他线路读 settings_config.modelCatalog.models
+    （supportsImage/reasoningLevels→tags）；路由分组不计为线路
+  - model_index：同模型多线路取最低有效价为模型代表价；
+    cheapest_lane 同口径选线（价平按队列序）
+  - build_templates 三卡片（不写死模型名，全用 T1 classify）：
+    * smart 难题给强模型：[最强@最廉线, 最廉@最廉线] +
+      规则 compact→cheap、effort_max=medium→cheap、
+      （强模型独有 vision 时）images→strong；无便宜/无对话模型→置灰点名
+    * thrifty 便宜优先：[cheap1@最廉, (异线 cheap2), strong 兜底] +
+      规则 effort≥high→strong；置灰同理
+    * steady 永不卡住：≤3 条线路各取自身最强；<2 条→置灰"需要两条以上线路"
+  - TemplateSpec：kind/name/preview/rulesSummary/members(JSON 视图)/rules/
+    disabled；member_specs(serde skip)供 apply 直写
+  - 自动成组 rd/auto/<model>：auto_group_models（≥2 队列线路提供同模型，
+    大小写归一以首提供者为准，非对话模型排除）；
+    reconcile_auto_groups 建/改/删+入队；POOL_AUTO_KEY=poolAuto 标记；
+    用户同名组不动；update_route_pool 用户路径 clear_auto_flag（改过变普通组）
+  - RoutePoolView+auto；入队语义同 update_route_pool
+- 命令层（commands/failover.rs）：list_route_templates / apply_route_template /
+  sync_auto_groups / get|set_auto_groups_enabled（settings 键
+  route_auto_groups:<app>，默认开）；lane_catalogs 中转目录失败降级为空
+  不阻塞预览；lib.rs 已注册
+- 前端（RoutingPage + relay.ts + quota.css + zh/en locales）：
+  - 路由页加载即 sync_auto_groups→listRoutePools；高级区"自动创建路由组"
+    开关（关闭即清全部自动组）；分组名旁"自动"徽标
+  - rd-tpl-row 三模板卡片：名称/预览/规则摘要或置灰原因(橙)/添加/先编辑
+    （应用后直接进入编辑态）；置灰禁用按钮
+  - 成员 chip 显示 线路·模型@强度
+- 测试 9 个新绿：-kN 尾缀/能力标签推导/目录采集(队序+中转+跳过池)/
+  自动组候选(≥2+大小写+非对话)/三卡片装配/置灰/reconcile 建改幂等/
+  陈旧删+用户编辑保护/同名用户组不动
+- 验证：lib 3152/0 败、fmt 净、clippy 13（低于基线14，顺手修
+  rest-rebuild HashMap 复杂类型/meta 初始化/8参 update_route_pool allow）/
+  tsc 通过
+- 无 T4：模板无意图规则、无分类器、无额外请求（目录采集只读 DB+已缓存中转模型）
+- 下一步：T5 决策记录显示命中规则（§3.6）→ T6 路由页按 §3.7 改版

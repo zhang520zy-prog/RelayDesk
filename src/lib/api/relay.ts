@@ -641,6 +641,37 @@ export const relayApi = {
     });
   },
 
+  /** §3.5 T3 三张一键模板卡片：预览/成员/规则摘要/置灰原因 */
+  async listRouteTemplates(appType: string): Promise<RouteTemplateSpec[]> {
+    return await invoke("list_route_templates", { appType });
+  },
+
+  /** 按模板一键成组（同名组已存在则更新，幂等） */
+  async applyRouteTemplate(
+    appType: string,
+    kind: string,
+  ): Promise<RoutePoolView> {
+    return await invoke("apply_route_template", { appType, kind });
+  },
+
+  /** §3.5 M2 同步自动组 rd/auto/<model>；开关关闭时清理全部自动组 */
+  async syncAutoGroups(
+    appType: string,
+  ): Promise<{ created: string[]; updated: string[]; removed: string[] }> {
+    return await invoke("sync_auto_groups", { appType });
+  },
+
+  async getAutoGroupsEnabled(appType: string): Promise<boolean> {
+    return await invoke("get_auto_groups_enabled", { appType });
+  },
+
+  async setAutoGroupsEnabled(
+    appType: string,
+    enabled: boolean,
+  ): Promise<void> {
+    return await invoke("set_auto_groups_enabled", { appType, enabled });
+  },
+
   /** PII 脱敏：off(默认) / mask / warn / block */
   async getPiiMode(): Promise<string> {
     return await invoke("get_pii_mode");
@@ -912,7 +943,26 @@ export interface RoutePoolView {
   models: string[];
   /** §3.3 规则列表（按声明顺序评估） */
   rules?: RouteRule[];
+  /** §3.5 自动生成的组（rd/auto/<model>，未被用户改过） */
+  auto?: boolean;
   inQueue: boolean;
+}
+
+/** §3.5 T3 模板卡片（list_route_templates 返回） */
+export interface RouteTemplateSpec {
+  /** "smart" | "thrifty" | "steady" */
+  kind: string;
+  /** 生成的分组名 */
+  name: string;
+  /** 卡片预览，如 "gpt-6.1-sol → gpt-5.6-luna" */
+  preview: string;
+  /** 规则的一句话描述 */
+  rulesSummary: string;
+  /** 成员视图：{lane, laneName, model, effort} */
+  members: { lane: string; laneName?: string; model?: string; effort?: string }[];
+  rules: RouteRule[];
+  /** 置灰原因；缺省=可添加 */
+  disabled?: string;
 }
 
 /** 最近一条代理请求的路由回放行 */

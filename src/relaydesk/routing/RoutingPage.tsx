@@ -5,6 +5,7 @@ import {
   relayApi,
   type RelayGroup,
   type RoutePoolView,
+  type RouteTemplateSpec,
   type RoutingView,
 } from "@/lib/api/relay";
 import { targetLabels } from "../state/useRelayApply";
@@ -42,6 +43,9 @@ function AppRoutingCard({ app }: { app: string }) {
     { id: string; name: string; isPool: boolean }[]
   >([]);
   const [relayGroups, setRelayGroups] = useState<RelayGroup[]>([]);
+  // §3.5 T3 一键模板卡片 + 自动成组开关（默认开）
+  const [templates, setTemplates] = useState<RouteTemplateSpec[]>([]);
+  const [autoGroupsOn, setAutoGroupsOn] = useState(true);
   // 分组卡两态：editingPools[id]=true 时显示改名/策略/成员编辑控件，否则纯展示
   const [editingPools, setEditingPools] = useState<Record<string, boolean>>({});
   const refresh = () => {
@@ -56,8 +60,11 @@ function AppRoutingCard({ app }: { app: string }) {
       })
       .then(setAvailable)
       .catch(() => setError(true));
+    // §3.5 M2：路由页加载即对账自动组，再拉分组列表拿到最新状态
     relayApi
-      .listRoutePools(app)
+      .syncAutoGroups(app)
+      .catch(() => {})
+      .then(() => relayApi.listRoutePools(app))
       .then(setPools)
       .catch(() => {});
     relayApi
@@ -69,6 +76,14 @@ function AppRoutingCard({ app }: { app: string }) {
       .listGroups()
       .then(setRelayGroups)
       .catch(() => setRelayGroups([]));
+    relayApi
+      .listRouteTemplates(app)
+      .then(setTemplates)
+      .catch(() => setTemplates([]));
+    relayApi
+      .getAutoGroupsEnabled(app)
+      .then(setAutoGroupsOn)
+      .catch(() => {});
   };
   useEffect(() => {
     refresh();
@@ -234,6 +249,21 @@ function AppRoutingCard({ app }: { app: string }) {
                 ))}
               </select>
             </div>
+            <div className="rd-setting-row">
+              <label className="rd-sink-toggle" title={t("autoGroupsToggleHint")}>
+                <input
+                  type="checkbox"
+                  checked={autoGroupsOn}
+                  onChange={(e) =>
+                    void write(async () => {
+                      await relayApi.setAutoGroupsEnabled(app, e.target.checked);
+                      await relayApi.syncAutoGroups(app);
+                    })
+                  }
+                />
+                {t("autoGroupsToggle")}
+              </label>
+            </div>
           </details>
           <div className="rd-pool-block">
             <div className="rd-pool-head">
@@ -260,6 +290,54 @@ function AppRoutingCard({ app }: { app: string }) {
                 {t("newRoutePool")}
               </button>
             </div>
+            {templates.length > 0 && (
+              <div className="rd-tpl-row" aria-label={t("routeTemplates")}>
+                {templates.map((tpl) => {
+                  const apply = (edit: boolean) =>
+                    void write(async () => {
+                      const pool = await relayApi.applyRouteTemplate(
+                        app,
+                        tpl.kind,
+                      );
+                      if (edit)
+                        setEditingPools((e) => ({ ...e, [pool.id]: true }));
+                    });
+                  return (
+                    <div
+                      key={tpl.kind}
+                      className={`rd-tpl${tpl.disabled ? " rd-tpl--off" : ""}`}
+                    >
+                      <span className="rd-tpl-name">{tpl.name}</span>
+                      <span className="rd-tpl-preview">
+                        {tpl.preview || "—"}
+                      </span>
+                      <span
+                        className="rd-tpl-rules"
+                        title={tpl.disabled ?? undefined}
+                      >
+                        {tpl.disabled ?? tpl.rulesSummary}
+                      </span>
+                      <span className="rd-tpl-actions">
+                        <button
+                          type="button"
+                          disabled={!!tpl.disabled}
+                          onClick={() => apply(false)}
+                        >
+                          {t("tplAdd")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!!tpl.disabled}
+                          onClick={() => apply(true)}
+                        >
+                          {t("tplEdit")}
+                        </button>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {pools.map((pool) => {
               const editing = !!editingPools[pool.id];
               const saveModels = (raw: string) => {
@@ -296,7 +374,17 @@ function AppRoutingCard({ app }: { app: string }) {
                         }}
                       />
                     ) : (
-                      <span className="rd-pool-nameview">{pool.name}</span>
+                      <span className="rd-pool-nameview">
+                        {pool.name}
+                        {pool.auto && (
+                          <span
+                            className="rd-pool-auto"
+                            title={t("autoGroupsToggleHint")}
+                          >
+                            {t("poolAutoBadge")}
+                          </span>
+                        )}
+                      </span>
                     )}
                     {editing ? (
                       <select
@@ -417,6 +505,8 @@ function AppRoutingCard({ app }: { app: string }) {
                     {pool.members.map((m) => (
                       <span key={m.id} className="rd-pool-chip">
                         {m.name}
+                        {m.model ? `·${m.model}` : ""}
+                        {m.effort ? `@${m.effort}` : ""}
                         {editing && (
                           <button
                             type="button"

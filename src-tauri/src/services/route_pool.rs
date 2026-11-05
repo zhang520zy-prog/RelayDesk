@@ -54,6 +54,9 @@ pub struct RoutePoolView {
     /// §3.3 规则列表（按声明顺序评估）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<crate::proxy::route_rules::RouteRule>,
+    /// §3.5 自动成组标记（rd/auto/<model> 自动生成、用户未改过）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
     pub in_queue: bool,
 }
 
@@ -326,8 +329,10 @@ pub fn create_route_pool(db: &Database, app_type: &str, name: &str) -> Result<Pr
     if trimmed.is_empty() {
         return Err(AppError::Message("分组名不能为空".to_string()));
     }
-    let mut meta = ProviderMeta::default();
-    meta.provider_type = Some(POOL_PROVIDER_TYPE.to_string());
+    let meta = ProviderMeta {
+        provider_type: Some(POOL_PROVIDER_TYPE.to_string()),
+        ..Default::default()
+    };
     let provider = Provider {
         id: new_pool_id(app_type),
         name: trimmed.to_string(),
@@ -388,7 +393,7 @@ fn sanitize_members(
 }
 
 /// 成员序列化：model/effort 皆空→裸字符串（旧格式）；任一指定→对象。
-fn member_to_json(member: &PoolMember) -> serde_json::Value {
+pub(crate) fn member_to_json(member: &PoolMember) -> serde_json::Value {
     if member.model.is_none() && member.effort.is_none() {
         return json!(member.lane);
     }
@@ -478,6 +483,9 @@ pub fn update_route_pool(
     if let Some(rules) = rules {
         pool.settings_config["poolRules"] = json!(sanitize_rules(rules));
     }
+    // §3.5 T3：用户改过就变成普通组——update_route_pool 是用户编辑
+    // 路径（reconcile 走 save_provider 直写不过这里），清掉自动标记
+    crate::services::route_templates::clear_auto_flag(&mut pool.settings_config);
     db.save_provider(app_type, &pool)?;
 
     // 有成员即入队：分组加了人却不入队=保存了个寂寞，用户无法感知生效。
@@ -519,6 +527,10 @@ pub fn list_route_pools(db: &Database, app_type: &str) -> Result<Vec<RoutePoolVi
                 })
                 .collect(),
             rules: pool_rules(p),
+            auto: p
+                .settings_config
+                .get(crate::services::route_templates::POOL_AUTO_KEY)
+                .is_some(),
             in_queue: p.in_failover_queue,
         })
         .collect();

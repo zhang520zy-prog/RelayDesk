@@ -1092,6 +1092,8 @@ impl From<PoolMemberArg> for crate::services::route_pool::PoolMember {
     }
 }
 
+// Tauri 命令签名即是 IPC API——具名参数无法并入结构体不改前端协议
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn update_route_pool(
     state: tauri::State<'_, AppState>,
@@ -1127,6 +1129,164 @@ pub async fn delete_route_pool(
 ) -> Result<(), String> {
     require_failover_app(&app_type)?;
     crate::services::route_pool::delete_route_pool(&state.db, &app_type, &pool_id)
+        .map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// §3.5 T3：一键模板与自动成组
+// ============================================================================
+
+const AUTO_GROUPS_SETTING: &str = "route_auto_groups";
+
+/// "自动创建路由组"开关（M2 默认开）：按应用存 settings 表。
+fn auto_groups_enabled(db: &crate::database::Database, app_type: &str) -> bool {
+    db.get_setting(&format!("{AUTO_GROUPS_SETTING}:{app_type}"))
+        .ok()
+        .flatten()
+        .map(|v| v != "0")
+        .unwrap_or(true)
+}
+
+/// 线路模型目录采集：中转站分组模型（失败降级为空——未登录/网络抖动
+/// 不阻塞模板预览）+ modelCatalog 线路。
+async fn lane_catalogs(
+    state: &AppState,
+    app_type: &str,
+) -> Result<Vec<crate::services::route_templates::LaneCatalog>, String> {
+    let relay_groups = crate::relay::RelayService::models(state)
+        .await
+        .unwrap_or_else(|e| {
+            log::warn!("[route-templates] 中转站模型目录不可用，降级为非中继线路: {e}");
+            Vec::new()
+        });
+    crate::services::route_templates::collect_lane_catalogs(&state.db, app_type, &relay_groups)
+        .map_err(|e| e.to_string())
+}
+
+/// §3.5 三张模板卡片：预览/成员/规则/置灰原因。
+#[tauri::command]
+pub async fn list_route_templates(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<Vec<crate::services::route_templates::TemplateSpec>, String> {
+    require_failover_app(&app_type)?;
+    let catalogs = lane_catalogs(&state, &app_type).await?;
+    Ok(crate::services::route_templates::build_templates(&catalogs))
+}
+
+/// 按模板一键成组：同名分组已存在则更新成员与规则（幂等）。
+#[tauri::command]
+pub async fn apply_route_template(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    kind: String,
+) -> Result<crate::services::route_pool::RoutePoolView, String> {
+    require_failover_app(&app_type)?;
+    let catalogs = lane_catalogs(&state, &app_type).await?;
+    let specs = crate::services::route_templates::build_templates(&catalogs);
+    let spec = specs
+        .into_iter()
+        .find(|s| s.kind == kind)
+        .ok_or_else(|| format!("未知模板: {kind}"))?;
+    if let Some(reason) = &spec.disabled {
+        return Err(reason.clone());
+    }
+
+    let all = state
+        .db
+        .get_all_providers(&app_type)
+        .map_err(|e| e.to_string())?;
+    let existing = all
+        .values()
+        .find(|p| p.is_route_pool() && p.name == spec.name)
+        .map(|p| p.id.clone());
+    let pool_id = match existing {
+        Some(id) => id,
+        None => {
+            crate::services::route_pool::create_route_pool(&state.db, &app_type, &spec.name)
+                .map_err(|e| e.to_string())?
+                .id
+        }
+    };
+    crate::services::route_pool::update_route_pool(
+        &state.db,
+        &app_type,
+        &pool_id,
+        None,
+        Some(&spec.member_specs),
+        Some("order"),
+        None,
+        Some(&spec.rules),
+    )
+    .map_err(|e| e.to_string())?;
+
+    crate::services::route_pool::list_route_pools(&state.db, &app_type)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|v| v.id == pool_id)
+        .ok_or_else(|| "路由分组不存在".to_string())
+}
+
+/// §3.5 M2：同步自动组 rd/auto/<model>（路由页加载时调用）。
+/// 开关关闭时清掉全部自动组并返回。
+#[tauri::command]
+pub async fn sync_auto_groups(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<serde_json::Value, String> {
+    require_failover_app(&app_type)?;
+    if !auto_groups_enabled(&state.db, &app_type) {
+        // 关闭：删掉仍是自动标记的分组
+        let all = state
+            .db
+            .get_all_providers(&app_type)
+            .map_err(|e| e.to_string())?;
+        for pool in all.values().filter(|p| p.is_route_pool()) {
+            if pool
+                .settings_config
+                .get(crate::services::route_templates::POOL_AUTO_KEY)
+                .is_some()
+            {
+                crate::services::route_pool::delete_route_pool(&state.db, &app_type, &pool.id)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        return Ok(serde_json::json!({"created": [], "updated": [], "removed": []}));
+    }
+    let catalogs = lane_catalogs(&state, &app_type).await?;
+    let (created, updated, removed) =
+        crate::services::route_templates::reconcile_auto_groups(&state.db, &app_type, &catalogs)
+            .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "created": created,
+        "updated": updated,
+        "removed": removed,
+    }))
+}
+
+/// "自动创建路由组"开关读写（M2 默认开）。
+#[tauri::command]
+pub async fn get_auto_groups_enabled(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<bool, String> {
+    require_failover_app(&app_type)?;
+    Ok(auto_groups_enabled(&state.db, &app_type))
+}
+
+#[tauri::command]
+pub async fn set_auto_groups_enabled(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    enabled: bool,
+) -> Result<(), String> {
+    require_failover_app(&app_type)?;
+    state
+        .db
+        .set_setting(
+            &format!("{AUTO_GROUPS_SETTING}:{app_type}"),
+            if enabled { "1" } else { "0" },
+        )
         .map_err(|e| e.to_string())
 }
 

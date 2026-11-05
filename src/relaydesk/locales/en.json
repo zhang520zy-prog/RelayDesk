@@ -835,5 +835,11 @@
   "routingDesc_weight": "Weight: picks first lane proportional to weights",
   "laneGroupRatio": "Ratio {{r}}",
   "laneSlow": "Slower",
-  "laneSlowHint": "This lane is noticeably slower for this model (>90s or >3× fastest)"
+  "laneSlowHint": "This lane is noticeably slower for this model (>90s or >3× fastest)",
+  "routeTemplates": "One-click templates",
+  "tplAdd": "Add",
+  "tplEdit": "Edit first",
+  "autoGroupsToggle": "Auto-create route groups",
+  "autoGroupsToggleHint": "When several lanes offer the same model, builds rd/auto/<model> pools for model-level failover",
+  "poolAutoBadge": "auto"
 }

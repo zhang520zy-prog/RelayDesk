@@ -926,10 +926,9 @@ impl ProviderRouter {
             use std::time::{Duration, Instant};
             let now = Instant::now();
             // 按 (lane, model-scope) 取最后一次尝试；键 = (provider_id, model_scope)
-            let mut last: std::collections::HashMap<
-                (String, Option<String>),
-                (String, Option<String>, i64),
-            > = std::collections::HashMap::new();
+            type LastAttempt =
+                std::collections::HashMap<(String, Option<String>), (String, Option<String>, i64)>;
+            let mut last: LastAttempt = std::collections::HashMap::new();
             for (pid, model, outcome, eclass, started) in &attempts {
                 let scope = match eclass.as_deref().and_then(FailClass::parse) {
                     Some(FailClass::ModelUnavailable) | Some(FailClass::SlowStart) => {
