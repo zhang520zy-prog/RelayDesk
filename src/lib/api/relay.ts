@@ -607,7 +607,7 @@ export const relayApi = {
     poolId: string,
     patch: {
       name?: string;
-      memberIds?: string[];
+      members?: PoolMemberInput[];
       strategy?: string;
       models?: string[];
     },
@@ -616,7 +616,7 @@ export const relayApi = {
       appType,
       poolId,
       name: patch.name ?? null,
-      memberIds: patch.memberIds ?? null,
+      members: patch.members ?? null,
       strategy: patch.strategy ?? null,
       models: patch.models ?? null,
     });
@@ -853,7 +853,7 @@ export interface RoutingViewRow {
   weight: number;
   isCurrent: boolean;
   /** 路由分组行的成员线路（非分组为空） */
-  poolMembers?: { id: string; name: string }[];
+  poolMembers?: PoolMemberView[];
   /** 路由分组行的模型过滤模式（非分组为空） */
   poolModels?: string[];
   /** 分组内策略（非分组 undefined） */
@@ -872,11 +872,24 @@ export interface RoutingViewRow {
   slow?: boolean;
 }
 
+/** §3.1 T0 分组成员：线路 + 可选指定模型/推理强度 */
+export interface PoolMemberView {
+  id: string;
+  name: string;
+  /** 成员指定模型（undefined=沿用客户端请求模型） */
+  model?: string;
+  /** 成员指定推理强度（undefined=沿用客户端请求值） */
+  effort?: string;
+}
+
+/** 写成员参数：裸 id（沿用请求模型）或 {lane,model?,effort?} 对象 */
+export type PoolMemberInput = string | { lane: string; model?: string; effort?: string };
+
 export interface RoutePoolView {
   id: string;
   name: string;
   strategy: string;
-  members: { id: string; name: string }[];
+  members: PoolMemberView[];
   /** 模型匹配模式（* 通配，小写）；空=承接所有模型 */
   models: string[];
   inQueue: boolean;

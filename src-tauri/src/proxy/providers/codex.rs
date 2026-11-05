@@ -484,7 +484,8 @@ fn codex_provider_catalog_model_ids(provider: &Provider) -> HashSet<String> {
 /// 第 4 轮 D3：这条线路对给定请求模型实际会发出的模型名。
 /// 选路/休息/首字节信号的查询口径必须与尝试记录（记实发模型）一致。
 ///
-/// 发送侧的改写路径：
+/// 发送侧的改写路径（先中先得）：
+/// - 分组成员指定模型（§3.1 T0，expand_pool 打在克隆上的 routeMember 戳）；
 /// - `rd/` 别名（codex/grokbuild 透传）：改写为所选线路的上游模型；
 /// - chat/anthropic 转换路径：请求模型不在供应商目录且配置了上游模型
 ///   时改写（`apply_codex_upstream_model` 语义）；
@@ -494,6 +495,9 @@ pub fn effective_outbound_model(
     provider: &Provider,
     request_model: &str,
 ) -> String {
+    if let Some(member_model) = crate::services::route_pool::member_model_override(provider) {
+        return member_model;
+    }
     let model = request_model.trim();
     if model.is_empty() || !matches!(app_type, "codex" | "grokbuild") {
         return model.to_string();
@@ -570,12 +574,12 @@ pub fn resolve_codex_chat_reasoning_config(
     Some(config)
 }
 
-/// 按请求模型从供应商 modelCatalog 查 Zen 合法 effort 档位（逐模型数据镜像
+/// 按模型名从供应商 modelCatalog 查声明的 effort 档位（逐模型数据镜像
 /// models.dev 的 reasoning_options effort values）。仅做档位查表，不参与平台
-/// 判定——平台身份仍只由 name/base_url 决定（见 infer_aggregator_platform_config）。
-/// DB SSOT 为 camelCase，手写/旧数据可能为 snake_case，双格式兼容（与表单加载侧一致）。
-fn zen_catalog_effort_levels(provider: &Provider, body: &JsonValue) -> Option<Vec<String>> {
-    let model = body.get("model")?.as_str()?.trim();
+/// 判定。DB SSOT 为 camelCase，手写/旧数据可能为 snake_case，双格式兼容。
+/// §3.1 T0 分组成员 effort 就近映射（nearest_effort）的档位来源。
+pub fn catalog_reasoning_levels(provider: &Provider, model: &str) -> Option<Vec<String>> {
+    let model = model.trim();
     if model.is_empty() {
         return None;
     }
@@ -599,6 +603,14 @@ fn zen_catalog_effort_levels(provider: &Provider, body: &JsonValue) -> Option<Ve
         .filter_map(|level| level.as_str().map(str::to_string))
         .collect();
     (!levels.is_empty()).then_some(levels)
+}
+
+/// 按请求模型从供应商 modelCatalog 查 Zen 合法 effort 档位（逐模型数据镜像
+/// models.dev 的 reasoning_options effort values）。仅做档位查表，不参与平台
+/// 判定——平台身份仍只由 name/base_url 决定（见 infer_aggregator_platform_config）。
+/// DB SSOT 为 camelCase，手写/旧数据可能为 snake_case，双格式兼容（与表单加载侧一致）。
+fn zen_catalog_effort_levels(provider: &Provider, body: &JsonValue) -> Option<Vec<String>> {
+    catalog_reasoning_levels(provider, body.get("model")?.as_str()?)
 }
 
 fn normalize_codex_chat_reasoning_config(

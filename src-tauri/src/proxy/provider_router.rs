@@ -585,8 +585,8 @@ impl ProviderRouter {
             return Vec::new();
         }
         let mut members: Vec<Provider> = Vec::new();
-        for member_id in crate::services::route_pool::pool_member_ids(pool) {
-            let Some(member) = all_providers.get(&member_id).cloned() else {
+        for spec in crate::services::route_pool::pool_members(pool) {
+            let Some(mut member) = all_providers.get(&spec.lane).cloned() else {
                 continue;
             };
             if member.is_route_pool()
@@ -599,6 +599,9 @@ impl ProviderRouter {
             let circuit_key = format!("{app_type}:{}", member.id);
             let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
             if breaker.is_available().await {
+                // §3.1 T0：成员指定的 model/effort 打进克隆——排序口径
+                //（effective_outbound_model）与转发改写共用此标记
+                crate::services::route_pool::stamp_member_override(&mut member, &spec);
                 members.push(member);
             } else {
                 *circuit_open_count += 1;
@@ -2947,6 +2950,13 @@ mod tests {
 
     // ---------- 路由分组（pool）展开 ----------
 
+    fn pool_member(id: &str) -> crate::services::route_pool::PoolMember {
+        crate::services::route_pool::PoolMember {
+            lane: id.to_string(),
+            ..Default::default()
+        }
+    }
+
     fn pool_provider(id: &str, members: &[&str], strategy: &str) -> Provider {
         let mut p = Provider::with_id(
             id.to_string(),
@@ -3285,7 +3295,7 @@ mod tests {
             "claude",
             &pool.id,
             None,
-            Some(&["m1".to_string(), "m2".to_string()]),
+            Some(&[pool_member("m1"), pool_member("m2")]),
             None,
             None,
         )
@@ -3331,7 +3341,7 @@ mod tests {
             "claude",
             &pool.id,
             None,
-            Some(&["m1".to_string(), "m2".to_string()]),
+            Some(&[pool_member("m1"), pool_member("m2")]),
             None,
             None,
         )
@@ -3367,7 +3377,7 @@ mod tests {
             "claude",
             &pool.id,
             None,
-            Some(&["m1".to_string()]),
+            Some(&[pool_member("m1")]),
             None,
             Some(&["gpt-*".to_string()]),
         )
@@ -3398,5 +3408,72 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), AppError::NoProvidersConfigured.to_string());
+    }
+
+    /// §3.1 T0：成员 {lane,model,effort} 展开后 routeMember 戳打在候选
+    /// 克隆上，实发模型归因（effective_outbound_model）取成员指定模型。
+    #[tokio::test]
+    #[serial]
+    async fn pool_member_model_stamp_drives_attribution() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for (id, name) in [("m1", "M1"), ("m2", "M2")] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.to_string(), name.to_string(), json!({}), None),
+            )
+            .unwrap();
+        }
+        let pool = crate::services::route_pool::create_route_pool(db.as_ref(), "claude", "指定组")
+            .unwrap();
+        crate::services::route_pool::update_route_pool(
+            db.as_ref(),
+            "claude",
+            &pool.id,
+            None,
+            Some(&[
+                crate::services::route_pool::PoolMember {
+                    lane: "m1".to_string(),
+                    model: Some("gpt-6.1-sol".to_string()),
+                    effort: Some("xhigh".to_string()),
+                },
+                pool_member("m2"),
+            ]),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let router = ProviderRouter::new(db);
+        let providers = router
+            .select_providers("claude", None, Some("rd/指定组"))
+            .await
+            .unwrap();
+        assert_eq!(providers.len(), 2);
+
+        use crate::services::route_pool::{member_effort_override, member_model_override};
+        assert_eq!(
+            member_model_override(&providers[0]).as_deref(),
+            Some("gpt-6.1-sol")
+        );
+        assert_eq!(
+            member_effort_override(&providers[0]).as_deref(),
+            Some("xhigh")
+        );
+        assert!(member_model_override(&providers[1]).is_none());
+
+        // 归因：成员模型优先于请求模型与 rd/ 别名
+        assert_eq!(
+            crate::proxy::providers::effective_outbound_model("codex", &providers[0], "rd/指定组"),
+            "gpt-6.1-sol"
+        );
+        assert_eq!(
+            crate::proxy::providers::effective_outbound_model(
+                "claude",
+                &providers[1],
+                "claude-stub"
+            ),
+            "claude-stub"
+        );
     }
 }

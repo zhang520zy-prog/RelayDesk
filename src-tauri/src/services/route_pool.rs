@@ -15,11 +15,31 @@ pub const POOL_ID_PREFIX: &str = "pool-";
 // 存量 fast/usage/sticky 读取时归一为 smart（见 pool_strategy）。
 const POOL_STRATEGIES: &[&str] = &["smart", "order", "rotate", "weight"];
 
+/// §3.1 T0 分组成员：线路 id + 可选指定模型/推理强度。
+/// `poolMembers` 旧格式 `["id"]` 读取时视为 `model`/`effort` 均为 None
+/// （沿用客户端请求的模型与推理强度）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PoolMember {
+    pub lane: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// 成员的运行时载体：expand_pool 把它打进成员 provider 克隆的
+/// settings_config 该键下（仅内存，不写库）——排序口径与转发改写共用。
+pub const ROUTE_MEMBER_KEY: &str = "routeMember";
+
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutePoolMemberView {
     pub id: String,
     pub name: String,
+    /// 成员指定模型（None=沿用客户端请求模型）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 成员指定推理强度（None=沿用客户端请求值）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -40,17 +60,158 @@ fn new_pool_id(app_type: &str) -> String {
 }
 
 /// 分组 settings_config 结构：{"poolMembers":[provider_id...], "poolStrategy":"order"}
-pub fn pool_member_ids(provider: &Provider) -> Vec<String> {
+/// 成员可以是字符串（旧格式/未指定模型）或 {"lane","model"?,"effort"?}（§3.1 T0）。
+pub fn pool_members(provider: &Provider) -> Vec<PoolMember> {
     provider
         .settings_config
         .get("poolMembers")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
+                .filter_map(|v| {
+                    // 旧格式：裸字符串 = 仅线路
+                    if let Some(id) = v.as_str() {
+                        return Some(PoolMember {
+                            lane: id.to_string(),
+                            ..Default::default()
+                        });
+                    }
+                    let lane = v.get("lane")?.as_str()?.trim().to_string();
+                    if lane.is_empty() {
+                        return None;
+                    }
+                    Some(PoolMember {
+                        lane,
+                        model: v
+                            .get("model")
+                            .and_then(|m| m.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                        effort: v
+                            .get("effort")
+                            .and_then(|m| m.as_str())
+                            .map(|s| s.trim().to_lowercase())
+                            .filter(|s| !s.is_empty()),
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// 成员线路 id 列表（按声明顺序）。
+pub fn pool_member_ids(provider: &Provider) -> Vec<String> {
+    pool_members(provider).into_iter().map(|m| m.lane).collect()
+}
+
+/// 成员 provider 克隆上打的运行时成员指定模型（转发时改写的目标模型）。
+/// None = 该候选是普通线路或成员未指定模型。
+pub fn member_model_override(provider: &Provider) -> Option<String> {
+    provider
+        .settings_config
+        .get(ROUTE_MEMBER_KEY)
+        .and_then(|v| v.get("model"))
+        .and_then(|m| m.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 成员 provider 克隆上的运行时成员指定推理强度。
+pub fn member_effort_override(provider: &Provider) -> Option<String> {
+    provider
+        .settings_config
+        .get(ROUTE_MEMBER_KEY)
+        .and_then(|v| v.get("effort"))
+        .and_then(|m| m.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// 把成员的 model/effort 指定打进 provider 克隆（expand_pool 调用）。
+/// 成员两项皆空时清除残留戳（provider 克隆应干净，防御性）。
+pub fn stamp_member_override(member: &mut Provider, spec: &PoolMember) {
+    if spec.model.is_none() && spec.effort.is_none() {
+        member
+            .settings_config
+            .as_object_mut()
+            .map(|o| o.remove(ROUTE_MEMBER_KEY));
+        return;
+    }
+    let mut stamp = serde_json::Map::new();
+    if let Some(m) = &spec.model {
+        stamp.insert("model".to_string(), json!(m));
+    }
+    if let Some(e) = &spec.effort {
+        stamp.insert("effort".to_string(), json!(e));
+    }
+    member.settings_config[ROUTE_MEMBER_KEY] = serde_json::Value::Object(stamp);
+}
+
+// ---- 推理强度就近映射（magpie catalog.NearestEffort/fitEffort 的移植）----
+
+/// 档位由弱到强的标准序（对齐 magpie EffortRank）。
+const EFFORT_RANK: &[&str] = &[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+/// 厂商自有叫法 → 标准档（对齐 magpie EffortAliases）。
+fn effort_alias(name: &str) -> Option<&'static str> {
+    match name {
+        "light" => Some("low"),
+        "extra_high" => Some("xhigh"),
+        _ => None,
+    }
+}
+
+fn effort_rank(name: &str) -> Option<usize> {
+    let name = name.trim().to_lowercase();
+    let canonical = effort_alias(&name).unwrap_or(name.as_str());
+    EFFORT_RANK.iter().position(|r| *r == canonical)
+}
+
+/// 把期望档位拟合到模型自身声明的最近档（并列取更高档）。
+/// levels 为空（模型未声明档位）或期望档位无法识别 → 原样返回 want。
+/// magpie fitEffort 的 ultra→max 语义同样在此处理。
+pub fn nearest_effort(want: &str, levels: &[String]) -> String {
+    let want = want.trim().to_lowercase();
+    if want.is_empty() {
+        return want;
+    }
+    // ultra 不是任何 API 的档位：按 max 拟合
+    let want_eff = if want == "ultra" {
+        "max"
+    } else {
+        want.as_str()
+    };
+    let levels_eff: Vec<&str> = levels
+        .iter()
+        .map(|l| l.as_str())
+        .filter(|l| *l != "ultra")
+        .collect();
+    let Some(at) = effort_rank(want_eff) else {
+        return want;
+    };
+    if levels_eff.is_empty() {
+        return want.to_string();
+    }
+    if levels_eff.contains(&want_eff) {
+        return want_eff.to_string();
+    }
+    let mut best = want_eff.to_string();
+    let mut dist = EFFORT_RANK.len();
+    for level in &levels_eff {
+        let Some(i) = effort_rank(level) else {
+            continue;
+        };
+        if *level == "none" {
+            continue;
+        }
+        let d = i.abs_diff(at);
+        if d < dist || (d == dist && i > at) {
+            best = level.to_string();
+            dist = d;
+        }
+    }
+    best
 }
 
 pub fn pool_strategy(provider: &Provider) -> String {
@@ -164,27 +325,61 @@ pub fn create_route_pool(db: &Database, app_type: &str, name: &str) -> Result<Pr
     Ok(provider)
 }
 
-/// 校验并清洗成员列表：必须存在、属于同一应用端、不是分组自身；保持传入顺序去重。
+/// 校验并清洗成员列表：线路必须存在、属于同一应用端、不是分组；
+/// 按 lane 保持传入顺序去重；model/effort 去空白、effort 归一小写、空串归 None。
 fn sanitize_members(
     db: &Database,
     app_type: &str,
-    member_ids: &[String],
-) -> Result<Vec<String>, AppError> {
+    members: &[PoolMember],
+) -> Result<Vec<PoolMember>, AppError> {
     let all = db.get_all_providers(app_type)?;
     let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::with_capacity(member_ids.len());
-    for id in member_ids {
-        let Some(member) = all.get(id) else {
-            return Err(AppError::Message(format!("成员线路不存在: {id}")));
+    let mut out = Vec::with_capacity(members.len());
+    for member in members {
+        let lane = member.lane.trim();
+        if lane.is_empty() {
+            continue;
+        }
+        let Some(lane_provider) = all.get(lane) else {
+            return Err(AppError::Message(format!("成员线路不存在: {lane}")));
         };
-        if member.is_route_pool() {
+        if lane_provider.is_route_pool() {
             return Err(AppError::Message("分组不能嵌套分组".to_string()));
         }
-        if seen.insert(id.clone()) {
-            out.push(id.clone());
+        if seen.insert(lane.to_string()) {
+            out.push(PoolMember {
+                lane: lane.to_string(),
+                model: member
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                effort: member
+                    .effort
+                    .as_deref()
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty()),
+            });
         }
     }
     Ok(out)
+}
+
+/// 成员序列化：model/effort 皆空→裸字符串（旧格式）；任一指定→对象。
+fn member_to_json(member: &PoolMember) -> serde_json::Value {
+    if member.model.is_none() && member.effort.is_none() {
+        return json!(member.lane);
+    }
+    let mut obj = serde_json::Map::new();
+    obj.insert("lane".to_string(), json!(member.lane));
+    if let Some(m) = &member.model {
+        obj.insert("model".to_string(), json!(m));
+    }
+    if let Some(e) = &member.effort {
+        obj.insert("effort".to_string(), json!(e));
+    }
+    serde_json::Value::Object(obj)
 }
 
 pub fn update_route_pool(
@@ -192,7 +387,7 @@ pub fn update_route_pool(
     app_type: &str,
     pool_id: &str,
     name: Option<&str>,
-    member_ids: Option<&[String]>,
+    members: Option<&[PoolMember]>,
     strategy: Option<&str>,
     models: Option<&[String]>,
 ) -> Result<Provider, AppError> {
@@ -208,9 +403,10 @@ pub fn update_route_pool(
         }
         pool.name = trimmed.to_string();
     }
-    if let Some(ids) = member_ids {
-        let clean = sanitize_members(db, app_type, ids)?;
-        pool.settings_config["poolMembers"] = json!(clean);
+    if let Some(members) = members {
+        let clean = sanitize_members(db, app_type, members)?;
+        pool.settings_config["poolMembers"] =
+            json!(clean.iter().map(member_to_json).collect::<Vec<_>>());
     }
     if let Some(strategy) = strategy {
         if !POOL_STRATEGIES.contains(&strategy) {
@@ -250,12 +446,14 @@ pub fn list_route_pools(db: &Database, app_type: &str) -> Result<Vec<RoutePoolVi
             name: p.name.clone(),
             strategy: pool_strategy(p),
             models: pool_models(p),
-            members: pool_member_ids(p)
+            members: pool_members(p)
                 .into_iter()
-                .filter_map(|id| {
-                    all.get(&id).map(|m| RoutePoolMemberView {
-                        id: m.id.clone(),
-                        name: m.name.clone(),
+                .filter_map(|m| {
+                    all.get(&m.lane).map(|lane| RoutePoolMemberView {
+                        id: lane.id.clone(),
+                        name: lane.name.clone(),
+                        model: m.model,
+                        effort: m.effort,
                     })
                 })
                 .collect(),
@@ -275,6 +473,13 @@ mod tests {
         Provider::with_id(id.to_string(), format!("Lane {id}"), json!({}), None)
     }
 
+    fn pm(id: &str) -> PoolMember {
+        PoolMember {
+            lane: id.to_string(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn create_update_list_delete_pool_roundtrip() {
         let db = Database::memory().unwrap();
@@ -289,7 +494,7 @@ mod tests {
             "claude",
             &pool.id,
             None,
-            Some(&["a".into(), "b".into(), "a".into()]), // 重复成员去重
+            Some(&[pm("a"), pm("b"), pm("a")]), // 重复成员去重
             Some("rotate"),
             None,
         )
@@ -336,7 +541,7 @@ mod tests {
             "claude",
             &pool_a.id,
             None,
-            Some(&[pool_b.id.clone()]),
+            Some(&[pm(&pool_b.id)]),
             None,
             None,
         )
@@ -346,7 +551,7 @@ mod tests {
             "claude",
             &pool_a.id,
             None,
-            Some(&["g1".into()]),
+            Some(&[pm("g1")]),
             None,
             None,
         )
@@ -430,5 +635,136 @@ mod tests {
         assert!(!glob_match("gpt-*-codex", "gpt-5"));
         assert!(glob_match("a**b", "axb")); // 连续通配
         assert!(!glob_match("abc", "abcd"));
+    }
+
+    // ---- §3.1 T0：成员 {lane, model?, effort?} ----
+
+    /// 旧格式裸字符串读为 model/effort 皆 None；对象格式读全字段；
+    /// 混排数组两种都认（读路径的兼容语义）。
+    #[test]
+    fn pool_members_parse_mixed_forms() {
+        let mut p = lane("x");
+        p.settings_config = json!({
+            "poolMembers": [
+                "lane-a",
+                {"lane": "lane-b", "model": "gpt-6.1-sol", "effort": "XHigh"},
+                {"lane": "lane-c", "effort": "low"},
+                {"lane": "  "},
+                {"model": "no-lane"},
+                42
+            ]
+        });
+        let members = pool_members(&p);
+        assert_eq!(members.len(), 3);
+        assert_eq!(members[0], pm("lane-a"));
+        assert_eq!(
+            members[1],
+            PoolMember {
+                lane: "lane-b".into(),
+                model: Some("gpt-6.1-sol".into()),
+                effort: Some("xhigh".into()), // 归一小写
+            }
+        );
+        assert_eq!(
+            members[2],
+            PoolMember {
+                lane: "lane-c".into(),
+                model: None,
+                effort: Some("low".into()),
+            }
+        );
+    }
+
+    /// 写入格式：未指定 model/effort 的成员存裸字符串（旧格式，
+    /// 数据迁移最小化）；指定了任意一项存对象；读取能完整还原。
+    #[test]
+    fn member_model_effort_roundtrip() {
+        let db = Database::memory().unwrap();
+        db.save_provider("claude", &lane("a")).unwrap();
+        db.save_provider("claude", &lane("b")).unwrap();
+        let pool = create_route_pool(&db, "claude", "P").unwrap();
+
+        let updated = update_route_pool(
+            &db,
+            "claude",
+            &pool.id,
+            None,
+            Some(&[
+                pm("a"),
+                PoolMember {
+                    lane: "b".into(),
+                    model: Some(" claude-sonnet-4-5 ".into()),
+                    effort: Some(" HIGH ".into()),
+                },
+            ]),
+            None,
+            None,
+        )
+        .unwrap();
+        let stored = &updated.settings_config["poolMembers"];
+        assert_eq!(stored[0], json!("a"), "未指定成员应保持旧格式");
+        assert_eq!(
+            stored[1],
+            json!({"lane": "b", "model": "claude-sonnet-4-5", "effort": "high"}),
+            "指定成员存对象，model trim、effort 小写"
+        );
+        let members = pool_members(&updated);
+        assert_eq!(members[1].model.as_deref(), Some("claude-sonnet-4-5"));
+        assert_eq!(members[1].effort.as_deref(), Some("high"));
+    }
+
+    /// 成员戳：model/effort 打进克隆的 settings_config[routeMember]，
+    /// 空 spec 清除残留。
+    #[test]
+    fn member_override_stamp_roundtrip() {
+        let mut member = lane("m");
+        stamp_member_override(
+            &mut member,
+            &PoolMember {
+                lane: "m".into(),
+                model: Some("gpt-6.1-sol".into()),
+                effort: Some("xhigh".into()),
+            },
+        );
+        assert_eq!(
+            member_model_override(&member).as_deref(),
+            Some("gpt-6.1-sol")
+        );
+        assert_eq!(member_effort_override(&member).as_deref(), Some("xhigh"));
+
+        stamp_member_override(&mut member, &pm("m"));
+        assert_eq!(member_model_override(&member), None);
+        assert_eq!(member_effort_override(&member), None);
+    }
+
+    /// 档位就近映射（magpie fitEffort/NearestEffort 语义）：
+    /// 已知档直接命中、档位表外值取最近档（并列取高）、ultra→max、
+    /// 未知 want 原样返回、空表原样透传。
+    #[test]
+    fn nearest_effort_fits_model_levels() {
+        let lv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // 精确命中
+        assert_eq!(nearest_effort("high", &lv(&["low", "high"])), "high");
+        // 最近档：xhigh 对 [low, high] → high
+        assert_eq!(nearest_effort("xhigh", &lv(&["low", "high"])), "high");
+        // 并列取高：medium 对 [low, high]（等距 1）→ high
+        assert_eq!(nearest_effort("medium", &lv(&["low", "high"])), "high");
+        // ultra → max 拟合：对 [low, max] → max
+        assert_eq!(nearest_effort("ultra", &lv(&["low", "max"])), "max");
+        // levels 里出现 ultra 也不会被选中（ultra 非法 API 档）
+        assert_eq!(nearest_effort("ultra", &lv(&["low", "ultra"])), "low");
+        // 模型只认 high|max（glm-5.2 形态）：low → high
+        assert_eq!(nearest_effort("low", &lv(&["high", "max"])), "high");
+        // 未知 want 原样返回（magpie: 无法识别的档按原值发）
+        assert_eq!(nearest_effort("custom", &lv(&["low"])), "custom");
+        // 空档位表原样透传
+        assert_eq!(nearest_effort("xhigh", &[]), "xhigh");
+        // 厂商别称：extra_high = xhigh
+        assert_eq!(
+            nearest_effort("extra_high", &lv(&["low", "xhigh"])),
+            "xhigh"
+        );
+        // none 档不参与拟合
+        assert_eq!(nearest_effort("low", &lv(&["none", "high"])), "high");
     }
 }

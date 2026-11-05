@@ -675,13 +675,15 @@ pub async fn get_routing_view(
     for (pid, name) in rows {
         let (pool_members, pool_models, pool_strategy) = match all_providers.get(&pid) {
             Some(p) if p.is_route_pool() => (
-                crate::services::route_pool::pool_member_ids(p)
+                crate::services::route_pool::pool_members(p)
                     .into_iter()
-                    .filter_map(|mid| {
-                        all_providers.get(&mid).map(|m| {
+                    .filter_map(|m| {
+                        all_providers.get(&m.lane).map(|lane| {
                             crate::services::route_pool::RoutePoolMemberView {
-                                id: m.id.clone(),
-                                name: m.name.clone(),
+                                id: lane.id.clone(),
+                                name: lane.name.clone(),
+                                model: m.model,
+                                effort: m.effort,
                             }
                         })
                     })
@@ -1055,23 +1057,60 @@ pub async fn create_route_pool(
         .map_err(|e| e.to_string())
 }
 
+/// 分组成员参数（§3.1 T0）：裸线路 id（旧格式）或
+/// {"lane","model"?,"effort"?} 对象，两种形态前端可混传。
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+pub enum PoolMemberArg {
+    Lane(String),
+    Spec {
+        lane: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+    },
+}
+
+impl From<PoolMemberArg> for crate::services::route_pool::PoolMember {
+    fn from(arg: PoolMemberArg) -> Self {
+        match arg {
+            PoolMemberArg::Lane(lane) => Self {
+                lane,
+                ..Default::default()
+            },
+            PoolMemberArg::Spec {
+                lane,
+                model,
+                effort,
+            } => Self {
+                lane,
+                model,
+                effort,
+            },
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn update_route_pool(
     state: tauri::State<'_, AppState>,
     app_type: String,
     pool_id: String,
     name: Option<String>,
-    member_ids: Option<Vec<String>>,
+    members: Option<Vec<PoolMemberArg>>,
     strategy: Option<String>,
     models: Option<Vec<String>>,
 ) -> Result<crate::provider::Provider, String> {
     require_failover_app(&app_type)?;
+    let member_specs: Option<Vec<crate::services::route_pool::PoolMember>> =
+        members.map(|list| list.into_iter().map(Into::into).collect());
     crate::services::route_pool::update_route_pool(
         &state.db,
         &app_type,
         &pool_id,
         name.as_deref(),
-        member_ids.as_deref(),
+        member_specs.as_deref(),
         strategy.as_deref(),
         models.as_deref(),
     )
@@ -1111,16 +1150,19 @@ pub async fn add_relay_group_to_pool(
         .map_err(|e| e.to_string())?
         .filter(|p| p.is_route_pool())
         .ok_or_else(|| "路由分组不存在".to_string())?;
-    let mut member_ids = crate::services::route_pool::pool_member_ids(&pool);
-    if !member_ids.iter().any(|id| id == &lane_id) {
-        member_ids.push(lane_id);
+    let mut members = crate::services::route_pool::pool_members(&pool);
+    if !members.iter().any(|m| m.lane == lane_id) {
+        members.push(crate::services::route_pool::PoolMember {
+            lane: lane_id,
+            ..Default::default()
+        });
     }
     crate::services::route_pool::update_route_pool(
         &state.db,
         &app_type,
         &pool_id,
         None,
-        Some(&member_ids),
+        Some(&members),
         None,
         None,
     )

@@ -424,9 +424,13 @@ function AppRoutingCard({ app }: { app: string }) {
                             onClick={() =>
                               void write(() =>
                                 relayApi.updateRoutePool(app, pool.id, {
-                                  memberIds: pool.members
+                                  members: pool.members
                                     .filter((x) => x.id !== m.id)
-                                    .map((x) => x.id),
+                                    .map((x) => ({
+                                      lane: x.id,
+                                      model: x.model,
+                                      effort: x.effort,
+                                    })),
                                 }),
                               )
                             }
@@ -455,8 +459,12 @@ function AppRoutingCard({ app }: { app: string }) {
                           } else {
                             void write(() =>
                               relayApi.updateRoutePool(app, pool.id, {
-                                memberIds: [
-                                  ...pool.members.map((x) => x.id),
+                                members: [
+                                  ...pool.members.map((x) => ({
+                                    lane: x.id,
+                                    model: x.model,
+                                    effort: x.effort,
+                                  })),
                                   v,
                                 ],
                               }),

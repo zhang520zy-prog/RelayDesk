@@ -489,3 +489,30 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 验证：lib 3117/0 败；clippy 基线 14；vitest 233/19；tsc 干净；fmt 已跑
 - 阶段B 提交：待本次 commit（信息含 §5.10）
 - 下一步：文档3 T0 分组成员 {lane,model,effort} 结构
+
+## 2026-11-05 19:20 — 文档3 T0：分组成员 {lane,model,effort?} + 实发归因
+- 存储：poolMembers 兼容混排——裸字符串（旧格式/未指定）与
+  {"lane","model"?,"effort"?} 对象；写回时未指定成员仍存裸字符串
+- route_pool.rs：PoolMember/pool_members()/pool_member_ids()、
+  ROUTE_MEMBER_KEY="routeMember" 运行时戳（expand_pool 打进成员克隆）、
+  member_model_override/member_effort_override 读取、member_to_json、
+  nearest_effort（移植 magpie EffortRank/Aliases/NearestEffort/fitEffort
+  语义：档序 none<minimal<low<medium<high<xhigh<max<ultra>、别称
+  light→low/extra_high→xhigh、ultra→max 拟合、并列取高、未知 want/空表
+  原样透传）
+- 选路：expand_pool 迭代 PoolMember→克隆打戳；codex.rs
+  effective_outbound_model 加成员模型第一优先分支（全应用类型）
+- 转发：effort 在转换前注入 mapped_body.reasoning.effort（仅
+  codex/grokbuild——Responses 规范位，chat/anthropic 转换各自映射）；
+  model 在 rd/ 别名改写后最终覆写 request_body["model"]（仅带 model
+  字段的形态，gemini URL 内嵌模型不动）；outbound_model 经 filtered_body
+  刷新自动取成员模型 → 尝试记录/休息键/首字节信号全部按实发归因
+- 命令层：update_route_pool 参数 member_ids→members，PoolMemberArg
+  untagged 兼容裸 id/对象；add_relay_group_to_pool 用 PoolMember 追加；
+  RoutePoolMemberView +model/effort
+- 前端：relay.ts PoolMemberView/PoolMemberInput 类型、members 参数名；
+  RoutingPage 成员增删回传完整 {lane,model,effort} 保规格不丢
+- 测试 17 个相关全绿：混排解析/回写格式/戳读写/nearest_effort 全分支/
+  expand 打戳归因/转发桩验证 body.model 改写+attempt_record 记对
+- 验证：lib 3123/0 败、clippy 基线 14、tsc、vitest 233/19、fmt
+- 下一步：T1 模型强弱/便宜判断（§3.2 RelayModelInfo 有效输出价+tags）

@@ -1937,6 +1937,28 @@ impl RequestForwarder {
             adapter.build_url(&base_url, &effective_endpoint)
         };
 
+        // §3.1 T0 分组成员指定推理强度：在格式转换前注入输入规范位
+        // reasoning.effort——chat/anthropic 转换各自把它映射到本通道的
+        // reasoning_effort / thinking 预算。期望档按"实发模型在供应商
+        // modelCatalog 声明的档位"就近拟合（未声明→原样透传，对齐
+        // magpie fitEffort）。
+        if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
+            if let Some(want) = crate::services::route_pool::member_effort_override(provider) {
+                let level_model = crate::services::route_pool::member_model_override(provider)
+                    .or_else(|| {
+                        mapped_body
+                            .get("model")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                let levels = super::providers::catalog_reasoning_levels(provider, &level_model)
+                    .unwrap_or_default();
+                let fitted = crate::services::route_pool::nearest_effort(&want, &levels);
+                mapped_body["reasoning"]["effort"] = serde_json::Value::String(fitted);
+            }
+        }
+
         // 记录映射后的出站模型名（此时 mapped_body 已完成接管映射 / [1m] 剥离 /
         // Copilot 归一化）。格式转换后若 body 仍带 model 字段会在下方刷新覆盖；
         // gemini_native 等模型在 URL 中的格式则保留此处的转换前真值。
@@ -2084,6 +2106,28 @@ impl RequestForwarder {
                         provider.id
                     );
                 }
+            }
+        }
+
+        // §3.1 T0 分组成员指定模型：所有转换路径（含 rd/ 别名改写、
+        // apply_codex_upstream_model、转换层覆写）完成后最终落定——
+        // 成员指定的是"该线路实发的上游模型"，优先级最高。仅对带
+        // model 字段的请求体生效（gemini URL 内嵌模型的形态不动）。
+        if let Some(member_model) = crate::services::route_pool::member_model_override(provider) {
+            if request_body.get("model").is_some() {
+                log::info!(
+                    "[{}] 分组成员指定模型改写: {} → {member_model} (provider={})",
+                    app_type.as_str(),
+                    request_body["model"].as_str().unwrap_or(""),
+                    provider.id
+                );
+                request_body["model"] = Value::String(member_model);
+            } else {
+                log::debug!(
+                    "[{}] 分组成员指定模型 {member_model} 跳过：该请求形态无 model 字段 (provider={})",
+                    app_type.as_str(),
+                    provider.id
+                );
             }
         }
 
@@ -6452,5 +6496,117 @@ mod tests {
             )));
             assert!(!counts_for_auto_demote(&ProxyError::StreamIdleTimeout(120)));
         }
+    }
+
+    /// 记录桩：读完整个请求（请求行+头+按 content-length 的 body）存进
+    /// `seen`，再回固定 200 JSON。用于断言上游实际收到的 body。
+    fn spawn_recording_upstream(
+        seen: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        body: &'static str,
+    ) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let port = listener.local_addr().expect("local_addr").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 8192];
+                // 读到头结束 + body 足够长度为止
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                    if let Some(head_end) = head_end {
+                        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                        let want = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= head_end + want {
+                            let raw_body = &buf[head_end..head_end + want];
+                            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(raw_body) {
+                                seen.lock().unwrap().push(v);
+                            }
+                            break;
+                        }
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    /// §3.1 T0：分组成员指定模型——出站 body.model 改写为成员模型，
+    /// 尝试记录/首字节信号也记实发模型（不是客户端请求模型）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pool_member_model_rewrites_body_and_attempt_record() -> Result<(), AppError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream_body = r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-sonnet-4-5","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let live_port = spawn_recording_upstream(seen.clone(), upstream_body);
+
+        let mut member =
+            provider_with_base_url("lane-member", format!("http://127.0.0.1:{live_port}"));
+        // expand_pool 打戳：成员 {lane, model} → routeMember
+        crate::services::route_pool::stamp_member_override(
+            &mut member,
+            &crate::services::route_pool::PoolMember {
+                lane: "lane-member".to_string(),
+                model: Some("claude-sonnet-4-5".to_string()),
+                effort: None,
+            },
+        );
+
+        let mut fwd = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        fwd.max_attempts = 1;
+        let providers: Vec<(Provider, crate::proxy::provider_router::CandidateState)> =
+            vec![(member, crate::proxy::provider_router::CandidateState::Ready)];
+        let body = json!({
+            "model": "claude-stub",
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let result = fwd
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body,
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await;
+        assert!(result.is_ok(), "转发应成功");
+
+        // 上游收到的 body.model = 成员指定模型
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "上游应收到一次请求");
+        assert_eq!(
+            seen[0]["model"].as_str(),
+            Some("claude-sonnet-4-5"),
+            "body.model 应改写为成员指定模型"
+        );
+        drop(seen);
+
+        // 尝试记录记实发模型
+        let recs = fwd.attempt_records.lock().expect("attempt records");
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].model, "claude-sonnet-4-5");
+        Ok(())
     }
 }
