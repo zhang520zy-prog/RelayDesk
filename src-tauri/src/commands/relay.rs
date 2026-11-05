@@ -825,15 +825,13 @@ pub async fn relay_delete_api_token(state: State<'_, AppState>, id: i64) -> Resu
 
 fn safe_relay_error(error: &AppError, login: bool) -> String {
     let mapped = map_relay_error(error, login);
-    if mapped == "relay.login_failed" || mapped == "relay.sync_failed" {
-        let detail = match error {
-            AppError::Message(m) => m.clone(),
-            AppError::HttpStatus { status, body } => format!("HTTP {status}: {body}"),
-            other => format!("{other:?}"),
-        };
-        let detail = detail.chars().take(160).collect::<String>();
-        log::warn!("relay error mapped to {mapped}: {detail}");
-    }
+    let detail = match error {
+        AppError::Message(m) => m.clone(),
+        AppError::HttpStatus { status, body } => format!("HTTP {status}: {body}"),
+        other => format!("{other:?}"),
+    };
+    let detail = detail.chars().take(160).collect::<String>();
+    log::warn!("relay error mapped to {mapped}: {detail}");
     mapped
 }
 
