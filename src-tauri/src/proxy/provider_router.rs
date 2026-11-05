@@ -648,15 +648,29 @@ impl ProviderRouter {
             .map(|p| self.lane_signals(app_type, p, model))
             .collect();
 
-        // §8.2 r2 第二层：速度分档（按本次请求的模型取真实测量值）
-        let fastest = self
-            .route_signals
-            .fastest_avg_for_model(&model_key, providers.iter().map(|p| p.id.as_str()));
+        // §8.2 r2 第二层：速度分档（按本次请求的模型取真实测量值）。
+        // D3：rd/ 别名下各成员实发模型不同——每条线路只和同模型的
+        // 候选比快慢（最快参照 = 同实发模型候选的最快读数）。
+        let emodels: Vec<String> = providers
+            .iter()
+            .map(|p| super::providers::effective_outbound_model(app_type, p, &model_key))
+            .collect();
         let speed_tier = |i: usize| -> u8 {
             match sigs[i].first_byte_ms {
-                Some(avg) if is_slow(avg, fastest) => 2, // 慢档
-                Some(_) => 0,                            // 快档
-                None => 1,                               // 未知档
+                Some(avg) => {
+                    let fastest = emodels
+                        .iter()
+                        .zip(sigs.iter())
+                        .filter(|(m, _)| **m == emodels[i])
+                        .filter_map(|(_, s)| s.first_byte_ms)
+                        .reduce(f64::min);
+                    if is_slow(avg, fastest) {
+                        2 // 慢档
+                    } else {
+                        0 // 快档
+                    }
+                }
+                None => 1, // 未知档
             }
         };
 
@@ -701,11 +715,11 @@ impl ProviderRouter {
                 .then_with(|| {
                     let ea = a.first_byte_ms.or_else(|| {
                         self.route_signals
-                            .probe_first_byte_avg(&providers[i].id, &model_key)
+                            .probe_first_byte_avg(&providers[i].id, &emodels[i])
                     });
                     let eb = b.first_byte_ms.or_else(|| {
                         self.route_signals
-                            .probe_first_byte_avg(&providers[j].id, &model_key)
+                            .probe_first_byte_avg(&providers[j].id, &emodels[j])
                     });
                     match (ea, eb) {
                         (Some(x), Some(y)) => {
@@ -894,14 +908,18 @@ impl ProviderRouter {
                     now,
                 );
             }
-            // 慢启动计数重建：窗口内成功但首字节超慢档绝对阈值的样本数。
-            // （重建期没有"最快线路"参照，只用 90s 绝对阈值，保守方向）
+            // 慢启动计数重建：窗口内成功、但首字节满足慢档条件的样本数。
+            // 第 4 轮 D1：慢档只剩相对条件——最快参照用刚重建的首字节
+            // 信号（同模型全量最快均值）。
             let samples = self
                 .db
                 .attempt_first_byte_samples(app_type, rest_since)
                 .unwrap_or_default();
             for (pid, model, ms, started) in samples {
-                if ms as f64 > crate::proxy::route_signals::SLOW_ABS_MS {
+                let fastest = self
+                    .route_signals
+                    .fastest_avg_for_model(&model, std::iter::empty());
+                if crate::proxy::route_signals::is_slow(ms as f64, fastest) {
                     let key = RestKey {
                         app_type: app_type.to_string(),
                         provider_id: pid,
@@ -940,9 +958,15 @@ impl ProviderRouter {
             band = RouteSignals::balance_band(cache, app_type, &provider.id);
         }
         crate::proxy::route_signals::LaneSignals {
-            first_byte_ms: self
-                .route_signals
-                .first_byte_avg(&provider.id, model.unwrap_or("")),
+            // D3：按"这条线路实际会发出的模型"取信号（rd/ 别名 → 上游模型）
+            first_byte_ms: self.route_signals.first_byte_avg(
+                &provider.id,
+                &super::providers::effective_outbound_model(
+                    app_type,
+                    provider,
+                    model.unwrap_or(""),
+                ),
+            ),
             group_ratio: RouteSignals::group_ratio(&self.db, &provider.id),
             band,
             codex_windows,
@@ -1069,19 +1093,32 @@ impl ProviderRouter {
         if !req.within_turn {
             // r2/§7.2：被粘线路在本模型上处于慢档、或刚记了一次慢启动——
             // 本次不粘并删除记录，交给 smart 重新选。同一轮内仍粘住（上面已放行）。
-            let model = req.request_model.unwrap_or("");
+            // D3：rd/ 别名下按被钉线路的实发模型判定，最快参照只取同模型候选。
+            let req_model = req.request_model.unwrap_or("");
+            let pinned_model = super::providers::effective_outbound_model(
+                req.app_type,
+                &candidates[pos],
+                req_model,
+            );
             let slow_key = crate::proxy::rest::RestKey {
                 app_type: req.app_type.to_string(),
                 provider_id: rec.provider_id.clone(),
-                model: Some(model.to_string()),
+                model: Some(pinned_model.clone()),
             };
-            let fastest = self
-                .route_signals
-                .fastest_avg_for_model(model, candidates.iter().map(|p| p.id.as_str()));
+            let mut fastest: Option<f64> = None;
+            for p in candidates.iter() {
+                let m = super::providers::effective_outbound_model(req.app_type, p, req_model);
+                if m != pinned_model {
+                    continue;
+                }
+                if let Some(avg) = self.route_signals.first_byte_avg(&p.id, &m) {
+                    fastest = Some(fastest.map_or(avg, |f: f64| f.min(avg)));
+                }
+            }
             let pinned_slow = self.rest_table.slow_count(&slow_key) > 0
                 || self
                     .route_signals
-                    .first_byte_avg(&rec.provider_id, model)
+                    .first_byte_avg(&rec.provider_id, &pinned_model)
                     .is_some_and(|avg| crate::proxy::route_signals::is_slow(avg, fastest));
             if pinned_slow {
                 self.affinity.remove(key);
@@ -1143,7 +1180,8 @@ impl ProviderRouter {
         let model_key = |p: &Provider| RestKey {
             app_type: app_type.to_string(),
             provider_id: p.id.clone(),
-            model: model.map(|m| m.to_string()),
+            // D3：休息键用线路实发模型（rd/ 别名 → 该成员的上游模型）
+            model: model.map(|m| super::providers::effective_outbound_model(app_type, p, m)),
         };
         let resting_until = |p: &Provider, now: Instant| -> Option<Instant> {
             let a = snap.get(&lane_key(p)).map(|e| e.until);
@@ -1960,6 +1998,131 @@ mod tests {
             router.affinity.get("sess:k").is_none(),
             "候选集外的钉住记录应删除"
         );
+    }
+
+    #[tokio::test]
+    #[serial]
+    /// 第 4 轮 D3：rd/ 别名下按模型休息按"成员实发模型"查询——
+    /// 成员 a 实发 luna、b 实发 auto-review；挂在 a 名下的
+    /// auto-review 休息不影响 a，luna 休息把 a 沉底。
+    async fn rd_alias_rest_keyed_by_member_outbound_model() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider(
+            "codex",
+            &Provider::with_id(
+                "a".into(),
+                "PA".into(),
+                json!({"model": "gpt-5.6-luna"}),
+                None,
+            ),
+        )
+        .unwrap();
+        db.save_provider(
+            "codex",
+            &Provider::with_id(
+                "b".into(),
+                "PB".into(),
+                json!({"model": "codex-auto-review"}),
+                None,
+            ),
+        )
+        .unwrap();
+        db.save_provider("codex", &pool_provider("pool-1", &["a", "b"], "order"))
+            .unwrap();
+        enable_failover(&db, "codex").await;
+        let router = ProviderRouter::new(db);
+
+        fn req(m: &str) -> RouteRequest<'_> {
+            RouteRequest {
+                app_type: "codex",
+                session_key: None,
+                request_model: Some(m),
+                conv_key: None,
+                within_turn: false,
+            }
+        }
+        let ids = |plan: &RoutePlan| {
+            plan.candidates
+                .iter()
+                .map(|(p, _)| p.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&router.plan(&req("rd/pool-1")).await.unwrap()),
+            ["a", "b"]
+        );
+
+        let rest = |model: &str| crate::proxy::rest::RestKey {
+            app_type: "codex".to_string(),
+            provider_id: "a".to_string(),
+            model: Some(model.to_string()),
+        };
+        let fail = crate::proxy::rest::ClassifiedFailure {
+            class: crate::proxy::rest::FailClass::ModelUnavailable,
+            retry_after: None,
+            resets_at: None,
+            summary: "test".to_string(),
+        };
+        // a 名下挂的是 b 的实发模型——不影响 a（仍排首位）
+        router.rest_table.record_failure(
+            rest("codex-auto-review"),
+            &fail,
+            std::time::Instant::now(),
+        );
+        assert_eq!(
+            ids(&router.plan(&req("rd/pool-1")).await.unwrap()),
+            ["a", "b"]
+        );
+
+        // a 实发模型的休息→ a 沉底（保留为探测候选）
+        router
+            .rest_table
+            .record_failure(rest("gpt-5.6-luna"), &fail, std::time::Instant::now());
+        let plan = router.plan(&req("rd/pool-1")).await.unwrap();
+        assert_eq!(ids(&plan), ["b", "a"]);
+    }
+
+    #[tokio::test]
+    #[serial]
+    /// 第 4 轮 D1：重启重建慢启动计数只走相对阈值——
+    /// 单线 200s 不计慢；对比最快 10s 的线路才计。
+    async fn slow_count_rebuild_uses_relative_threshold_only() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let now = chrono::Utc::now().timestamp();
+        let rec = |pid: &str, model: &str, ms: u64, no: u32| {
+            crate::proxy::handler_context::AttemptRecord {
+                attempt_no: no,
+                provider_id: pid.to_string(),
+                model: model.to_string(),
+                started_at: now - 60,
+                outcome: "success",
+                status_code: Some(200),
+                error_class: None,
+                error_summary: None,
+                first_token_ms: Some(ms),
+                latency_ms: ms,
+            }
+        };
+        // a 在 m1 上 200s、b 在同模型 10s → a 的样本计一次慢启动
+        db.insert_attempt_logs("r1", "codex", &[rec("a", "m1", 200_000, 1)])
+            .unwrap();
+        db.insert_attempt_logs("r2", "codex", &[rec("b", "m1", 10_000, 1)])
+            .unwrap();
+        // c 在 m2 上 200s 且无其他线路读数 → 无最快参照，不计慢
+        db.insert_attempt_logs("r3", "codex", &[rec("c", "m2", 200_000, 1)])
+            .unwrap();
+
+        let router = ProviderRouter::new(db);
+        router.ensure_signals_rebuilt("codex");
+        let key = |pid: &str, model: &str| crate::proxy::rest::RestKey {
+            app_type: "codex".to_string(),
+            provider_id: pid.to_string(),
+            model: Some(model.to_string()),
+        };
+        assert_eq!(router.rest_table.slow_count(&key("a", "m1")), 1);
+        assert_eq!(router.rest_table.slow_count(&key("c", "m2")), 0);
     }
 
     #[tokio::test]

@@ -14,18 +14,17 @@ use std::time::{Duration, Instant};
 
 /// 首字节衰减平均的半衰期
 const FIRST_BYTE_HALF_LIFE: Duration = Duration::from_secs(3600);
-/// 慢档绝对阈值：首字节 > 90s 即慢（§5.9/§8.2 共用，D8）
-pub const SLOW_ABS_MS: f64 = 90_000.0;
-/// 慢档相对阈值：> 同模型最快可用线路 3 倍且 > 30s
+/// 慢档相对阈值：> 同模型最快可用线路 3 倍且 > 30s（§5.9/§8.2 共用，D8）
+/// 第 4 轮 D1：90s 绝对阈值已删除——对照测试证明真实任务首字节全部
+/// 超过 90 秒，绝对阈值会把正常线路误判为慢档。
 pub const SLOW_REL_FACTOR: f64 = 3.0;
 pub const SLOW_REL_FLOOR_MS: f64 = 30_000.0;
 
 /// §5.9/§8.2 共用的慢档判定（D8：两处共用一个函数）。
 /// `sample_ms` 为线路本次/衰减均值，`fastest_ms` 为同模型最快可用线路的均值。
+/// 只有相对条件：同一模型下比最快可用线路慢 3 倍以上且超过 30 秒；
+/// 没有最快参照（None）时不能判慢。
 pub fn is_slow(sample_ms: f64, fastest_ms: Option<f64>) -> bool {
-    if sample_ms > SLOW_ABS_MS {
-        return true;
-    }
     match fastest_ms {
         Some(f) => sample_ms > SLOW_REL_FACTOR * f && sample_ms > SLOW_REL_FLOOR_MS,
         None => false,
@@ -397,15 +396,19 @@ mod tests {
     }
 
     #[test]
-    fn is_slow_thresholds() {
-        // 绝对阈值：>90s 即慢
-        assert!(is_slow(90_001.0, None));
-        assert!(!is_slow(89_000.0, None));
+    fn is_slow_requires_relative_threshold() {
+        // 第 4 轮 D1：绝对阈值已删——没有最快参照时不判慢
+        assert!(!is_slow(200_000.0, None));
+        assert!(!is_slow(90_001.0, None));
         // 相对阈值：>3× 最快 且 >30s
         assert!(is_slow(31_000.0, Some(10_000.0)));
         assert!(!is_slow(29_000.0, Some(10_000.0)));
+        // 第 4 轮真实数据：fast 124s / 新渠道 146s 互不判慢
+        assert!(!is_slow(146_000.0, Some(124_000.0)));
         // 最快 3s → 3×=9s 但未超 30s 下限 → 不算慢
         assert!(!is_slow(9_500.0, Some(3_000.0)));
+        // 200s vs 最快 60s：>180s 且 >30s → 慢
+        assert!(is_slow(200_000.0, Some(60_000.0)));
     }
 
     #[test]

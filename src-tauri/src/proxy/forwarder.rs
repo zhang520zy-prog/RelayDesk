@@ -388,11 +388,14 @@ impl RequestForwarder {
             )
             .await;
         let latency_ms = timer.elapsed().as_millis() as u64;
+        // 第 4 轮 D3：尝试记录记"这条线路实际会发出的模型"——成功路径
+        // 随后用返回的 outbound_model 覆盖（改写真值），失败路径用静态
+        // 解析（rd/ 别名 → 上游模型），与休息键/信号查询同口径。
         let model = body
             .get("model")
             .and_then(|m| m.as_str())
-            .unwrap_or("unknown")
-            .to_string();
+            .map(|m| super::providers::effective_outbound_model(app_type.as_str(), provider, m))
+            .unwrap_or_else(|| "unknown".to_string());
         let attempt_no = self
             .attempt_records
             .lock()
@@ -411,7 +414,12 @@ impl RequestForwarder {
             latency_ms,
         };
         match &result {
-            Ok((response, _, _)) => {
+            Ok((response, _, outbound_model)) => {
+                // 第 4 轮 D3：尝试记录/休息键/首字节信号统一记实际发往
+                // 上游的模型（rd/ 别名、上游模型映射之后），不是请求别名。
+                if let Some(sent) = outbound_model {
+                    record.model = sent.clone();
+                }
                 record.outcome = "success";
                 record.status_code = Some(response.status().as_u16());
                 // §8.1 首字节信号：流式场景 first_token 在更下游才测到，
@@ -1411,10 +1419,17 @@ impl RequestForwarder {
                                     classified.class,
                                     super::rest::FailClass::ModelUnavailable
                                 ) {
+                                    // D3：休息键记实发模型（rd/ 别名 → 上游模型）
                                     provider_body
                                         .get("model")
                                         .and_then(|m| m.as_str())
-                                        .map(|m| m.to_string())
+                                        .map(|m| {
+                                            super::providers::effective_outbound_model(
+                                                app_type_str,
+                                                provider,
+                                                m,
+                                            )
+                                        })
                                 } else {
                                     None
                                 };

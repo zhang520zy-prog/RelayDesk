@@ -481,6 +481,36 @@ fn codex_provider_catalog_model_ids(provider: &Provider) -> HashSet<String> {
         .unwrap_or_default()
 }
 
+/// 第 4 轮 D3：这条线路对给定请求模型实际会发出的模型名。
+/// 选路/休息/首字节信号的查询口径必须与尝试记录（记实发模型）一致。
+///
+/// 发送侧的改写路径：
+/// - `rd/` 别名（codex/grokbuild 透传）：改写为所选线路的上游模型；
+/// - chat/anthropic 转换路径：请求模型不在供应商目录且配置了上游模型
+///   时改写（`apply_codex_upstream_model` 语义）；
+/// - 其余：透传客户端模型。
+pub fn effective_outbound_model(
+    app_type: &str,
+    provider: &Provider,
+    request_model: &str,
+) -> String {
+    let model = request_model.trim();
+    if model.is_empty() || !matches!(app_type, "codex" | "grokbuild") {
+        return model.to_string();
+    }
+    if model.starts_with("rd/") {
+        return codex_provider_upstream_model(provider).unwrap_or_else(|| model.to_string());
+    }
+    if (codex_provider_uses_chat_completions(provider) || codex_provider_uses_anthropic(provider))
+        && !codex_provider_catalog_model_ids(provider).contains(model)
+    {
+        if let Some(upstream) = codex_provider_upstream_model(provider) {
+            return upstream;
+        }
+    }
+    model.to_string()
+}
+
 /// For Codex Chat providers, ensure the request uses the configured upstream
 /// model before converting the request to Chat Completions.
 pub fn apply_codex_chat_upstream_model(
