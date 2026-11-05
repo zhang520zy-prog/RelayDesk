@@ -174,7 +174,8 @@ impl ConfigService {
             cfg_text,
             profile,
         )?;
-        if let Err(error) = crate::codex_history_migration::repair_codex_sessions_for_live_config()
+        if let Err(error) =
+            crate::codex_history_migration::repair_codex_sessions_for_live_config_background_files()
         {
             log::warn!("codex 会话归桶修复失败（不影响供应商切换）: {error}");
         }

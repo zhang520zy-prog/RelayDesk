@@ -4013,7 +4013,8 @@ impl ProxyService {
     /// 过这里：名称随配置切换失效的会话由此自动修复，而不是一次性迁移。
     /// 尽力而为：失败只记日志，绝不反过来影响配置写入本身。
     fn repair_codex_session_provider_buckets() {
-        match crate::codex_history_migration::repair_codex_sessions_for_live_config() {
+        match crate::codex_history_migration::repair_codex_sessions_for_live_config_background_files(
+        ) {
             Ok(outcome) => {
                 if let Some(reason) = outcome.skipped_reason.as_deref() {
                     log::debug!("codex 会话归桶修复跳过: {reason}");
@@ -4023,7 +4024,7 @@ impl ProxyService {
                     || !outcome.provider_tables_added.is_empty()
                 {
                     log::info!(
-                        "codex 会话归桶修复: ->{:?} 源={:?} DB行={} 文件={} 活跃跳过={} 不可改写={} 兜底表={:?}",
+                        "codex 会话归桶修复: ->{:?} 源={:?} DB行={} 文件={} 活跃跳过={} 不可改写={} 兜底表={:?} 文件后台改写={}",
                         outcome.target_provider_id,
                         outcome.source_provider_ids,
                         outcome.moved_state_rows,
@@ -4031,6 +4032,7 @@ impl ProxyService {
                         outcome.skipped_active_threads,
                         outcome.skipped_unwritable_files,
                         outcome.provider_tables_added,
+                        outcome.files_pending,
                     );
                 }
             }

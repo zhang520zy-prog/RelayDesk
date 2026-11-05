@@ -1279,22 +1279,25 @@ fn relative_backup_path(path: &Path, root: &Path) -> PathBuf {
 
 // ===== 持续会话归桶修复（Live 配置写入后触发）=====
 
-/// Codex 只列出当前 `model_provider` 名下的会话（app-server thread/list、TUI
-/// resume 选择器），按 id 恢复会话时还要能解析 meta 里记录的 provider。接管
-/// 或供应商切换换掉 config.toml 的 provider 后，历史会话记的旧 provider 若
-/// 在新配置里无法解析（非内建、也没有 `[model_providers.<id>]` 表），会话
-/// 既从列表消失也无法恢复 —— 例如第三方工具写的 "custom"、"magpie" 桶。
-/// 这里把这类"失锚"会话搬到当前生效的 provider：改写 rollout 的
-/// session_meta 与 state DB 的 threads 行；对搬不动的残留（压缩包内分页
-/// 会话、正在活跃的文件）再补一张指向当前上游的 provider 表兜底，保证按
-/// id 恢复也能解析。与一次性存量迁移不同：本函数由 Live 写入动作触发、
-/// 幂等可重跑，源集合来自会话数据实态而非预置名单。内建 provider
-/// （openai 等）不动 —— 官方会话是否并入中继桶是"统一会话"开关的用户
-/// 显式选择，不在此代决。
+// Codex 只列出当前 `model_provider` 名下的会话（app-server thread/list、TUI
+// resume 选择器），按 id 恢复会话时还要能解析 meta 里记录的 provider。接管
+// 或供应商切换换掉 config.toml 的 provider 后，历史会话记的旧 provider 若
+// 在新配置里无法解析（非内建、也没有 `[model_providers.<id>]` 表），会话
+// 既从列表消失也无法恢复 —— 例如第三方工具写的 "custom"、"magpie" 桶。
+// 这里把这类"失锚"会话搬到当前生效的 provider：改写 rollout 的
+// session_meta 与 state DB 的 threads 行；对搬不动的残留（压缩包内分页
+// 会话、正在活跃的文件）再补一张指向当前上游的 provider 表兜底，保证按
+// id 恢复也能解析。与一次性存量迁移不同：本函数由 Live 写入动作触发、
+// 幂等可重跑，源集合来自会话数据实态而非预置名单。内建 provider
+// （openai 等）不动 —— 官方会话是否并入中继桶是"统一会话"开关的用户
+// 显式选择，不在此代决。
 
 /// 串行化归桶修复：接管写入与恢复写入可能毫秒级先后触发，同批文件与
 /// state DB 不应被两个修复交叉改写。
 static CODEX_SESSION_REPAIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// 文件改写阶段单独的锁：同步阶段（DB 行 + 兜底表，毫秒级）绝不拿它，
+/// 不被正在跑的后台文件改写阻塞；后台并发只留一个。
+static CODEX_SESSION_FILE_REPAIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const CODEX_SESSION_PROVIDER_REPAIR_NAME: &str = "codex-session-provider-repair-v1";
 
@@ -1322,6 +1325,8 @@ pub struct CodexSessionProviderRepairOutcome {
     pub skipped_active_threads: usize,
     pub skipped_unwritable_files: usize,
     pub provider_tables_added: Vec<String>,
+    /// 文件改写被移交后台执行时为 true（同步调用恒为 false）。
+    pub files_pending: bool,
     pub skipped_reason: Option<String>,
 }
 
@@ -1335,9 +1340,26 @@ impl CodexSessionProviderRepairOutcome {
 }
 
 /// 把 live config 里无法解析 provider 的会话搬到当前生效 provider。
-/// 由 Live 配置写入路径调用；幂等，重复执行为空操作。
-pub fn repair_codex_sessions_for_live_config() -> Result<CodexSessionProviderRepairOutcome, AppError>
-{
+/// 全量同步版本：DB 行、兜底表与文件改写一次完成 —— 运行时代码统一走
+/// `_background_files` 变体，同步版只供测试断言确定性结果。
+#[cfg(test)]
+pub(crate) fn repair_codex_sessions_for_live_config(
+) -> Result<CodexSessionProviderRepairOutcome, AppError> {
+    repair_codex_sessions_inner(false)
+}
+
+/// 与上同，但文件改写移交后台线程：同步部分只有兜底表与 DB 行
+/// （毫秒级），做完这两件事会话即刻可见可恢复；动辄数百 MB 的
+/// rollout 文件改写在后台归一化，不阻塞 Live 写入与客户端启动
+/// （兜底表保证旧 provider 名全程可解析）。
+pub fn repair_codex_sessions_for_live_config_background_files(
+) -> Result<CodexSessionProviderRepairOutcome, AppError> {
+    repair_codex_sessions_inner(true)
+}
+
+fn repair_codex_sessions_inner(
+    background_files: bool,
+) -> Result<CodexSessionProviderRepairOutcome, AppError> {
     let _guard = CODEX_SESSION_REPAIR_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1369,8 +1391,12 @@ pub fn repair_codex_sessions_for_live_config() -> Result<CodexSessionProviderRep
         ));
     };
     let existing_tables = codex_model_provider_table_ids(&doc);
-    let thread_providers = codex_state_db_thread_providers(&codex_dir, &config_text);
-    let move_set: BTreeSet<String> = thread_providers
+    // 失锚集合 = state DB 记录的 provider ∪ rollout 文件 meta 里仍在
+    // 引用的 provider（DB 搬走后文件可能还留着更早的第三方名——例如
+    // 压缩包没来得及改写就释放了接管，判定只认两处实态）。
+    let mut known_ids = codex_state_db_thread_providers(&codex_dir, &config_text);
+    known_ids.extend(codex_rollout_meta_providers(&codex_dir));
+    let move_set: BTreeSet<String> = known_ids
         .into_iter()
         .filter(|id| {
             id != &target && !is_codex_builtin_provider_id(id) && !existing_tables.contains(id)
@@ -1386,13 +1412,10 @@ pub fn repair_codex_sessions_for_live_config() -> Result<CodexSessionProviderRep
 
     let backup_root = migration_backup_root(CODEX_SESSION_PROVIDER_REPAIR_NAME);
     let active_thread_ids = codex_state_db_active_thread_ids(&codex_dir, &config_text, &move_set);
-    let file_counts = repair_codex_session_files(
-        &codex_dir,
-        &move_set,
-        &active_thread_ids,
-        &target,
-        &backup_root,
-    )?;
+    // 同步阶段（毫秒级）：先补兜底表再搬 DB 行——此后任何旧 provider
+    // 名都已可解析，文件改写早晚不影响可用性。
+    let provider_tables_added =
+        ensure_codex_ghost_provider_tables(&codex_dir, &move_set, &existing_tables, &target)?;
     let moved_state_rows = move_codex_state_dbs_to_provider(
         &codex_dir,
         &config_text,
@@ -1401,8 +1424,35 @@ pub fn repair_codex_sessions_for_live_config() -> Result<CodexSessionProviderRep
         &target,
         &backup_root,
     )?;
-    let provider_tables_added =
-        ensure_codex_ghost_provider_tables(&codex_dir, &move_set, &existing_tables, &target)?;
+
+    if background_files {
+        // 文件改写移交后台：活跃窗口在后台线程里重算（此刻的判定到
+        // 实际开跑之间活跃集会变）。
+        spawn_codex_session_file_repair(
+            codex_dir,
+            config_text,
+            move_set.clone(),
+            target.clone(),
+            backup_root,
+        );
+        return Ok(CodexSessionProviderRepairOutcome {
+            target_provider_id: Some(target),
+            source_provider_ids: move_set.into_iter().collect(),
+            moved_state_rows,
+            skipped_active_threads: active_thread_ids.len(),
+            provider_tables_added,
+            files_pending: true,
+            ..Default::default()
+        });
+    }
+
+    let file_counts = repair_codex_session_files(
+        &codex_dir,
+        &move_set,
+        &active_thread_ids,
+        &target,
+        &backup_root,
+    )?;
 
     Ok(CodexSessionProviderRepairOutcome {
         target_provider_id: Some(target),
@@ -1412,14 +1462,104 @@ pub fn repair_codex_sessions_for_live_config() -> Result<CodexSessionProviderRep
         skipped_active_threads: file_counts.skipped_active + active_thread_ids.len(),
         skipped_unwritable_files: file_counts.unwritable,
         provider_tables_added,
+        files_pending: false,
         skipped_reason: None,
     })
 }
 
+/// 后台文件改写：FILE_LOCK 拿不到说明已有后台改写在跑（它会覆盖
+/// 当前状态），本轮直接让位；活跃窗口开跑时重算；完成/失败只记日志。
+fn spawn_codex_session_file_repair(
+    codex_dir: PathBuf,
+    config_text: String,
+    move_set: BTreeSet<String>,
+    target: String,
+    backup_root: PathBuf,
+) {
+    let _ = std::thread::Builder::new()
+        .name("codex-session-file-repair".to_string())
+        .spawn(move || {
+            let Ok(_file_guard) = CODEX_SESSION_FILE_REPAIR_LOCK.try_lock() else {
+                log::debug!("codex 会话文件归桶：已有后台改写在跑，本轮让位");
+                return;
+            };
+            let active_thread_ids =
+                codex_state_db_active_thread_ids(&codex_dir, &config_text, &move_set);
+            match repair_codex_session_files(
+                &codex_dir,
+                &move_set,
+                &active_thread_ids,
+                &target,
+                &backup_root,
+            ) {
+                Ok(counts) => {
+                    if counts.rewritten > 0 || counts.unwritable > 0 {
+                        log::info!(
+                            "codex 会话文件后台归桶完成: ->{target} 改写={} 活跃跳过={} 不可改写={}",
+                            counts.rewritten,
+                            counts.skipped_active,
+                            counts.unwritable,
+                        );
+                    }
+                }
+                Err(error) => {
+                    log::warn!("codex 会话文件后台归桶失败: {error}");
+                }
+            }
+        });
+}
+
+/// 各 rollout 文件 session_meta 里记录的 provider 集合：只读每个文件
+/// 第一行（压缩的解首段即可），补 DB 没覆盖到的实态。
+fn codex_rollout_meta_providers(codex_dir: &Path) -> BTreeSet<String> {
+    let mut providers = BTreeSet::new();
+    let mut files = Vec::new();
+    collect_codex_rollout_files(&codex_dir.join("sessions"), &mut files, 0, 8);
+    collect_codex_rollout_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
+    for path in files {
+        if let Some(provider) = codex_rollout_meta_provider(&path) {
+            providers.insert(provider);
+        }
+    }
+    providers
+}
+
+/// 读 rollout 第一行 session_meta 的 model_provider（.zst 只解首段）。
+/// 行上限 1MB —— session_meta 带 base_instructions，几十 KB 量级。
+fn codex_rollout_meta_provider(path: &Path) -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+
+    let file = fs::File::open(path).ok()?;
+    let reader: Box<dyn Read> = if path.to_string_lossy().ends_with(".zst") {
+        match zstd::stream::read::Decoder::new(file) {
+            Ok(decoder) => Box::new(decoder),
+            Err(_) => return None,
+        }
+    } else {
+        Box::new(file)
+    };
+    let mut first_line = String::new();
+    BufReader::with_capacity(64 * 1024, reader.take(1 << 20))
+        .read_line(&mut first_line)
+        .ok()?;
+    if !first_line.contains("session_meta") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(first_line.trim_end()).ok()?;
+    if value.get("type").and_then(Value::as_str) != Some("session_meta") {
+        return None;
+    }
+    value
+        .get("payload")
+        .and_then(|payload| payload.get("model_provider"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
 fn is_codex_builtin_provider_id(id: &str) -> bool {
-    CODEX_BUILTIN_MODEL_PROVIDER_IDS
-        .iter()
-        .any(|builtin| *builtin == id)
+    CODEX_BUILTIN_MODEL_PROVIDER_IDS.contains(&id)
 }
 
 /// live config 当前生效的 provider：profile 选中时取 profile 的
@@ -3436,6 +3576,48 @@ model_provider = "aihubmix"
             .join("backups")
             .join(CODEX_SESSION_PROVIDER_REPAIR_NAME)
             .exists());
+    }
+
+    #[test]
+    #[serial]
+    fn repair_background_variant_defers_files_but_moves_db_and_tables() {
+        let temp = tempdir().unwrap();
+        let codex_dir = temp.path().join("codex");
+        let app_dir = temp.path().join("relaydesk");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let _codex = EnvVarGuard::set("CODEX_HOME", &codex_dir);
+        let _app = EnvVarGuard::set("RELAYDESK_CONFIG_DIR", &app_dir);
+        fs::write(
+            codex_dir.join("config.toml"),
+            "model_provider = \"relaydesk\"\n\n\
+             [model_providers.relaydesk]\n\
+             name = \"RelayDesk\"\n\
+             base_url = \"http://127.0.0.1:15721/v1\"\n\
+             wire_api = \"responses\"\n",
+        )
+        .unwrap();
+        let custom = write_repair_rollout(&codex_dir, "t-custom", "custom", None, 300, false);
+        let db = seed_repair_state_db(&codex_dir, &[("t-custom", "custom", &custom)]);
+
+        // 同步部分：DB 行 + 兜底表当场完成，文件改写标记为后台挂起
+        let outcome = repair_codex_sessions_for_live_config_background_files().unwrap();
+        assert!(outcome.files_pending);
+        assert_eq!(outcome.rewritten_files, 0);
+        assert_eq!(outcome.moved_state_rows, 1);
+        assert_eq!(outcome.provider_tables_added, vec!["custom".to_string()]);
+        assert_eq!(
+            thread_provider_rows(&db),
+            vec![("t-custom".to_string(), "relaydesk".to_string())]
+        );
+
+        // 后台线程随后完成文件归一化（轮询等待，最长 ~5s）
+        for _ in 0..500 {
+            if rollout_meta_provider(&custom) == "relaydesk" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(rollout_meta_provider(&custom), "relaydesk");
     }
 
     #[test]
