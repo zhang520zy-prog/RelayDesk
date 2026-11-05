@@ -1216,141 +1216,6 @@ pub fn codex_auth_has_oauth_login_material(auth: &Value) -> bool {
     })
 }
 
-/// The auth mode Codex resolves for an `auth.json` payload
-/// (`AuthDotJson::resolved_mode`, `codex-rs/login/src/auth/manager.rs`,
-/// 0.153.2): an explicit `auth_mode` wins outright; otherwise presence
-/// decides in this order — `personal_access_token`, `bedrock_api_key`,
-/// `bedrock_access_keys`, `OPENAI_API_KEY` — and everything else is
-/// ChatGPT. Presence is `Option::is_some`, i.e. any non-null value, even an
-/// empty one; the material itself is checked afterwards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CodexResolvedAuthMode {
-    ApiKey,
-    Chatgpt,
-    ChatgptAuthTokens,
-    Headers,
-    AgentIdentity,
-    PersonalAccessToken,
-    BedrockApiKey,
-    BedrockAccessKeys,
-    /// An `auth_mode` string Codex's serde rejects (`rename_all =
-    /// "lowercase"` plus explicit camelCase renames, exact match): the whole
-    /// file fails to load, which Codex reports as signed out.
-    Unrecognized,
-}
-
-fn codex_auth_resolved_mode(auth: &serde_json::Map<String, Value>) -> CodexResolvedAuthMode {
-    let present = |key: &str| auth.get(key).is_some_and(|value| !value.is_null());
-
-    // `auth_mode: null` deserializes to `None` (serde default) and falls
-    // through to the implicit precedence below.
-    if let Some(mode) = auth.get("auth_mode").filter(|value| !value.is_null()) {
-        return match mode.as_str() {
-            Some("apikey") => CodexResolvedAuthMode::ApiKey,
-            Some("chatgpt") => CodexResolvedAuthMode::Chatgpt,
-            Some("chatgptAuthTokens") => CodexResolvedAuthMode::ChatgptAuthTokens,
-            Some("headers") => CodexResolvedAuthMode::Headers,
-            Some("agentIdentity") => CodexResolvedAuthMode::AgentIdentity,
-            Some("personalAccessToken") => CodexResolvedAuthMode::PersonalAccessToken,
-            Some("bedrockApiKey") => CodexResolvedAuthMode::BedrockApiKey,
-            Some("bedrockAccessKeys") => CodexResolvedAuthMode::BedrockAccessKeys,
-            _ => CodexResolvedAuthMode::Unrecognized,
-        };
-    }
-    if present("personal_access_token") {
-        return CodexResolvedAuthMode::PersonalAccessToken;
-    }
-    if present("bedrock_api_key") {
-        return CodexResolvedAuthMode::BedrockApiKey;
-    }
-    if present("bedrock_access_keys") {
-        return CodexResolvedAuthMode::BedrockAccessKeys;
-    }
-    if present("OPENAI_API_KEY") {
-        return CodexResolvedAuthMode::ApiKey;
-    }
-    CodexResolvedAuthMode::Chatgpt
-}
-
-/// True when Codex would load `auth` as a signed-in OpenAI account for a
-/// `requires_openai_auth` provider — the state its login screen and
-/// `ConfiguredModelProvider::account_state` (0.149+) go by. The auth mode is
-/// resolved exactly as Codex does (`codex_auth_resolved_mode`) and only then
-/// is the matching credential checked, so a Bedrock credential outranks a
-/// stale `OPENAI_API_KEY` sitting next to it just as it does in Codex, where
-/// that probe returns `UnsupportedBedrockApiKeyAuth` and fails TUI startup.
-/// Modes Codex cannot load from storage (`headers`, unrecognized) are signed
-/// out. The credential must be non-blank (stricter than Codex's `is_some`,
-/// erring toward "signed out"); metadata such as `last_refresh` never counts.
-pub fn codex_auth_has_openai_account_material(auth: &Value) -> bool {
-    let Some(obj) = auth.as_object() else {
-        return false;
-    };
-
-    let value_present = |value: &Value| match value {
-        Value::Null => false,
-        Value::String(text) => !text.trim().is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-        _ => true,
-    };
-    let has = |key: &str| obj.get(key).is_some_and(value_present);
-
-    match codex_auth_resolved_mode(obj) {
-        CodexResolvedAuthMode::ApiKey => extract_codex_auth_api_key(auth).is_some(),
-        CodexResolvedAuthMode::PersonalAccessToken => has("personal_access_token"),
-        CodexResolvedAuthMode::AgentIdentity => has("agent_identity"),
-        CodexResolvedAuthMode::Chatgpt | CodexResolvedAuthMode::ChatgptAuthTokens => obj
-            .get("tokens")
-            .and_then(Value::as_object)
-            .is_some_and(|tokens| {
-                ["id_token", "access_token", "refresh_token"]
-                    .iter()
-                    .any(|key| tokens.get(*key).is_some_and(value_present))
-            }),
-        CodexResolvedAuthMode::Headers
-        | CodexResolvedAuthMode::BedrockApiKey
-        | CodexResolvedAuthMode::BedrockAccessKeys
-        | CodexResolvedAuthMode::Unrecognized => false,
-    }
-}
-
-/// Where Codex keeps CLI auth, per the top-level `cli_auth_credentials_store`
-/// key (`codex-rs/config/src/types.rs`, serde lowercase; unset = `file`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CodexAuthStoreMode {
-    /// `auth.json` is the only store — the file decides login state.
-    File,
-    /// Keyring only; `auth.json` is never read and is deleted after a save.
-    Keyring,
-    /// Keyring first, `auth.json` as fallback for both load and save.
-    Auto,
-    /// In-process only; nothing on disk is ever a login.
-    Ephemeral,
-    /// Unparsable config or a value Codex would reject.
-    Unknown,
-}
-
-pub(crate) fn codex_config_auth_store_mode(config_text: &str) -> CodexAuthStoreMode {
-    if !config_text.contains("cli_auth_credentials_store") {
-        return CodexAuthStoreMode::File;
-    }
-    let Ok(doc) = config_text.parse::<DocumentMut>() else {
-        return CodexAuthStoreMode::Unknown;
-    };
-    match doc
-        .get("cli_auth_credentials_store")
-        .and_then(|item| item.as_str())
-    {
-        None => CodexAuthStoreMode::File,
-        Some("file") => CodexAuthStoreMode::File,
-        Some("keyring") => CodexAuthStoreMode::Keyring,
-        Some("auto") => CodexAuthStoreMode::Auto,
-        Some("ephemeral") => CodexAuthStoreMode::Ephemeral,
-        Some(_) => CodexAuthStoreMode::Unknown,
-    }
-}
-
 /// True only when the auth carries material Codex itself authenticates with
 /// ahead of the API-key fallback: OAuth tokens or another first-class login
 /// carrier. Unlike `codex_auth_has_oauth_login_material`, pure metadata such
@@ -3946,12 +3811,14 @@ fn plan_codex_live_write(
         // without a key the empty config is passed through as-is.
         other => prepare_codex_provider_live_config(auth, other.unwrap_or(""))?,
     };
-    // After injection, so the stamp sees the final credential shape. Only
-    // this direct-switch plan stamps: the takeover subsystem preserves the
-    // login unconditionally and keeps its existing config shapes.
+    // After injection, so the stamp sees the final credential shape.
+    // 第三方线路恒 false（magpie 同行为）：上游不需要 OpenAI 账号，
+    // bearer 占位符就是全部请求凭据；盖 true 会让客户端在官方登录
+    // 过期/退出后弹官方登录屏。preserve_official_login 只决定
+    // auth.json 去留，不再参与盖章（见 remove_auth_file）。
     let live_config = align_codex_requires_openai_auth_with_login_preservation(
         &live_config,
-        preserve_official_login,
+        false,
     )?;
 
     Ok(CodexLiveWritePlan {
@@ -5879,15 +5746,15 @@ base_url = "https://bedrock.example/v1"
     }
 
     #[test]
-    fn third_party_plan_stamps_requires_openai_auth_to_match_preservation() {
+    fn third_party_plan_always_stamps_requires_openai_auth_false() {
         // Presets and the custom template shipped `requires_openai_auth =
         // true` from the pre-0.149 era (auth.json carried the third-party
         // key back then). On 0.149 the injected bearer decides request auth
-        // either way, but the flag drives the login UX: true with auth.json
-        // deleted (preservation off) traps the TUI in the login screen,
-        // false next to a preserved login hides the official account and
-        // lets its tokens go stale. The plan overrides the stored value
-        // with the preservation setting.
+        // either way, and the flag only drives the login gate: a relay lane
+        // never needs the OpenAI account, so the plan stamps false
+        // unconditionally (magpie parity). True with a stale/preserved-but-
+        // dead login traps the client in the official login screen.
+        // preserve_official_login still decides auth.json removal below.
         let auth = json!({"OPENAI_API_KEY": "sk-test"});
         let stale_true = "model_provider = \"relay\"\n\n[model_providers.relay]\nname = \"Relay\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n";
 
@@ -5909,21 +5776,20 @@ base_url = "https://bedrock.example/v1"
             .expect("third-party plan with preservation on");
         let on_text = on.config_text.expect("plan carries config");
         assert!(
-            on_text.contains("requires_openai_auth = true"),
-            "preservation on must keep/stamp the flag true; got:\n{on_text}"
+            on_text.contains("requires_openai_auth = false")
+                && !on_text.contains("requires_openai_auth = true"),
+            "relay lanes stamp false under preservation too; got:\n{on_text}"
         );
         assert!(!on.remove_auth_file, "preservation on keeps auth.json");
 
-        // A card that never carried the flag gets it stamped too — the
-        // preserved login stays visible to Codex (account state + token
-        // refresh) only through requires_openai_auth = true.
+        // A flagless card gets stamped false as well.
         let flagless = "model_provider = \"relay\"\n\n[model_providers.relay]\nname = \"Relay\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\n";
         let on_flagless = plan_codex_live_write(None, &auth, Some(flagless), true)
             .expect("third-party plan for a flagless card");
         let on_flagless_text = on_flagless.config_text.expect("plan carries config");
         assert!(
-            on_flagless_text.contains("requires_openai_auth = true"),
-            "preservation on must stamp flagless cards; got:\n{on_flagless_text}"
+            on_flagless_text.contains("requires_openai_auth = false"),
+            "flagless cards get stamped false; got:\n{on_flagless_text}"
         );
     }
 
@@ -5956,121 +5822,6 @@ base_url = "https://bedrock.example/v1"
         assert!(
             text.contains("requires_openai_auth = false"),
             "env_key cards must be stamped like bearer cards; got:\n{text}"
-        );
-    }
-
-    #[test]
-    fn openai_account_material_mirrors_codex_account_probe() {
-        assert!(codex_auth_has_openai_account_material(&json!({
-            "OPENAI_API_KEY": "sk-test"
-        })));
-        assert!(codex_auth_has_openai_account_material(&json!({
-            "auth_mode": "chatgpt",
-            "tokens": { "access_token": "acc" }
-        })));
-        assert!(codex_auth_has_openai_account_material(&json!({
-            "personal_access_token": "pat"
-        })));
-        // Bedrock credentials make account_state() fail on a
-        // requires_openai_auth provider, so they must not count as a login.
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "bedrock_api_key": "bedrock"
-        })));
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "last_refresh": "2026-09-01T00:00:00Z",
-            "tokens": { "account_id": "acct" }
-        })));
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "OPENAI_API_KEY": "   "
-        })));
-
-        // Precedence mirrors AuthDotJson::resolved_mode: an implicit Bedrock
-        // credential outranks a leftover OPENAI_API_KEY, so the pair is still
-        // Bedrock and must not be promoted to an OpenAI login.
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "OPENAI_API_KEY": "sk-stale",
-            "bedrock_api_key": "bedrock"
-        })));
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "OPENAI_API_KEY": "sk-stale",
-            "bedrock_access_keys": { "access_key_id": "a", "secret_access_key": "s" }
-        })));
-        // An explicit auth_mode wins outright, in both directions.
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "auth_mode": "bedrockApiKey",
-            "OPENAI_API_KEY": "sk-stale",
-            "bedrock_api_key": "bedrock"
-        })));
-        assert!(codex_auth_has_openai_account_material(&json!({
-            "auth_mode": "apikey",
-            "OPENAI_API_KEY": "sk-live",
-            "bedrock_api_key": "bedrock"
-        })));
-        // personal_access_token outranks the API key even when blank: Codex
-        // then attempts PAT auth with nothing and ends up signed out.
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "personal_access_token": "",
-            "OPENAI_API_KEY": "sk-live"
-        })));
-        // agent_identity only counts under an explicit mode; implicitly the
-        // payload resolves to ChatGPT, which has no tokens here.
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "agent_identity": "jwt"
-        })));
-        assert!(codex_auth_has_openai_account_material(&json!({
-            "auth_mode": "agentIdentity",
-            "agent_identity": "jwt"
-        })));
-        // `auth_mode: null` is absent to serde; a string it rejects fails the
-        // whole load (exact-match, so casing matters); headers auth cannot be
-        // loaded from storage at all.
-        assert!(codex_auth_has_openai_account_material(&json!({
-            "auth_mode": null,
-            "OPENAI_API_KEY": "sk-live"
-        })));
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "auth_mode": "ApiKey",
-            "OPENAI_API_KEY": "sk-live"
-        })));
-        assert!(!codex_auth_has_openai_account_material(&json!({
-            "auth_mode": "headers",
-            "OPENAI_API_KEY": "sk-live"
-        })));
-    }
-
-    #[test]
-    fn auth_store_mode_reads_top_level_cli_auth_credentials_store() {
-        assert_eq!(
-            codex_config_auth_store_mode("model = \"gpt-5\"\n"),
-            CodexAuthStoreMode::File
-        );
-        assert_eq!(
-            codex_config_auth_store_mode("cli_auth_credentials_store = \"file\"\n"),
-            CodexAuthStoreMode::File
-        );
-        assert_eq!(
-            codex_config_auth_store_mode("cli_auth_credentials_store = \"keyring\"\n"),
-            CodexAuthStoreMode::Keyring
-        );
-        assert_eq!(
-            codex_config_auth_store_mode("cli_auth_credentials_store = \"auto\"\n"),
-            CodexAuthStoreMode::Auto
-        );
-        assert_eq!(
-            codex_config_auth_store_mode("cli_auth_credentials_store = \"ephemeral\"\n"),
-            CodexAuthStoreMode::Ephemeral
-        );
-        // Codex's serde is lowercase-only; anything else fails its load.
-        assert_eq!(
-            codex_config_auth_store_mode("cli_auth_credentials_store = \"Keyring\"\n"),
-            CodexAuthStoreMode::Unknown
-        );
-        // Only the top-level key counts.
-        assert_eq!(
-            codex_config_auth_store_mode(
-                "[model_providers.x]\ncli_auth_credentials_store = \"keyring\"\n"
-            ),
-            CodexAuthStoreMode::File
         );
     }
 

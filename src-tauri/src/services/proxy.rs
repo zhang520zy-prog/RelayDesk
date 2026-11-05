@@ -3750,53 +3750,6 @@ impl ProxyService {
         auth.get("OPENAI_API_KEY").and_then(|v| v.as_str()) == Some(PROXY_TOKEN_PLACEHOLDER)
     }
 
-    /// The login state Codex will observe for `config_text`, as far as
-    /// relaydesk can tell without touching the keyring: `Some(true)` signed
-    /// in, `Some(false)` signed out, `None` undecidable. Which store Codex
-    /// reads is decided first (`cli_auth_credentials_store`), and
-    /// `auth.json` is only opened for the one mode that reads it:
-    /// - `file` (the default): the file decides — see
-    ///   `codex_auth_file_has_login`;
-    /// - `ephemeral`: every process starts signed out, whatever is on disk;
-    /// - `keyring`: Codex never opens the file (and deletes it after saving
-    ///   to the keyring), so the file says nothing — undecidable;
-    /// - `auto` (`AutoAuthStorage::load`): the keyring wins whenever it holds
-    ///   anything and the file is only a fallback, so even a login in the
-    ///   file cannot be ranked without reading the keyring — undecidable;
-    /// - anything Codex would reject: undecidable.
-    fn codex_live_login_state(config_text: &str) -> Option<bool> {
-        use crate::codex_config::CodexAuthStoreMode;
-
-        match crate::codex_config::codex_config_auth_store_mode(config_text) {
-            CodexAuthStoreMode::File => Some(Self::codex_auth_file_has_login()),
-            CodexAuthStoreMode::Ephemeral => Some(false),
-            CodexAuthStoreMode::Keyring
-            | CodexAuthStoreMode::Auto
-            | CodexAuthStoreMode::Unknown => None,
-        }
-    }
-
-    /// Whether the live `auth.json` holds a login Codex's file store would
-    /// load. The takeover placeholder is not a login, and neither are
-    /// Bedrock credentials or leftover metadata
-    /// (`codex_auth_has_openai_account_material`). A file that is missing,
-    /// unreadable or unparsable is "no stored auth" to Codex as well
-    /// (`FileAuthStorage::load` fails and `AuthManager::load_auth` swallows
-    /// it with `.ok()`), so it means signed out here and must never fail the
-    /// takeover write.
-    fn codex_auth_file_has_login() -> bool {
-        let auth = match CodexAuthFileSnapshot::capture().and_then(|snapshot| snapshot.value()) {
-            Ok(Some(auth)) => auth,
-            Ok(None) => return false,
-            Err(error) => {
-                log::warn!("Codex auth.json 不可读，按未登录处理: {error}");
-                return false;
-            }
-        };
-        !Self::codex_auth_has_proxy_placeholder(&auth)
-            && crate::codex_config::codex_auth_has_openai_account_material(&auth)
-    }
-
     fn write_codex_takeover_live_for_provider(
         &self,
         config: &Value,
@@ -3873,22 +3826,21 @@ impl ProxyService {
                 // the neutralized `false` (`neutralize_codex_proxy_oauth_fallback`)
                 // because the official login is never their credential, and
                 // a login on disk must not raise it back to `true`.
-                let proxy_injected_oauth =
-                    provider.is_some_and(Provider::uses_proxy_injected_oauth);
-                let live_login_state = if proxy_injected_oauth {
-                    None
+                // 中继线路恒 false（magpie 同行为）：requires_openai_auth
+                // 决定的是客户端要不要弹官方登录屏——磁盘上残留的过期
+                // ChatGPT 登录会被观察成"已登录"→盖 true→探测失败→弹屏。
+                // bearer 占位符本身已是全部请求凭据，盖 false 不影响请求
+                // 认证，auth.json 也保持不动（登录会话仍然保留）。
+                // Proxy-injected OAuth 卡（xai_oauth/copilot）照旧不动——
+                // 它们的中立化由 neutralize_codex_proxy_oauth_fallback 负责。
+                if provider.is_some_and(Provider::uses_proxy_injected_oauth) {
+                    injected
                 } else {
-                    Self::codex_live_login_state(&injected)
-                };
-                match live_login_state {
-                    Some(live_has_login) => {
-                        crate::codex_config::align_codex_requires_openai_auth_with_login_preservation(
-                            &injected,
-                            live_has_login,
-                        )
-                        .map_err(|e| format!("写入 Codex 配置失败: {e}"))?
-                    }
-                    None => injected,
+                    crate::codex_config::align_codex_requires_openai_auth_with_login_preservation(
+                        &injected,
+                        false,
+                    )
+                    .map_err(|e| format!("写入 Codex 配置失败: {e}"))?
                 }
             };
             crate::codex_config::write_codex_live_config_atomic(Some(&live_config))
@@ -6689,7 +6641,7 @@ requires_openai_auth = true
 
     #[test]
     #[serial]
-    fn codex_takeover_stamps_requires_openai_auth_true_when_login_present() {
+    fn codex_takeover_stamps_requires_openai_auth_false_even_with_login_present() {
         let _home = TempHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
@@ -6713,9 +6665,10 @@ model = "gpt-5-codex"
         )
         .expect("seed live OAuth auth");
 
-        // The card omits the flag: with a login on disk it is stamped true so
-        // Codex keeps showing the account and refreshing the preserved tokens
-        // (the placeholder bearer token still short-circuits request auth).
+        // The card omits the flag: relay lanes stamp false unconditionally —
+        // the placeholder bearer is the whole request credential, and a
+        // true flag would trap the client in the official login screen when
+        // the preserved session dies. auth.json itself is untouched.
         let mut provider = Provider::with_id(
             "kimi".to_string(),
             "Kimi".to_string(),
@@ -6748,8 +6701,8 @@ wire_api = "responses"
         let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
             .expect("read live config");
         assert!(
-            live_config.contains("requires_openai_auth = true"),
-            "login on disk: the flag must be stamped true; got:\n{live_config}"
+            live_config.contains("requires_openai_auth = false"),
+            "relay lane: the flag must be stamped false even with a login; got:\n{live_config}"
         );
         assert!(live_config.contains(&format!(
             "experimental_bearer_token = \"{PROXY_TOKEN_PLACEHOLDER}\""
@@ -6833,7 +6786,7 @@ wire_api = "responses"
 
     #[test]
     #[serial]
-    fn codex_takeover_keeps_stored_flag_when_auth_store_is_keyring_backed() {
+    fn codex_takeover_stamps_flag_false_when_auth_store_is_keyring_backed() {
         let _home = TempHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
@@ -6882,8 +6835,8 @@ requires_openai_auth = true
             let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
                 .expect("read live config");
             assert!(
-                live_config.contains("requires_openai_auth = true"),
-                "store mode {mode}: stored flag must be left alone; got:\n{live_config}"
+                live_config.contains("requires_openai_auth = false"),
+                "store mode {mode}: relay lanes stamp false regardless of store; got:\n{live_config}"
             );
             assert!(
                 live_config.contains(&format!("cli_auth_credentials_store = \"{mode}\"")),
@@ -7051,15 +7004,17 @@ requires_openai_auth = false
         // stored auth"; in no case may it fail the takeover write.
         std::fs::write(&auth_path, "{").expect("seed corrupt auth.json");
 
-        // (store line, expected flag after projection)
+        // (store line, expected flag after projection) — relay lanes stamp
+        // false for every store mode; the corrupt file is irrelevant to the
+        // flag but must not fail the write.
         let cases = [
             (
                 "cli_auth_credentials_store = \"keyring\"\n",
-                "requires_openai_auth = true",
+                "requires_openai_auth = false",
             ),
             (
                 "cli_auth_credentials_store = \"auto\"\n",
-                "requires_openai_auth = true",
+                "requires_openai_auth = false",
             ),
             (
                 "cli_auth_credentials_store = \"ephemeral\"\n",

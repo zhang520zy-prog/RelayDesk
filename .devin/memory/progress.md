@@ -394,3 +394,16 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   codex-auto-review 来自 rd/ 别名的按设计解析（forwarder ~2040）。RestKey.model=客户端
   模型=上游模型，归因正确。已知边缘：rd/ 请求按别名而非解析后模型归因（影响小）
 - 偏差挂账：重建慢启动计数只用 90s 绝对阈值（无最快参照）；探测体仅 codex/claude 两种
+
+## 2026-11-05 14:45 — 桌面端官方登录屏根因修复：中继恒 requires_openai_auth=false
+- 症状：Codex 桌面端弹"登录 ChatGPT"；用户证实 magpie 写入后登出也不弹（配置驱动）
+- 根因（一手证据）：
+  - codex 登录屏由 requires_openai_auth flag + 账号探测决定，与 bearer 无关
+  - RelayDesk 接管盖章逻辑"观察磁盘登录态"：auth.json 残留过期 chatgpt 令牌 →
+    误判已登录 → 盖 true → app 探测死会话 → 弹屏。keyring/auto 不可判定时也原样留 true
+  - magpie codex-portable.json 显示 14:20:55 做过 ~/.codex home 切换（.codex (left) 谱系）
+- 修复：中继（PROXY_MANAGED 占位）恒盖 false；preserve_official_login 只管
+  auth.json 去留不再参与盖章；proxy_injected_oauth 卡照旧不动；
+  codex_live_login_state/codex_auth_file_has_login/CodexAuthStoreMode 等死代码删除
+- 验证：lib 3100/0 败（3 个旧语义测试改写）；live config.toml 实测 flag=false
+- 待验证：用户重开桌面端应直接进会话不弹登录（auth.json 官方令牌保留未删）
