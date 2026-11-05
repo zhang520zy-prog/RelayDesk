@@ -175,11 +175,12 @@ export function LoginPage({
                 return (
                   <span
                     key={id}
+                    className={`rd-login-tool-ball rd-login-tool-${id}`}
                     title={vendor.name}
                     role="img"
                     aria-label={vendor.name}
                   >
-                    <VendorIcon size={20} />
+                    <VendorIcon size={19} color="#fff" />
                   </span>
                 );
               },
