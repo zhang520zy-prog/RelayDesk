@@ -516,3 +516,19 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   expand 打戳归因/转发桩验证 body.model 改写+attempt_record 记对
 - 验证：lib 3123/0 败、clippy 基线 14、tsc、vitest 233/19、fmt
 - 下一步：T1 模型强弱/便宜判断（§3.2 RelayModelInfo 有效输出价+tags）
+
+## T1 完成（§3.2 模型强弱/便宜判断）— 待提交
+- 新模块 services/model_strength.rs（对齐 magpie
+  internal/provider/grouptemplate.go 的 strongest/cheapest/sizeOf）：
+  - RatedModel{id, eff_out, tags, released} 排序视图；
+    rate_relay_model: 有效输出价 = model_ratio × completion_ratio
+    × group_ratio（缺省乘子按 1，model_ratio 缺失=无价）
+  - classify(): strong=有效价降序（无价沉底）→非小名→新发布→id；
+    cheap=有效价≤最强价 1/4（有价）∪ 小名模型（无价兜底，强模型
+    自身小名时不充数）；vision/reasoning=tags 集合
+  - size_of() 整词切分（gemini 不误判 mini；Nb 规则 ≤72b small
+    /≤15b tiny）；is_chat_model 非对话词过滤（embed/tts/image…）
+  - 无调用方，模块级 allow(dead_code)，T3 模板装配时接线
+- 测试 5 个全绿：有效价排序/无价兜底/词切分/非对话过滤/倍率换算
+- clippy 15（含预存量 forwarder.rs:4170 identical_blocks，非本次引入）
+- 下一步：T2 规则引擎（§3.3：压缩/图片/推理强度/上下文，一轮内保持）
