@@ -433,3 +433,23 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   guard 收紧为仅 CODEX_HOME/settings-override/tempdir 判定。附带发现另有
   测试在 15:02 写真实 config.toml（非本次引入的隔离问题，待查）
 - 验证：lib 3106/0 败；真机终态=设计产物（会话已全部可见）
+
+## 2026-11-05 15:45 — 会话修复两段化（启动路径不再被 880MB 文件改写卡住）
+- 问题：用户报告桌面端开会话后近 2 分钟"后台在切换"。证据：beta 日志
+  14:59:26 归桶日志（DB行=115 文件=0 不可改写=9）；~/.codex/sessions
+  约 880MB、106 个 .jsonl.zst——同步文件改写在 Live 写入路径内
+- 修法（对齐 magpie RelabelCodexThreads/putThreadTables 的快慢分层）：
+  - repair_codex_sessions_inner(background_files) 两段化：
+    同步段=兜底表+DB 行（毫秒级，做完会话即可见可恢复）；
+    后台段=rollout 文件 meta 改写（纯归一化，spawn 线程 + FILE_LOCK
+    try_lock 让位，活跃窗口开跑时重算，结果只记日志）
+  - move_set 扩到 rollout 文件首行 meta 的 provider（补 DB 没覆盖的
+    实态，堵"压缩包仍写第三个名字"的释放接管漏洞）
+  - 服务层三处调用点全部切 _background_files 变体；同步版 #[cfg(test)]
+    仅测试用；outcome 加 files_pending
+- 测试：新增 repair_background_variant_defers_files_but_moves_db_and_tables
+  （断言 files_pending/DB已搬/兜底表已写/后台最终改写文件）
+- 验证：lib 3107/0 败；clippy 回到基线 14（清掉我引入的 2 个）；
+  f0edb4c0 已提交；beta 15:40 重启新二进制、15721 监听、接管恢复
+- 待验证：用户开桌面端应零等待——会话经 DB+兜底表已可见，文件改写
+  在用户无感的后台完成

@@ -605,50 +605,86 @@ impl RelayClient {
     /// 任一端独有的分组都保留，避免应用端分组少于网页端。
     pub async fn groups(&self) -> Result<Vec<RelayGroup>, AppError> {
         let mut merged: HashMap<String, RelayGroup> = HashMap::new();
+        // 两路来源各自降级容忍，但 auth 错误要留证：合并为空时优先上抛
+        // 401/403 而不是 sync_failed —— 否则 session-cookie 会话的
+        // refresh_pending 自动救活链在吞错处断掉，用户只剩"请重试"。
+        let mut auth_error = None;
+        let is_auth = |error: &AppError| {
+            matches!(
+                error,
+                AppError::HttpStatus {
+                    status: 401 | 403,
+                    ..
+                }
+            )
+        };
 
-        if let Ok(data) = self.get("/api/user/self/groups").await {
-            if let Some(map) = data.as_object() {
-                for (name, value) in map {
-                    // 兼容 {name: {ratio, desc}} 与 {name: 0.85} 两种形态
-                    let ratio = value
-                        .as_f64()
-                        .or_else(|| extract_f64(value, &["ratio", "group_ratio", "rate"]))
-                        .or_else(|| {
-                            value
-                                .get("ratio")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<f64>().ok())
-                        });
-                    let desc = extract_str(value, &["desc", "description"]);
-                    merged.insert(
-                        name.clone(),
-                        RelayGroup {
-                            name: name.clone(),
-                            ratio,
-                            desc,
-                        },
-                    );
+        match self.get("/api/user/self/groups").await {
+            Ok(data) => {
+                if let Some(map) = data.as_object() {
+                    for (name, value) in map {
+                        // 兼容 {name: {ratio, desc}} 与 {name: 0.85} 两种形态
+                        let ratio = value
+                            .as_f64()
+                            .or_else(|| extract_f64(value, &["ratio", "group_ratio", "rate"]))
+                            .or_else(|| {
+                                value
+                                    .get("ratio")
+                                    .and_then(|v| v.as_str())
+                                    .and_then(|s| s.parse::<f64>().ok())
+                            });
+                        let desc = extract_str(value, &["desc", "description"]);
+                        merged.insert(
+                            name.clone(),
+                            RelayGroup {
+                                name: name.clone(),
+                                ratio,
+                                desc,
+                            },
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                if is_auth(&error) {
+                    auth_error = Some(error);
+                } else {
+                    log::debug!("relay groups: self/groups 降级跳过: {error}");
                 }
             }
         }
 
-        if let Ok(bundle) = self.pricing_bundle().await {
-            for (name, desc) in &bundle.usable_group {
-                let entry = merged.entry(name.clone()).or_insert_with(|| RelayGroup {
-                    name: name.clone(),
-                    ratio: None,
-                    desc: None,
-                });
-                if entry.ratio.is_none() {
-                    entry.ratio = bundle.group_ratio.get(name).copied();
+        match self.pricing_bundle().await {
+            Ok(bundle) => {
+                for (name, desc) in &bundle.usable_group {
+                    let entry = merged.entry(name.clone()).or_insert_with(|| RelayGroup {
+                        name: name.clone(),
+                        ratio: None,
+                        desc: None,
+                    });
+                    if entry.ratio.is_none() {
+                        entry.ratio = bundle.group_ratio.get(name).copied();
+                    }
+                    if entry.desc.is_none() && !desc.is_empty() {
+                        entry.desc = Some(desc.clone());
+                    }
                 }
-                if entry.desc.is_none() && !desc.is_empty() {
-                    entry.desc = Some(desc.clone());
+            }
+            Err(error) => {
+                if is_auth(&error) {
+                    if auth_error.is_none() {
+                        auth_error = Some(error);
+                    }
+                } else {
+                    log::debug!("relay groups: pricing usable_group 降级跳过: {error}");
                 }
             }
         }
 
         if merged.is_empty() {
+            if let Some(error) = auth_error {
+                return Err(error);
+            }
             return Err(AppError::Message("relay.sync_failed".to_string()));
         }
         let mut groups: Vec<RelayGroup> = merged.into_values().collect();
@@ -1189,5 +1225,64 @@ mod tests {
             RelayClient::merge_cookie_header("", &set),
             "session=rotated-id; csrf=fresh"
         );
+    }
+
+    async fn groups_fixture(
+        self_groups_status: axum::http::StatusCode,
+        pricing_status: axum::http::StatusCode,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route("/api/user/self/groups", get(move || async move {
+                (
+                    self_groups_status,
+                    Json(json!({"success":true,"data":{"vip":{"ratio":1.0}}})),
+                )
+            }))
+            .route("/api/pricing", get(move || async move {
+                (
+                    pricing_status,
+                    Json(json!({"success":true,"usable_group":{"pro":"desc"},"group_ratio":{"pro":0.5},"data":[]})),
+                )
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (base, server)
+    }
+
+    #[tokio::test]
+    async fn groups_propagates_auth_error_instead_of_generic_sync_failed() {
+        let (base, _server) = groups_fixture(
+            axum::http::StatusCode::UNAUTHORIZED,
+            axum::http::StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        let client = RelayClient::new(&base, "dead-token");
+        let error = client.groups().await.unwrap_err();
+        // 401 必须原样上抛，服务层据此走 refresh_pending/session_expired
+        // 判死救活；吞成 sync_failed 会把死会话伪装成可重试故障
+        assert!(matches!(
+            error,
+            AppError::HttpStatus {
+                status: 401 | 403,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn groups_keeps_pricing_fallback_when_self_groups_fails() {
+        let (base, _server) = groups_fixture(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            axum::http::StatusCode::OK,
+        )
+        .await;
+        let client = RelayClient::new(&base, "token");
+        let groups = client.groups().await.unwrap();
+        // self/groups 5xx 降级后，pricing usable_group 仍应兜底出列表
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "pro");
     }
 }
