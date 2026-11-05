@@ -14,7 +14,11 @@ import { useTranslation } from "react-i18next";
 import { version } from "../../../package.json";
 import { Brand } from "../layout/Brand";
 import { Titlebar } from "../layout/Titlebar";
-import { TOOL_VENDORS } from "../environment/toolIcons";
+import { GrokIcon, TOOL_VENDORS } from "../environment/toolIcons";
+import claudeIconUrl from "../../assets/agent-icons/claude.png";
+import chatgptIconUrl from "../../assets/agent-icons/chatgpt.png";
+import geminiIconUrl from "../../assets/agent-icons/gemini.png";
+import devinIconUrl from "../../assets/agent-icons/devin.png";
 import { Action, Field } from "../ui";
 import { useTheme } from "@/components/theme-provider";
 import type { RelaySavedLogin } from "@/lib/api/relay";
@@ -168,23 +172,32 @@ export function LoginPage({
           </h2>
           <p>{t("loginSubtitle")}</p>
           <div className="rd-login-tools" aria-label={t("loginTools")}>
-            {(["claude", "codex", "gemini", "grok", "devin"] as const).map(
-              (id) => {
-                const vendor = TOOL_VENDORS[id];
-                const VendorIcon = vendor.Icon;
-                return (
-                  <span
-                    key={id}
-                    className={`rd-login-tool-ball rd-login-tool-${id}`}
-                    title={vendor.name}
-                    role="img"
-                    aria-label={vendor.name}
-                  >
-                    <VendorIcon size={19} color="#fff" />
-                  </span>
-                );
-              },
-            )}
+            {(
+              [
+                ["claude", claudeIconUrl],
+                ["codex", chatgptIconUrl],
+                ["gemini", geminiIconUrl],
+                ["grok", null],
+                ["devin", devinIconUrl],
+              ] as const
+            ).map(([id, iconUrl]) => {
+              const vendor = TOOL_VENDORS[id];
+              return (
+                <span
+                  key={id}
+                  className={`rd-login-tool-ball${iconUrl ? "" : " rd-login-tool-fallback"}`}
+                  title={vendor.name}
+                  role="img"
+                  aria-label={vendor.name}
+                >
+                  {iconUrl ? (
+                    <img src={iconUrl} alt="" draggable={false} />
+                  ) : (
+                    <GrokIcon size={22} />
+                  )}
+                </span>
+              );
+            })}
           </div>
           <div className="rd-login-benefit">
             <Check size={16} />

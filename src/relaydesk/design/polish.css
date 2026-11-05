@@ -637,64 +637,29 @@ code {
   gap: 12px;
   margin-top: 24px;
 }
-/* 品牌色球体：径向高光 + 各家本色底 + 白色 glyph；不随登录页底色 */
+/* macOS 应用原图标：PNG 自带 squircle 形状原样呈现，不再套底色/裁形；
+   Grok 未装应用时用白底黑标仿一颗 app icon */
 .rd-login-tool-ball {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  width: 42px;
+  height: 42px;
   animation: rd-login-drift-a 3.6s ease-in-out infinite;
   will-change: transform;
 }
-.rd-login-tool-claude {
-  background:
-    radial-gradient(
-      circle at 32% 26%,
-      rgba(255, 255, 255, 0.32),
-      rgba(255, 255, 255, 0) 44%
-    ),
-    #d97757;
+.rd-login-tool-ball img {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.3));
 }
-.rd-login-tool-codex {
-  background:
-    radial-gradient(
-      circle at 32% 26%,
-      rgba(255, 255, 255, 0.32),
-      rgba(255, 255, 255, 0) 44%
-    ),
-    #10a37f;
-}
-.rd-login-tool-gemini {
-  background:
-    radial-gradient(
-      circle at 32% 26%,
-      rgba(255, 255, 255, 0.32),
-      rgba(255, 255, 255, 0) 44%
-    ),
-    linear-gradient(155deg, #58a0fb, #3186ff 55%, #6d5ce7);
-}
-.rd-login-tool-grok {
-  background:
-    radial-gradient(
-      circle at 32% 26%,
-      rgba(255, 255, 255, 0.26),
-      rgba(255, 255, 255, 0) 44%
-    ),
-    #000;
-}
-.rd-login-tool-devin {
-  background:
-    radial-gradient(
-      circle at 32% 26%,
-      rgba(255, 255, 255, 0.28),
-      rgba(255, 255, 255, 0) 44%
-    ),
-    #23252d;
+.rd-login-tool-fallback {
+  background: #fff;
+  color: #0a0a0a;
+  border-radius: 11px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
 }
 /* 五个图标各自错开轨迹/节奏/相位，同一水平线上不规则上下左右跳动 */
 .rd-login-tools span:nth-child(2) {
