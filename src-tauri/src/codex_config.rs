@@ -3816,10 +3816,8 @@ fn plan_codex_live_write(
     // bearer 占位符就是全部请求凭据；盖 true 会让客户端在官方登录
     // 过期/退出后弹官方登录屏。preserve_official_login 只决定
     // auth.json 去留，不再参与盖章（见 remove_auth_file）。
-    let live_config = align_codex_requires_openai_auth_with_login_preservation(
-        &live_config,
-        false,
-    )?;
+    let live_config =
+        align_codex_requires_openai_auth_with_login_preservation(&live_config, false)?;
 
     Ok(CodexLiveWritePlan {
         write_full_auth: false,

@@ -407,3 +407,29 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   codex_live_login_state/codex_auth_file_has_login/CodexAuthStoreMode 等死代码删除
 - 验证：lib 3100/0 败（3 个旧语义测试改写）；live config.toml 实测 flag=false
 - 待验证：用户重开桌面端应直接进会话不弹登录（auth.json 官方令牌保留未删）
+
+## 2026-11-05 15:20 — Codex 会话归桶持续修复（magpie codex_provider.go 对齐）
+- 问题：provider 名随接管/切换变更后，历史会话（custom/magpie 等桶）在桌面端
+  既不可见也无法恢复；magpie 有自动修复，我们没有（一次性迁移只认预置名单）
+- 一手证据：~/.codex/state_5.sqlite threads 表 custom×115 + relaydesk×1；
+  session_meta.payload.model_provider 记录桶名；magpie internal/sessions/
+  codex_provider.go + agent/codex.go bringOver/bringBack/putThreadTables
+- 实现：codex_history_migration.rs 新增 repair_codex_sessions_for_live_config
+  - move_set = DB threads 里"非内建且无 [model_providers.<id>] 表"的 provider
+    （失锚判定）；内建 openai 不动（并入中继桶是统一会话开关的用户显式选择）
+  - 字节级原位替换 meta 值（RawValue 指针差定位），行长保持：短补空格、
+    paginated 不可变长→整文件跳过；.jsonl.zst 解压改写再压回；mtime 写回
+  - 60s 活跃窗口：文件 mtime 或 threads.rollout_path 新于窗口→线程整体跳过
+  - 兜底表（magpie putThreadTables）：move_set 每个无表 id 复制当前 provider
+    表写一张（指向当前上游），搬不动的残留按 id 恢复仍可解析
+  - 备份 → ~/.relaydesk/backups/codex-session-provider-repair-v1/
+- 接线：write_codex_takeover_live_for_provider（包装 inner）、
+  write_codex_live_verbatim_with_auth_guard（verbatim+restore 终端）、
+  services/config.rs + provider/live.rs 两处 direct-apply；全部尽力而为不阻塞
+- 测试：6 个新测试（搬移/openai不动/有表不动/paginated/活跃/zst/释放回迁）
+- 事故记录：首轮 lib 全量跑时 guard 过宽（RELAYDESK_TEST_HOME 误作 codex
+  重定向），修复被某测试在真机触发——结果恰好符合预期：116 线程全部搬入
+  relaydesk（含 .zst 压缩会话），mtime 保留；备份落入已删 tempdir 损失。
+  guard 收紧为仅 CODEX_HOME/settings-override/tempdir 判定。附带发现另有
+  测试在 15:02 写真实 config.toml（非本次引入的隔离问题，待查）
+- 验证：lib 3106/0 败；真机终态=设计产物（会话已全部可见）

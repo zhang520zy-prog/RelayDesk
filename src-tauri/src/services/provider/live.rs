@@ -1320,6 +1320,11 @@ pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Re
                 config_str,
                 profile,
             )?;
+            if let Err(error) =
+                crate::codex_history_migration::repair_codex_sessions_for_live_config()
+            {
+                log::warn!("codex 会话归桶修复失败（不影响供应商切换）: {error}");
+            }
             if let Some(account_id) = provider
                 .meta
                 .as_ref()

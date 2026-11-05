@@ -1277,6 +1277,636 @@ fn relative_backup_path(path: &Path, root: &Path) -> PathBuf {
     PathBuf::from("external").join(format!("{hash:016x}-{file_name}"))
 }
 
+// ===== 持续会话归桶修复（Live 配置写入后触发）=====
+
+/// Codex 只列出当前 `model_provider` 名下的会话（app-server thread/list、TUI
+/// resume 选择器），按 id 恢复会话时还要能解析 meta 里记录的 provider。接管
+/// 或供应商切换换掉 config.toml 的 provider 后，历史会话记的旧 provider 若
+/// 在新配置里无法解析（非内建、也没有 `[model_providers.<id>]` 表），会话
+/// 既从列表消失也无法恢复 —— 例如第三方工具写的 "custom"、"magpie" 桶。
+/// 这里把这类"失锚"会话搬到当前生效的 provider：改写 rollout 的
+/// session_meta 与 state DB 的 threads 行；对搬不动的残留（压缩包内分页
+/// 会话、正在活跃的文件）再补一张指向当前上游的 provider 表兜底，保证按
+/// id 恢复也能解析。与一次性存量迁移不同：本函数由 Live 写入动作触发、
+/// 幂等可重跑，源集合来自会话数据实态而非预置名单。内建 provider
+/// （openai 等）不动 —— 官方会话是否并入中继桶是"统一会话"开关的用户
+/// 显式选择，不在此代决。
+
+/// 串行化归桶修复：接管写入与恢复写入可能毫秒级先后触发，同批文件与
+/// state DB 不应被两个修复交叉改写。
+static CODEX_SESSION_REPAIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const CODEX_SESSION_PROVIDER_REPAIR_NAME: &str = "codex-session-provider-repair-v1";
+
+/// 会话文件最近被写入即视为活跃（Codex 可能正在跑该线程），整个线程跳过
+/// 本次搬移，下一轮修复自然接手（magpie ActiveWindow 同窗口）。
+const SESSION_FILE_ACTIVE_WINDOW: Duration = Duration::from_secs(60);
+
+/// Codex 内建 provider：无 `[model_providers.<id>]` 表也能解析
+/// （与 magpie `codexBuiltinProvider` 同名单）。
+const CODEX_BUILTIN_MODEL_PROVIDER_IDS: &[&str] = &[
+    "openai",
+    "amazon-bedrock",
+    "amazon-bedrock-runtime",
+    "ollama",
+    "lmstudio",
+    "ollama-chat",
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct CodexSessionProviderRepairOutcome {
+    pub target_provider_id: Option<String>,
+    pub source_provider_ids: Vec<String>,
+    pub moved_state_rows: usize,
+    pub rewritten_files: usize,
+    pub skipped_active_threads: usize,
+    pub skipped_unwritable_files: usize,
+    pub provider_tables_added: Vec<String>,
+    pub skipped_reason: Option<String>,
+}
+
+impl CodexSessionProviderRepairOutcome {
+    fn skipped(reason: &str) -> Self {
+        Self {
+            skipped_reason: Some(reason.to_string()),
+            ..Default::default()
+        }
+    }
+}
+
+/// 把 live config 里无法解析 provider 的会话搬到当前生效 provider。
+/// 由 Live 配置写入路径调用；幂等，重复执行为空操作。
+pub fn repair_codex_sessions_for_live_config() -> Result<CodexSessionProviderRepairOutcome, AppError>
+{
+    let _guard = CODEX_SESSION_REPAIR_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let codex_dir = get_codex_config_dir();
+    // 测试构建下的硬护栏：归桶会改写会话文件与 state DB，绝不允许落在
+    // 未被显式重定向的真实 ~/.codex 上（漏设 TempHome/CODEX_HOME 的
+    // 写入路径测试也不许误伤真实会话）。判定只看 codex 目录本身是否
+    // 被重定向：RELAYDESK_TEST_HOME 只管应用目录，不代表 codex 目录。
+    #[cfg(test)]
+    {
+        let redirected = std::env::var_os("CODEX_HOME").is_some()
+            || crate::settings::get_codex_override_dir().is_some()
+            || codex_dir.starts_with(std::env::temp_dir());
+        if !redirected {
+            return Ok(CodexSessionProviderRepairOutcome::skipped(
+                "test_unredirected_codex_dir",
+            ));
+        }
+    }
+    let config_text = read_codex_config_text().unwrap_or_default();
+    let doc = config_text
+        .parse::<DocumentMut>()
+        .map_err(|e| AppError::Config(format!("解析 Codex live 配置失败，无法归桶会话: {e}")))?;
+
+    let Some(target) = codex_repair_target_provider_id(&doc) else {
+        return Ok(CodexSessionProviderRepairOutcome::skipped(
+            "no_active_provider",
+        ));
+    };
+    let existing_tables = codex_model_provider_table_ids(&doc);
+    let thread_providers = codex_state_db_thread_providers(&codex_dir, &config_text);
+    let move_set: BTreeSet<String> = thread_providers
+        .into_iter()
+        .filter(|id| {
+            id != &target && !is_codex_builtin_provider_id(id) && !existing_tables.contains(id)
+        })
+        .collect();
+    if move_set.is_empty() {
+        return Ok(CodexSessionProviderRepairOutcome {
+            target_provider_id: Some(target),
+            skipped_reason: Some("nothing_to_move".to_string()),
+            ..Default::default()
+        });
+    }
+
+    let backup_root = migration_backup_root(CODEX_SESSION_PROVIDER_REPAIR_NAME);
+    let active_thread_ids = codex_state_db_active_thread_ids(&codex_dir, &config_text, &move_set);
+    let file_counts = repair_codex_session_files(
+        &codex_dir,
+        &move_set,
+        &active_thread_ids,
+        &target,
+        &backup_root,
+    )?;
+    let moved_state_rows = move_codex_state_dbs_to_provider(
+        &codex_dir,
+        &config_text,
+        &move_set,
+        &active_thread_ids,
+        &target,
+        &backup_root,
+    )?;
+    let provider_tables_added =
+        ensure_codex_ghost_provider_tables(&codex_dir, &move_set, &existing_tables, &target)?;
+
+    Ok(CodexSessionProviderRepairOutcome {
+        target_provider_id: Some(target),
+        source_provider_ids: move_set.into_iter().collect(),
+        moved_state_rows,
+        rewritten_files: file_counts.rewritten,
+        skipped_active_threads: file_counts.skipped_active + active_thread_ids.len(),
+        skipped_unwritable_files: file_counts.unwritable,
+        provider_tables_added,
+        skipped_reason: None,
+    })
+}
+
+fn is_codex_builtin_provider_id(id: &str) -> bool {
+    CODEX_BUILTIN_MODEL_PROVIDER_IDS
+        .iter()
+        .any(|builtin| *builtin == id)
+}
+
+/// live config 当前生效的 provider：profile 选中时取 profile 的
+/// `model_provider`（magpie `CodexProviderIn` 同语义），否则顶层
+/// `model_provider`，再否则内建 "openai"。
+fn codex_repair_target_provider_id(doc: &DocumentMut) -> Option<String> {
+    if let Some(profile) = doc.get("profile").and_then(|item| item.as_str()) {
+        if let Some(provider) = doc
+            .get("profiles")
+            .and_then(|item| item.as_table_like())
+            .and_then(|profiles| profiles.get(profile))
+            .and_then(|item| item.as_table_like())
+            .and_then(|table| table.get("model_provider"))
+            .and_then(|item| item.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            return Some(provider.to_string());
+        }
+    }
+    Some(
+        doc.get("model_provider")
+            .and_then(|item| item.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or("openai")
+            .to_string(),
+    )
+}
+
+fn codex_model_provider_table_ids(doc: &DocumentMut) -> BTreeSet<String> {
+    doc.get("model_providers")
+        .and_then(|item| item.as_table_like())
+        .map(|table| {
+            table
+                .iter()
+                .map(|(key, _)| key.to_string())
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default()
+}
+
+/// 各 state DB 的 threads 表实际记录过的 provider 集合。单个库打不开、
+/// 没表或没列时跳过它，不拖垮整次修复。
+fn codex_state_db_thread_providers(codex_dir: &Path, config_text: &str) -> BTreeSet<String> {
+    let mut providers = BTreeSet::new();
+    for db_path in codex_state_db_paths(codex_dir, config_text) {
+        if !db_path.exists() {
+            continue;
+        }
+        let Ok(conn) = Connection::open(&db_path) else {
+            continue;
+        };
+        let _ = conn.busy_timeout(Duration::from_secs(2));
+        let has_threads = Database::table_exists(&conn, "threads").unwrap_or(false)
+            && Database::has_column(&conn, "threads", "model_provider").unwrap_or(false);
+        if !has_threads {
+            continue;
+        }
+        let stmt_result = conn.prepare("SELECT DISTINCT model_provider FROM threads");
+        if let Ok(mut stmt) = stmt_result {
+            if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                let rows: Vec<String> = rows.flatten().collect();
+                for id in rows {
+                    let id = id.trim().to_string();
+                    if !id.is_empty() {
+                        providers.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    providers
+}
+
+/// move_set 里"仍在活跃"的线程 id：state DB 的 rollout_path 在最近
+/// ACTIVE_WINDOW 内被写过。这些线程的 DB 行与文件本次都不动。
+fn codex_state_db_active_thread_ids(
+    codex_dir: &Path,
+    config_text: &str,
+    move_set: &BTreeSet<String>,
+) -> HashSet<String> {
+    let mut active = HashSet::new();
+    let now = SystemTime::now();
+    for db_path in codex_state_db_paths(codex_dir, config_text) {
+        if !db_path.exists() {
+            continue;
+        }
+        let Ok(conn) = Connection::open(&db_path) else {
+            continue;
+        };
+        let _ = conn.busy_timeout(Duration::from_secs(2));
+        let has_threads = Database::table_exists(&conn, "threads").unwrap_or(false)
+            && Database::has_column(&conn, "threads", "rollout_path").unwrap_or(false);
+        if !has_threads {
+            continue;
+        }
+        let source_placeholders = placeholders(move_set.len());
+        let sql = format!(
+            "SELECT id, rollout_path FROM threads WHERE model_provider IN ({source_placeholders})"
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            continue;
+        };
+        let rows = stmt.query_map(params_from_iter(move_set.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        });
+        let Ok(rows) = rows else { continue };
+        for row in rows.flatten() {
+            let (id, rollout_path) = row;
+            for candidate in [
+                PathBuf::from(&rollout_path),
+                PathBuf::from(format!("{rollout_path}.zst")),
+            ] {
+                if let Ok(metadata) = fs::metadata(&candidate) {
+                    if let Ok(modified) = metadata.modified() {
+                        if now
+                            .duration_since(modified)
+                            .map(|age| age < SESSION_FILE_ACTIVE_WINDOW)
+                            .unwrap_or(false)
+                        {
+                            active.insert(id.clone());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    active
+}
+
+#[derive(Default)]
+struct RepairFileCounts {
+    rewritten: usize,
+    skipped_active: usize,
+    unwritable: usize,
+}
+
+fn repair_codex_session_files(
+    codex_dir: &Path,
+    move_set: &BTreeSet<String>,
+    active_thread_ids: &HashSet<String>,
+    target: &str,
+    backup_root: &Path,
+) -> Result<RepairFileCounts, AppError> {
+    let mut files = Vec::new();
+    collect_codex_rollout_files(&codex_dir.join("sessions"), &mut files, 0, 8);
+    collect_codex_rollout_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
+
+    let move_set: HashSet<String> = move_set.iter().cloned().collect();
+    let mut counts = RepairFileCounts::default();
+    for file_path in files {
+        match repair_codex_session_file(
+            &file_path,
+            codex_dir,
+            &move_set,
+            active_thread_ids,
+            target,
+            backup_root,
+        )? {
+            RepairFileOutcome::Rewritten => counts.rewritten += 1,
+            RepairFileOutcome::SkippedActive => counts.skipped_active += 1,
+            RepairFileOutcome::Unwritable => counts.unwritable += 1,
+            RepairFileOutcome::Unchanged => {}
+        }
+    }
+    Ok(counts)
+}
+
+fn collect_codex_rollout_files(dir: &Path, files: &mut Vec<PathBuf>, depth: u8, max_depth: u8) {
+    if depth > max_depth || !dir.is_dir() {
+        return;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            log::debug!(
+                "Failed to read Codex session directory {}: {err}",
+                dir.display()
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_codex_rollout_files(&path, files, depth + 1, max_depth);
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".jsonl") || name.ends_with(".jsonl.zst") {
+            files.push(path);
+        }
+    }
+}
+
+enum RepairFileOutcome {
+    Unchanged,
+    Rewritten,
+    SkippedActive,
+    Unwritable,
+}
+
+fn repair_codex_session_file(
+    path: &Path,
+    codex_dir: &Path,
+    move_set: &HashSet<String>,
+    active_thread_ids: &HashSet<String>,
+    target: &str,
+    backup_root: &Path,
+) -> Result<RepairFileOutcome, AppError> {
+    let metadata = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
+    let modified = metadata.modified().ok();
+    if modified.is_some_and(|mtime| {
+        SystemTime::now()
+            .duration_since(mtime)
+            .map(|age| age < SESSION_FILE_ACTIVE_WINDOW)
+            .unwrap_or(false)
+    }) {
+        return Ok(RepairFileOutcome::SkippedActive);
+    }
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if active_thread_ids
+        .iter()
+        .any(|thread_id| file_name.contains(thread_id))
+    {
+        return Ok(RepairFileOutcome::SkippedActive);
+    }
+
+    let packed = file_name.ends_with(".zst");
+    let raw = fs::read(path).map_err(|e| AppError::io(path, e))?;
+    let text = if packed {
+        let decoded = zstd::stream::decode_all(raw.as_slice()).map_err(|e| {
+            AppError::Message(format!("解压 Codex 会话文件失败 {}: {e}", path.display()))
+        })?;
+        String::from_utf8(decoded).map_err(|e| {
+            AppError::Message(format!("Codex 会话文件非 UTF-8 {}: {e}", path.display()))
+        })?
+    } else {
+        String::from_utf8(raw).map_err(|e| {
+            AppError::Message(format!("Codex 会话文件非 UTF-8 {}: {e}", path.display()))
+        })?
+    };
+    if !text.contains("session_meta") {
+        return Ok(RepairFileOutcome::Unchanged);
+    }
+
+    let mut rewritten = String::with_capacity(text.len());
+    let mut changed = false;
+    for segment in text.split_inclusive('\n') {
+        let (body, newline) = segment
+            .strip_suffix('\n')
+            .map(|body| (body, "\n"))
+            .unwrap_or((segment, ""));
+        match repair_codex_session_meta_line_preserving_layout(body, move_set, target) {
+            RepairLineOutcome::Changed(next) => {
+                rewritten.push_str(&next);
+                changed = true;
+            }
+            RepairLineOutcome::CannotFit => return Ok(RepairFileOutcome::Unwritable),
+            RepairLineOutcome::Unchanged => rewritten.push_str(body),
+        }
+        rewritten.push_str(newline);
+    }
+    if !changed {
+        return Ok(RepairFileOutcome::Unchanged);
+    }
+
+    backup_codex_jsonl_file(path, codex_dir, backup_root)?;
+    let out_bytes = if packed {
+        zstd::stream::encode_all(rewritten.as_bytes(), 0).map_err(|e| {
+            AppError::Message(format!("压缩 Codex 会话文件失败 {}: {e}", path.display()))
+        })?
+    } else {
+        rewritten.into_bytes()
+    };
+    atomic_write(path, &out_bytes)?;
+    // 改写不刷新 mtime：文件时间与会话最后活动时间一致，避免被下一轮
+    // 修复或 Codex 自身的索引当成"刚动过的活跃文件"（magpie relabelHead
+    // 同样把文件时间写回）。
+    if let Some(mtime) = modified {
+        if let Ok(file) = fs::File::options().write(true).open(path) {
+            let _ = file.set_modified(mtime);
+        }
+    }
+    Ok(RepairFileOutcome::Rewritten)
+}
+
+enum RepairLineOutcome {
+    Unchanged,
+    Changed(String),
+    CannotFit,
+}
+
+/// 把 session_meta 行的 `payload.model_provider` 原位替换为 target：
+/// 只替换该值的字节，其余原样。改写后的行不短于原行时——分页会话
+/// （`history_mode = "paginated"`，Codex 按字节偏移续接 fork/revert 的
+/// 历史，行长变化会错位，magpie fitLine 同约束）——声明 CannotFit，
+/// 由文件级逻辑整体跳过；非分页行可自由变长；变短则行尾补空格保持
+/// 原字节长度。
+fn repair_codex_session_meta_line_preserving_layout(
+    line: &str,
+    move_set: &HashSet<String>,
+    target: &str,
+) -> RepairLineOutcome {
+    if !line.contains("session_meta") {
+        return RepairLineOutcome::Unchanged;
+    }
+    #[derive(serde::Deserialize)]
+    struct MetaProbe<'a> {
+        #[serde(rename = "type")]
+        kind: Option<&'a str>,
+        #[serde(borrow)]
+        payload: Option<&'a serde_json::value::RawValue>,
+    }
+    #[derive(serde::Deserialize)]
+    struct PayloadProbe<'a> {
+        #[serde(borrow)]
+        model_provider: Option<&'a serde_json::value::RawValue>,
+        history_mode: Option<&'a str>,
+    }
+    let Ok(probe) = serde_json::from_str::<MetaProbe>(line) else {
+        return RepairLineOutcome::Unchanged;
+    };
+    if probe.kind != Some("session_meta") {
+        return RepairLineOutcome::Unchanged;
+    }
+    let Some(payload_raw) = probe.payload else {
+        return RepairLineOutcome::Unchanged;
+    };
+    let Ok(payload) = serde_json::from_str::<PayloadProbe>(payload_raw.get()) else {
+        return RepairLineOutcome::Unchanged;
+    };
+    let Some(provider_raw) = payload.model_provider else {
+        return RepairLineOutcome::Unchanged;
+    };
+    let raw = provider_raw.get();
+    let Ok(current) = serde_json::from_str::<String>(raw) else {
+        return RepairLineOutcome::Unchanged;
+    };
+    if !move_set.contains(&current) {
+        return RepairLineOutcome::Unchanged;
+    }
+
+    // RawValue 借自 line 本体，指针差即该值在 line 里的字节区间（含引号）。
+    let start = raw.as_ptr() as usize - line.as_ptr() as usize;
+    let end = start + raw.len();
+    if end > line.len() {
+        return RepairLineOutcome::Unchanged;
+    }
+    let replacement = serde_json::to_string(target).unwrap_or_else(|_| format!("\"{target}\""));
+    let mut next = String::with_capacity(line.len() + replacement.len());
+    next.push_str(&line[..start]);
+    next.push_str(&replacement);
+    next.push_str(&line[end..]);
+
+    let paginated = payload.history_mode == Some("paginated");
+    if next.len() > line.len() && paginated {
+        return RepairLineOutcome::CannotFit;
+    }
+    if next.len() < line.len() {
+        next.extend(std::iter::repeat_n(' ', line.len() - next.len()));
+    }
+    RepairLineOutcome::Changed(next)
+}
+
+/// state DB 的 threads 行搬进 target：活跃线程（rollout 文件最近被写）
+/// 排除在外，避免改写 Codex 正在使用的行。
+fn move_codex_state_dbs_to_provider(
+    codex_dir: &Path,
+    config_text: &str,
+    move_set: &BTreeSet<String>,
+    exclude_thread_ids: &HashSet<String>,
+    target: &str,
+    backup_root: &Path,
+) -> Result<usize, AppError> {
+    let mut moved = 0;
+    for db_path in codex_state_db_paths(codex_dir, config_text) {
+        if !db_path.exists() {
+            continue;
+        }
+        let mut conn = Connection::open(&db_path)
+            .map_err(|e| AppError::Database(format!("打开 Codex state DB 失败: {e}")))?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(|e| {
+            AppError::Database(format!("设置 Codex state DB busy_timeout 失败: {e}"))
+        })?;
+        if !Database::table_exists(&conn, "threads")?
+            || !Database::has_column(&conn, "threads", "model_provider")?
+        {
+            continue;
+        }
+
+        let source_placeholders = placeholders(move_set.len());
+        let select_sql =
+            format!("SELECT id FROM threads WHERE model_provider IN ({source_placeholders})");
+        let mut stmt = conn
+            .prepare(&select_sql)
+            .map_err(|e| AppError::Database(format!("查询 Codex state DB 待搬移线程失败: {e}")))?;
+        let ids: Vec<String> = stmt
+            .query_map(params_from_iter(move_set.iter()), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| AppError::Database(format!("读取 Codex state DB 线程失败: {e}")))?
+            .flatten()
+            .filter(|id| !exclude_thread_ids.contains(id))
+            .collect();
+        drop(stmt);
+        if ids.is_empty() {
+            continue;
+        }
+
+        backup_codex_state_db(&db_path, codex_dir, backup_root, &conn)?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| AppError::Database(format!("开启 Codex state DB 归桶事务失败: {e}")))?;
+        let mut changed = 0;
+        for chunk in ids.chunks(STATE_DB_ID_CHUNK) {
+            let update_sql = format!(
+                "UPDATE threads SET model_provider = ? WHERE id IN ({})",
+                placeholders(chunk.len())
+            );
+            let mut values = Vec::with_capacity(chunk.len() + 1);
+            values.push(target.to_string());
+            values.extend(chunk.iter().cloned());
+            changed += tx
+                .execute(&update_sql, params_from_iter(values.iter()))
+                .map_err(|e| {
+                    AppError::Database(format!("搬移 Codex state DB provider 失败: {e}"))
+                })?;
+        }
+        tx.commit()
+            .map_err(|e| AppError::Database(format!("提交 Codex state DB 归桶事务失败: {e}")))?;
+        moved += changed;
+    }
+    Ok(moved)
+}
+
+/// 兜底 provider 表：move_set 里每个在新配置中没有表的 id，复制当前
+/// provider 的表写一份（`name` 换成该 id）。被跳过的文件（分页放不下
+/// 新名字、活跃中、压缩包内不可改写）恢复的线程仍按旧 provider 名解析，
+/// 这张表让它路由到与当前会话相同的上游 —— magpie `putThreadTables`
+/// 同机制。当前 provider 是内建（没有表可复制）时不写。
+fn ensure_codex_ghost_provider_tables(
+    codex_dir: &Path,
+    move_set: &BTreeSet<String>,
+    existing_tables: &BTreeSet<String>,
+    target: &str,
+) -> Result<Vec<String>, AppError> {
+    let config_path = codex_dir.join("config.toml");
+    let config_text = fs::read_to_string(&config_path).unwrap_or_default();
+    let Ok(mut doc) = config_text.parse::<DocumentMut>() else {
+        return Ok(Vec::new());
+    };
+    let Some(providers) = doc
+        .get_mut("model_providers")
+        .and_then(|item| item.as_table_like_mut())
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(target_table) = providers.get(target).cloned() else {
+        return Ok(Vec::new());
+    };
+
+    let mut added = Vec::new();
+    for id in move_set {
+        if existing_tables.contains(id) || is_codex_builtin_provider_id(id) {
+            continue;
+        }
+        let mut ghost = target_table.clone();
+        if let Some(table) = ghost.as_table_like_mut() {
+            table.insert("name", toml_edit::value(id.as_str()));
+        }
+        providers.insert(id, ghost);
+        added.push(id.clone());
+    }
+    if added.is_empty() {
+        return Ok(added);
+    }
+    crate::config::write_text_file(&config_path, &doc.to_string())
+        .map_err(|e| AppError::Message(format!("写入 Codex 会话兜底 provider 表失败: {e}")))?;
+    Ok(added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2635,5 +3265,340 @@ model_provider = "aihubmix"
 
         let ids = collect_source_model_provider_ids(&db).expect("collect ids");
         assert!(!ids.contains("my-local-relay"));
+    }
+
+    // ===== repair_codex_sessions_for_live_config =====
+
+    fn write_repair_rollout(
+        codex_dir: &Path,
+        id: &str,
+        provider: &str,
+        history_mode: Option<&str>,
+        age_secs: u64,
+        packed: bool,
+    ) -> PathBuf {
+        let suffix = if packed { ".jsonl.zst" } else { ".jsonl" };
+        let path = codex_dir
+            .join("sessions/2026/11/05")
+            .join(format!("rollout-2026-11-05T10-00-00-{id}{suffix}"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mode = history_mode
+            .map(|mode| format!(", \"history_mode\": \"{mode}\""))
+            .unwrap_or_default();
+        let meta = format!(
+            "{{\"timestamp\": \"2026-11-05T10:00:00.000Z\", \"ordinal\": 0, \"type\": \"session_meta\", \"payload\": {{\"session_id\": \"{id}\", \"id\": \"{id}\", \"timestamp\": \"2026-11-05T09:59:59.000Z\", \"cwd\": \"/tmp\", \"originator\": \"Codex Desktop\", \"cli_version\": \"0.166.0\", \"source\": \"vscode\", \"thread_source\": \"user\", \"model_provider\": \"{provider}\"{mode}, \"base_instructions\": {{\"text\": \"You are Codex\"}}}}}}\n"
+        );
+        let event = "{\"timestamp\": \"2026-11-05T10:00:01.000Z\", \"ordinal\": 1, \"type\": \"event_msg\", \"payload\": {\"type\": \"task_started\"}}\n";
+        let text = format!("{meta}{event}");
+        let bytes = if packed {
+            zstd::stream::encode_all(text.as_bytes(), 0).unwrap()
+        } else {
+            text.into_bytes()
+        };
+        fs::write(&path, bytes).unwrap();
+        if age_secs > 0 {
+            let mtime = SystemTime::now() - Duration::from_secs(age_secs);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+        }
+        path
+    }
+
+    fn seed_repair_state_db(codex_dir: &Path, rows: &[(&str, &str, &Path)]) -> PathBuf {
+        let db_path = codex_dir.join(CODEX_STATE_DB_FILENAME);
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, model_provider TEXT NOT NULL)",
+        )
+        .unwrap();
+        for (id, provider, rollout) in rows {
+            conn.execute(
+                "INSERT INTO threads (id, rollout_path, model_provider) VALUES (?, ?, ?)",
+                rusqlite::params![id, rollout.to_string_lossy().to_string(), provider],
+            )
+            .unwrap();
+        }
+        db_path
+    }
+
+    fn rollout_meta_provider(path: &Path) -> String {
+        let raw = fs::read(path).unwrap();
+        let text = if path.to_string_lossy().ends_with(".zst") {
+            String::from_utf8(zstd::stream::decode_all(raw.as_slice()).unwrap()).unwrap()
+        } else {
+            String::from_utf8(raw).unwrap()
+        };
+        let first = text.lines().next().unwrap();
+        serde_json::from_str::<Value>(first).unwrap()["payload"]["model_provider"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn thread_provider_rows(db_path: &Path) -> Vec<(String, String)> {
+        let conn = Connection::open(db_path).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT id, model_provider FROM threads ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect()
+    }
+
+    #[test]
+    #[serial]
+    fn repair_moves_unresolvable_sessions_to_live_provider() {
+        let temp = tempdir().unwrap();
+        let codex_dir = temp.path().join("codex");
+        let app_dir = temp.path().join("relaydesk");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let _codex = EnvVarGuard::set("CODEX_HOME", &codex_dir);
+        let _app = EnvVarGuard::set("RELAYDESK_CONFIG_DIR", &app_dir);
+        fs::write(
+            codex_dir.join("config.toml"),
+            "model_provider = \"relaydesk\"\n\n\
+             [model_providers.relaydesk]\n\
+             name = \"RelayDesk\"\n\
+             base_url = \"http://127.0.0.1:15721/v1\"\n\
+             wire_api = \"responses\"\n\
+             requires_openai_auth = false\n\
+             experimental_bearer_token = \"PROXY_MANAGED\"\n\n\
+             [model_providers.kimi]\n\
+             name = \"kimi\"\n\
+             base_url = \"https://kimi.example/v1\"\n",
+        )
+        .unwrap();
+
+        let custom = write_repair_rollout(&codex_dir, "t-custom", "custom", None, 300, false);
+        let magpie = write_repair_rollout(&codex_dir, "t-magpie", "magpie", None, 300, false);
+        let openai = write_repair_rollout(&codex_dir, "t-openai", "openai", None, 300, false);
+        let kimi = write_repair_rollout(&codex_dir, "t-kimi", "kimi", None, 300, false);
+        let db = seed_repair_state_db(
+            &codex_dir,
+            &[
+                ("t-custom", "custom", &custom),
+                ("t-magpie", "magpie", &magpie),
+                ("t-openai", "openai", &openai),
+                ("t-kimi", "kimi", &kimi),
+            ],
+        );
+
+        let outcome = repair_codex_sessions_for_live_config().unwrap();
+
+        assert_eq!(outcome.target_provider_id.as_deref(), Some("relaydesk"));
+        assert_eq!(outcome.moved_state_rows, 2);
+        assert_eq!(outcome.rewritten_files, 2);
+        // 失锚的第三方桶搬进 live provider；官方桶与仍有表可解析的桶不动
+        assert_eq!(rollout_meta_provider(&custom), "relaydesk");
+        assert_eq!(rollout_meta_provider(&magpie), "relaydesk");
+        assert_eq!(rollout_meta_provider(&openai), "openai");
+        assert_eq!(rollout_meta_provider(&kimi), "kimi");
+        assert_eq!(
+            thread_provider_rows(&db),
+            vec![
+                ("t-custom".to_string(), "relaydesk".to_string()),
+                ("t-kimi".to_string(), "kimi".to_string()),
+                ("t-magpie".to_string(), "relaydesk".to_string()),
+                ("t-openai".to_string(), "openai".to_string()),
+            ]
+        );
+        // 兜底表复制当前 provider 的路由，name 换成旧 id
+        let config: DocumentMut = fs::read_to_string(codex_dir.join("config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        for id in ["custom", "magpie"] {
+            let table = config["model_providers"][id].as_table_like().unwrap();
+            assert_eq!(
+                table.get("base_url").and_then(|v| v.as_str()),
+                Some("http://127.0.0.1:15721/v1")
+            );
+            assert_eq!(table.get("name").and_then(|v| v.as_str()), Some(id));
+        }
+        assert!(
+            config["model_providers"].get("openai").is_none()
+                || config["model_providers"]["openai"].is_none()
+        );
+        // 改写只动 provider 值，其余字节保持（JSON 仍有效）
+        let first = fs::read_to_string(&custom).unwrap();
+        let first = first.lines().next().unwrap();
+        let parsed: Value = serde_json::from_str(first).unwrap();
+        assert_eq!(parsed["payload"]["session_id"].as_str(), Some("t-custom"));
+        // 备份落账
+        assert!(app_dir
+            .join("backups")
+            .join(CODEX_SESSION_PROVIDER_REPAIR_NAME)
+            .exists());
+    }
+
+    #[test]
+    #[serial]
+    fn repair_keeps_paginated_file_but_moves_db_row() {
+        let temp = tempdir().unwrap();
+        let codex_dir = temp.path().join("codex");
+        let app_dir = temp.path().join("relaydesk");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let _codex = EnvVarGuard::set("CODEX_HOME", &codex_dir);
+        let _app = EnvVarGuard::set("RELAYDESK_CONFIG_DIR", &app_dir);
+        fs::write(
+            codex_dir.join("config.toml"),
+            "model_provider = \"relaydesk\"\n\n\
+             [model_providers.relaydesk]\n\
+             name = \"RelayDesk\"\n\
+             base_url = \"http://127.0.0.1:15721/v1\"\n\
+             wire_api = \"responses\"\n",
+        )
+        .unwrap();
+        let packed = write_repair_rollout(
+            &codex_dir,
+            "t-fork",
+            "custom",
+            Some("paginated"),
+            300,
+            false,
+        );
+        let db = seed_repair_state_db(&codex_dir, &[("t-fork", "custom", &packed)]);
+
+        let outcome = repair_codex_sessions_for_live_config().unwrap();
+
+        // 分页会话的字节偏移不能被更长的 provider 名打断：文件保持原样，
+        // DB 行仍搬到当前桶（列表可见），旧名由兜底表解析（按 id 恢复可用）
+        assert_eq!(outcome.rewritten_files, 0);
+        assert_eq!(outcome.skipped_unwritable_files, 1);
+        assert_eq!(rollout_meta_provider(&packed), "custom");
+        assert_eq!(outcome.moved_state_rows, 1);
+        assert_eq!(
+            thread_provider_rows(&db),
+            vec![("t-fork".to_string(), "relaydesk".to_string())]
+        );
+        assert!(outcome
+            .provider_tables_added
+            .contains(&"custom".to_string()));
+    }
+
+    #[test]
+    #[serial]
+    fn repair_skips_active_thread_files_and_rows() {
+        let temp = tempdir().unwrap();
+        let codex_dir = temp.path().join("codex");
+        let app_dir = temp.path().join("relaydesk");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let _codex = EnvVarGuard::set("CODEX_HOME", &codex_dir);
+        let _app = EnvVarGuard::set("RELAYDESK_CONFIG_DIR", &app_dir);
+        fs::write(
+            codex_dir.join("config.toml"),
+            "model_provider = \"relaydesk\"\n\n\
+             [model_providers.relaydesk]\n\
+             name = \"RelayDesk\"\n\
+             base_url = \"http://127.0.0.1:15721/v1\"\n",
+        )
+        .unwrap();
+        // age_secs=0：刚写入，视为活跃会话
+        let active = write_repair_rollout(&codex_dir, "t-live", "custom", None, 0, false);
+        let db = seed_repair_state_db(&codex_dir, &[("t-live", "custom", &active)]);
+
+        let outcome = repair_codex_sessions_for_live_config().unwrap();
+
+        assert_eq!(outcome.rewritten_files, 0);
+        assert_eq!(outcome.moved_state_rows, 0);
+        assert_eq!(rollout_meta_provider(&active), "custom");
+        assert_eq!(
+            thread_provider_rows(&db),
+            vec![("t-live".to_string(), "custom".to_string())]
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn repair_rewrites_packed_rollout() {
+        let temp = tempdir().unwrap();
+        let codex_dir = temp.path().join("codex");
+        let app_dir = temp.path().join("relaydesk");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let _codex = EnvVarGuard::set("CODEX_HOME", &codex_dir);
+        let _app = EnvVarGuard::set("RELAYDESK_CONFIG_DIR", &app_dir);
+        fs::write(
+            codex_dir.join("config.toml"),
+            "model_provider = \"relaydesk\"\n\n\
+             [model_providers.relaydesk]\n\
+             name = \"RelayDesk\"\n\
+             base_url = \"http://127.0.0.1:15721/v1\"\n",
+        )
+        .unwrap();
+        let packed = write_repair_rollout(&codex_dir, "t-zst", "custom", None, 300, true);
+        seed_repair_state_db(&codex_dir, &[("t-zst", "custom", &packed)]);
+
+        let outcome = repair_codex_sessions_for_live_config().unwrap();
+
+        assert_eq!(outcome.rewritten_files, 1);
+        assert_eq!(rollout_meta_provider(&packed), "relaydesk");
+    }
+
+    #[test]
+    #[serial]
+    fn repair_restore_moves_relaydesk_threads_to_restored_provider() {
+        let temp = tempdir().unwrap();
+        let codex_dir = temp.path().join("codex");
+        let app_dir = temp.path().join("relaydesk");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let _codex = EnvVarGuard::set("CODEX_HOME", &codex_dir);
+        let _app = EnvVarGuard::set("RELAYDESK_CONFIG_DIR", &app_dir);
+        // 接管释放后恢复到官方：relaydesk 桶的会话搬回 openai
+        fs::write(codex_dir.join("config.toml"), "model = \"gpt-5.6\"\n").unwrap();
+        let ours = write_repair_rollout(&codex_dir, "t-ours", "relaydesk", None, 300, false);
+        let db = seed_repair_state_db(&codex_dir, &[("t-ours", "relaydesk", &ours)]);
+
+        let outcome = repair_codex_sessions_for_live_config().unwrap();
+
+        assert_eq!(outcome.target_provider_id.as_deref(), Some("openai"));
+        assert_eq!(outcome.moved_state_rows, 1);
+        assert_eq!(rollout_meta_provider(&ours), "openai");
+        assert_eq!(
+            thread_provider_rows(&db),
+            vec![("t-ours".to_string(), "openai".to_string())]
+        );
+        // 目标是内建 provider：没有表可复制，不产生兜底表
+        assert!(outcome.provider_tables_added.is_empty());
+    }
+
+    #[test]
+    fn repair_line_splice_preserves_bytes_and_pads() {
+        let move_set: HashSet<String> = source_ids(&["relaydesk"]).into_iter().collect();
+        // 目标更短：行尾补空格保持原字节长度
+        let line = "{\"type\": \"session_meta\", \"payload\": {\"model_provider\": \"relaydesk\", \"x\": 1}}";
+        let out = match repair_codex_session_meta_line_preserving_layout(line, &move_set, "openai")
+        {
+            RepairLineOutcome::Changed(out) => out,
+            _ => panic!("expected change"),
+        };
+        assert_eq!(out.len(), line.len());
+        assert!(out.ends_with(' '));
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["payload"]["model_provider"].as_str(), Some("openai"));
+
+        // 目标更长 + 分页会话：声明不可改写
+        let paginated = "{\"type\": \"session_meta\", \"payload\": {\"model_provider\": \"openai\", \"history_mode\": \"paginated\"}}";
+        let move_set: HashSet<String> = source_ids(&["openai"]).into_iter().collect();
+        assert!(matches!(
+            repair_codex_session_meta_line_preserving_layout(paginated, &move_set, "relaydesk"),
+            RepairLineOutcome::CannotFit
+        ));
+
+        // 非分页行允许变长
+        let legacy = "{\"type\": \"session_meta\", \"payload\": {\"model_provider\": \"openai\"}}";
+        match repair_codex_session_meta_line_preserving_layout(legacy, &move_set, "relaydesk") {
+            RepairLineOutcome::Changed(out) => {
+                assert!(out.len() > legacy.len());
+                assert!(out.contains("\"model_provider\": \"relaydesk\""));
+            }
+            _ => panic!("expected change"),
+        }
     }
 }

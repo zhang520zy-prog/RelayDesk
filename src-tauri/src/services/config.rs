@@ -174,6 +174,10 @@ impl ConfigService {
             cfg_text,
             profile,
         )?;
+        if let Err(error) = crate::codex_history_migration::repair_codex_sessions_for_live_config()
+        {
+            log::warn!("codex 会话归桶修复失败（不影响供应商切换）: {error}");
+        }
         // 注意：MCP 同步在 v3.7.0 中已通过 McpService 进行，不再在此调用
         // sync_enabled_to_codex 使用旧的 config.mcp.codex 结构，在新架构中为空
         // MCP 的启用/禁用应通过 McpService::toggle_app 进行

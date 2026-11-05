@@ -3755,6 +3755,19 @@ impl ProxyService {
         config: &Value,
         provider: Option<&Provider>,
     ) -> Result<(), String> {
+        let result = self.write_codex_takeover_live_for_provider_inner(config, provider);
+        if result.is_ok() {
+            // 接管落地后归桶：provider 名随写入变更，失锚会话搬到当前 provider。
+            Self::repair_codex_session_provider_buckets();
+        }
+        result
+    }
+
+    fn write_codex_takeover_live_for_provider_inner(
+        &self,
+        config: &Value,
+        provider: Option<&Provider>,
+    ) -> Result<(), String> {
         let official_passthrough =
             provider.is_some_and(crate::proxy::providers::is_codex_official_provider);
         let managed_account_id = provider
@@ -3837,8 +3850,7 @@ impl ProxyService {
                     injected
                 } else {
                     crate::codex_config::align_codex_requires_openai_auth_with_login_preservation(
-                        &injected,
-                        false,
+                        &injected, false,
                     )
                     .map_err(|e| format!("写入 Codex 配置失败: {e}"))?
                 }
@@ -3989,7 +4001,43 @@ impl ProxyService {
             return Err(error);
         }
 
+        if prepared_cfg.is_some() {
+            Self::repair_codex_session_provider_buckets();
+        }
         Ok(())
+    }
+
+    /// Codex Live 的 config.toml 落地后，把"记录的 provider 在新配置里已无法
+    /// 解析"的历史会话搬到当前生效的 provider（文件 session_meta + state DB
+    /// threads 行，magpie codex_provider.go 同机制）。接管写入与备份恢复都经
+    /// 过这里：名称随配置切换失效的会话由此自动修复，而不是一次性迁移。
+    /// 尽力而为：失败只记日志，绝不反过来影响配置写入本身。
+    fn repair_codex_session_provider_buckets() {
+        match crate::codex_history_migration::repair_codex_sessions_for_live_config() {
+            Ok(outcome) => {
+                if let Some(reason) = outcome.skipped_reason.as_deref() {
+                    log::debug!("codex 会话归桶修复跳过: {reason}");
+                }
+                if outcome.moved_state_rows > 0
+                    || outcome.rewritten_files > 0
+                    || !outcome.provider_tables_added.is_empty()
+                {
+                    log::info!(
+                        "codex 会话归桶修复: ->{:?} 源={:?} DB行={} 文件={} 活跃跳过={} 不可改写={} 兜底表={:?}",
+                        outcome.target_provider_id,
+                        outcome.source_provider_ids,
+                        outcome.moved_state_rows,
+                        outcome.rewritten_files,
+                        outcome.skipped_active_threads,
+                        outcome.skipped_unwritable_files,
+                        outcome.provider_tables_added,
+                    );
+                }
+            }
+            Err(error) => {
+                log::warn!("codex 会话归桶修复失败（不影响 Live 写入）: {error}");
+            }
+        }
     }
 
     fn read_gemini_live(&self) -> Result<Value, String> {
