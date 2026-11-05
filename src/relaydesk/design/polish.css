@@ -634,16 +634,89 @@ code {
 .rd-login-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   margin-top: 24px;
 }
 .rd-login-tools span {
-  padding: 8px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
   border: 1px solid var(--rd-line);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--rd-surface);
-  font-size: var(--rd-font-caption);
   color: var(--rd-text);
+  animation: rd-login-drift-a 3.6s ease-in-out infinite;
+  will-change: transform;
+}
+/* 五个图标各自错开轨迹/节奏/相位，同一水平线上不规则上下左右跳动 */
+.rd-login-tools span:nth-child(2) {
+  animation-name: rd-login-drift-b;
+  animation-duration: 4.3s;
+  animation-delay: -1.2s;
+}
+.rd-login-tools span:nth-child(3) {
+  animation-name: rd-login-drift-c;
+  animation-duration: 3.1s;
+  animation-delay: -0.6s;
+}
+.rd-login-tools span:nth-child(4) {
+  animation-name: rd-login-drift-b;
+  animation-duration: 4.8s;
+  animation-delay: -2.1s;
+}
+.rd-login-tools span:nth-child(5) {
+  animation-duration: 3.9s;
+  animation-delay: -1.7s;
+}
+@keyframes rd-login-drift-a {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  24% {
+    transform: translate(4px, -7px);
+  }
+  53% {
+    transform: translate(-5px, 3px);
+  }
+  78% {
+    transform: translate(3px, 5px);
+  }
+}
+@keyframes rd-login-drift-b {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  30% {
+    transform: translate(-6px, -5px);
+  }
+  58% {
+    transform: translate(5px, 6px);
+  }
+  82% {
+    transform: translate(-3px, -4px);
+  }
+}
+@keyframes rd-login-drift-c {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  18% {
+    transform: translate(5px, 4px);
+  }
+  46% {
+    transform: translate(-4px, -7px);
+  }
+  70% {
+    transform: translate(6px, -2px);
+  }
+  88% {
+    transform: translate(-4px, 4px);
+  }
 }
 .rd-login-benefit {
   font-size: var(--rd-font-caption);

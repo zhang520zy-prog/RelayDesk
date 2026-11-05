@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import { version } from "../../../package.json";
 import { Brand } from "../layout/Brand";
 import { Titlebar } from "../layout/Titlebar";
+import { TOOL_VENDORS } from "../environment/toolIcons";
 import { Action, Field } from "../ui";
 import { useTheme } from "@/components/theme-provider";
 import type { RelaySavedLogin } from "@/lib/api/relay";
@@ -167,11 +168,22 @@ export function LoginPage({
           </h2>
           <p>{t("loginSubtitle")}</p>
           <div className="rd-login-tools" aria-label={t("loginTools")}>
-            <span>Claude</span>
-            <span>ChatGPT</span>
-            <span>Gemini</span>
-            <span>Grok</span>
-            <span>Devin</span>
+            {(["claude", "codex", "gemini", "grok", "devin"] as const).map(
+              (id) => {
+                const vendor = TOOL_VENDORS[id];
+                const VendorIcon = vendor.Icon;
+                return (
+                  <span
+                    key={id}
+                    title={vendor.name}
+                    role="img"
+                    aria-label={vendor.name}
+                  >
+                    <VendorIcon size={20} />
+                  </span>
+                );
+              },
+            )}
           </div>
           <div className="rd-login-benefit">
             <Check size={16} />
