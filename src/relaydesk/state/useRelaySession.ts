@@ -21,6 +21,7 @@ export function useRelaySession() {
   );
   const refreshingRef = useRef(false);
   const healPending = useRef(false);
+  const healCooldownUntil = useRef(0);
   const refreshAccountRef = useRef<(() => Promise<boolean>) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const locked = useRef<symbol | null>(null);
@@ -73,19 +74,28 @@ export function useRelaySession() {
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   });
+  // 会话仍可救活（刷新凭据在）时后台续期：refresh_account 是权威探测点，
+  // 救活则静默恢复。冷却闸门防死循环——refresh 成功后重取的查询若仍持续
+  // pending，说明会话救不活，30s 内不再自动重试，错误由页面自身呈现。
+  const requestHeal = useCallback(() => {
+    if (
+      healPending.current ||
+      Date.now() < healCooldownUntil.current ||
+      !refreshAccountRef.current
+    )
+      return;
+    healPending.current = true;
+    healCooldownUntil.current = Date.now() + 30_000;
+    void refreshAccountRef.current().finally(() => {
+      healPending.current = false;
+    });
+  }, []);
   const handleError = useCallback(
     (e: unknown) => {
       const key = relayErrorKey(e);
       setError(key);
       if (key === "sessionRefreshPending") {
-        // 会话仍可救活（刷新凭据在）：后台续期——refresh_account 是权威探测点，
-        // 救活则静默恢复，判死则由其错误路径进入 expired 流程。
-        if (!healPending.current && refreshAccountRef.current) {
-          healPending.current = true;
-          void refreshAccountRef.current().finally(() => {
-            healPending.current = false;
-          });
-        }
+        requestHeal();
         return key;
       }
       if (key === "expired") {
@@ -107,7 +117,7 @@ export function useRelaySession() {
       }
       return key;
     },
-    [client],
+    [client, requestHeal],
   );
   useEffect(() => {
     const e = modelsQuery.error ?? groupsQuery.error;
@@ -126,6 +136,13 @@ export function useRelaySession() {
       if (epoch === generation.current) {
         client.setQueryData(accountKey, next);
         setError(null);
+        // 会话换新成功：把此前因 401/pending 失败的激活查询统一重取，
+        // 页面数据静默恢复（账号数据刚写过，跳过自身）。
+        void client.invalidateQueries({
+          refetchType: "active",
+          predicate: (q) =>
+            !(q.queryKey[0] === "relay" && q.queryKey[1] === "account"),
+        });
         return true;
       }
       return false;
@@ -140,6 +157,25 @@ export function useRelaySession() {
     }
   }, [client, handleError]);
   refreshAccountRef.current = refreshAccount;
+  // 页面级查询（用量/钱包/凭据等）报 session_refresh_pending 时走同一个
+  // 共享自愈：refreshAccount 成功后内部重取激活查询，数据静默恢复。
+  // 会话级 models/groups 之外的错误原本到不了 handleError，这是统一入口。
+  useEffect(() => {
+    const heal = (error: unknown) => {
+      if (relayErrorKey(error) === "sessionRefreshPending") requestHeal();
+    };
+    const unsubs = [
+      client.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "error")
+          heal(event.action.error);
+      }),
+      client.getMutationCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "error")
+          heal(event.action.error);
+      }),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [client, requestHeal]);
   useEffect(() => {
     if (!account) return;
     const identity = `${account.baseUrl}:${account.userId ?? account.username}`;
@@ -342,6 +378,7 @@ export function useRelaySession() {
     modelsQuery,
     groupsQuery,
     busy: busy || refreshing,
+    refreshing,
     groupTargetSaving,
     error,
     expired,

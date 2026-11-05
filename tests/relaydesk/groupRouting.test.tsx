@@ -1,5 +1,9 @@
-import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   act,
   render,
@@ -16,6 +20,7 @@ import { server } from "../msw/server";
 import { installRelayTranslations } from "@/relaydesk/i18n";
 import { TargetsPage } from "@/relaydesk/targets/TargetsPage";
 import { useRelaySession } from "@/relaydesk/state/useRelaySession";
+import { relayApi } from "@/lib/api/relay";
 import type { RelayAccountInfo, RelayGroup } from "@/lib/api/relay";
 
 const initial: RelayAccountInfo = {
@@ -45,12 +50,16 @@ function gate() {
   return { promise, release };
 }
 function wrapper({ children }: { children: ReactNode }) {
-  testClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-  return (
-    <QueryClientProvider client={testClient}>{children}</QueryClientProvider>
+  // wrapper 是组件：rerender 会再执行它——client 必须稳定，
+  // 否则 Provider 换成新 cache 而 observer 仍钉在旧 client 上。
+  const [client] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      }),
   );
+  testClient = client;
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 function Harness() {
   const session = useRelaySession();
@@ -298,6 +307,39 @@ describe("group routing session writes", () => {
     await waitFor(() => expect(hook.result.current.busy).toBe(false));
     return hook;
   }
+
+  it("heals session_refresh_pending from a page-level query and refetches it", async () => {
+    let usageCalls = 0;
+    server.use(
+      post("relay_get_usage_models", () => {
+        usageCalls++;
+        return usageCalls === 1
+          ? new HttpResponse("relay.session_refresh_pending", { status: 500 })
+          : HttpResponse.json({ items: [], summary: null });
+      }),
+    );
+    // 页面级查询（用量页同款）：不经会话级 models/groups，自愈必须够到它
+    function PageProbe({ go }: { go: boolean }) {
+      const session = useRelaySession();
+      const q = useQuery({
+        queryKey: ["relaydesk", "usage-models", "probe"],
+        queryFn: () => relayApi.getUsageModels({ range: "24h" } as never),
+        retry: false,
+        staleTime: 0,
+        // 挂载期 refresh 彻底完结后才发请求，消除自愈被 refreshingRef 挡下的竞态
+        enabled: go && !!session.account && !session.refreshing,
+      });
+      return <p>{q.isSuccess ? "ok" : q.isError ? "err" : "idle"}</p>;
+    }
+    const { rerender } = render(<PageProbe go={false} />, { wrapper });
+    await waitFor(() => expect(refreshes).toBe(1));
+    rerender(<PageProbe go={true} />);
+    await screen.findByText("err");
+    // 自愈触发 refresh_account，成功后激活查询被重取并恢复
+    await waitFor(() => expect(refreshes).toBe(2));
+    await screen.findByText("ok");
+    expect(usageCalls).toBe(2);
+  });
   it("drops queued mappings when the session expires", async () => {
     const pending = gate();
     let requests = 0;

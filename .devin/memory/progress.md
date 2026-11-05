@@ -639,3 +639,39 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 验证：lib 3153/0 败、vitest 236/0 败、fmt 净、clippy 13 ≤ 基线、
   tsc+prettier 干净
 - T4 意图分类器按 M1 不做；文档 3 任务书 T0→T6 全部完成
+
+## 2026-11-06 会话自愈：页面级 pending → 共享 refresh 路径
+- 目标：任何 relay 查询拿到 session_refresh_pending 都触发共享续期，
+  不再只靠 models/groups（beta 日志实证 18min 拉不到数据的窗口期）
+- 实现（useRelaySession）：
+  - QueryCache+MutationCache 订阅 'error' action → relayErrorKey=pending
+    → requestHeal()（healPending 串行化 + 30s 冷却闸门）
+  - refreshAccount 成功后 invalidateQueries(refetchType:active，
+    排除自身 account)→激活查询静默重取恢复
+  - 冷却闸门防死循环：refresh 后重取仍持续 pending 说明救不活，
+    30s 内不再自动重试（页面错误 UI 照常）
+- 测试坑（fixture bug 非实现 bug）：wrapper 每次渲染 new
+  QueryClient → rerender 换 client，observer 钉在旧 client、
+  订阅迁到新 client → 事件错位。修：useState 初始化器稳住 client
+- 回归：groupRouting.test.tsx 页面级 pending → heal → refresh →
+  重取恢复（go 闸门等挂载 refresh 落定，无竞态）
+- 验证：vitest 237/237（含 App.test.tsx 持续 pending 不再死循环）、
+  tsc+prettier 干净
+
+## 2026-11-06 会话自愈：页面级 pending → 共享 refresh 路径
+- 目标：任何 relay 查询拿到 session_refresh_pending 都触发共享续期，
+  不再只靠 models/groups（beta 日志实证 18min 拉不到数据的窗口期）
+- 实现（useRelaySession）：
+  - QueryCache+MutationCache 订阅 'error' action → relayErrorKey=pending
+    → requestHeal()（healPending 串行化 + 30s 冷却闸门）
+  - refreshAccount 成功后 invalidateQueries(refetchType:active，
+    排除自身 account)→激活查询静默重取恢复
+  - 冷却闸门防死循环：refresh 后重取仍持续 pending 说明救不活，
+    30s 内不再自动重试（页面错误 UI 照常）
+- 测试坑（fixture bug 非实现 bug）：wrapper 每次渲染 new
+  QueryClient → rerender 换 client，observer 钉在旧 client、
+  订阅迁到新 client → 事件错位。修：useState 初始化器稳住 client
+- 回归：groupRouting.test.tsx 页面级 pending → heal → refresh →
+  重取恢复（go 闸门等挂载 refresh 落定，无竞态）
+- 验证：vitest 237/237（含 App.test.tsx 持续 pending 不再死循环）、
+  tsc+prettier 干净
