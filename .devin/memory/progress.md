@@ -390,6 +390,7 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   vitest 233/0 未匹配；tsc/prettier/cargo fmt 干净
 - 临时处置 ✅：队列还原 fast0/新渠道1/稳定2/分组3；codex 策略 order+user_set=1；beta 已重启 r2 版
 - D4 补测 ✅：rd/分组1→稳定-GPT 200/10.6s（上游实发 codex-auto-review，尝试表留痕）
-  ⚠️关键发现：该 lanes 的 config 把上游模型写死 codex-auto-review——RestKey.model 记的是
-  客户端模型名，固定映射线路下"按模型休息"会欠覆盖（挂起归因到客户端标签而非真实上游模型）
+  更正：普通请求零改写直透（用户确认"上游实发模型由会话端决定"，与现状一致）；
+  codex-auto-review 来自 rd/ 别名的按设计解析（forwarder ~2040）。RestKey.model=客户端
+  模型=上游模型，归因正确。已知边缘：rd/ 请求按别名而非解析后模型归因（影响小）
 - 偏差挂账：重建慢启动计数只用 90s 绝对阈值（无最快参照）；探测体仅 codex/claude 两种
