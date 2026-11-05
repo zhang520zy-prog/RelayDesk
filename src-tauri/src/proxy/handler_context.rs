@@ -175,6 +175,7 @@ impl RequestContext {
                 request_model: routing_model,
                 conv_key: conv_key.clone(),
                 within_turn,
+                body: Some(body),
             })
             .await
             .map_err(|e| match e {

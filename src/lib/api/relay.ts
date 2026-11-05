@@ -610,6 +610,7 @@ export const relayApi = {
       members?: PoolMemberInput[];
       strategy?: string;
       models?: string[];
+      rules?: RouteRule[];
     },
   ): Promise<void> {
     return await invoke("update_route_pool", {
@@ -619,6 +620,7 @@ export const relayApi = {
       members: patch.members ?? null,
       strategy: patch.strategy ?? null,
       models: patch.models ?? null,
+      rules: patch.rules ?? null,
     });
   },
 
@@ -885,6 +887,22 @@ export interface PoolMemberView {
 /** 写成员参数：裸 id（沿用请求模型）或 {lane,model?,effort?} 对象 */
 export type PoolMemberInput = string | { lane: string; model?: string; effort?: string };
 
+/** §3.3 路由规则：已设条件 AND 命中，useLane/useModel 命名的成员排第一 */
+export interface RouteRule {
+  useLane: string;
+  useModel?: string;
+  /** 压缩请求 */
+  compact?: boolean;
+  /** 请求带图片输入 */
+  images?: boolean;
+  /** 推理强度 ≥ 该档；"on"=显式带了任意强度 */
+  effort?: string;
+  /** 推理强度 ≤ 该档（要求请求显式带强度） */
+  effortMax?: string;
+  /** 上下文 ≥ N token */
+  tokens?: number;
+}
+
 export interface RoutePoolView {
   id: string;
   name: string;
@@ -892,6 +910,8 @@ export interface RoutePoolView {
   members: PoolMemberView[];
   /** 模型匹配模式（* 通配，小写）；空=承接所有模型 */
   models: string[];
+  /** §3.3 规则列表（按声明顺序评估） */
+  rules?: RouteRule[];
   inQueue: boolean;
 }
 

@@ -658,6 +658,10 @@ async fn log_usage_internal(
             key,
             (usage.cache_read_tokens + usage.cache_creation_tokens) as u64,
         );
+        // §3.3 T2：本轮上游报告 input_tokens 记为下轮规则的上下文下限
+        state
+            .provider_router
+            .note_turn_input(key, usage.input_tokens as u64);
     }
 
     let logger = UsageLogger::new(&state.db);

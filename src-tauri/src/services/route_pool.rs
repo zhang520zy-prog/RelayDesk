@@ -51,6 +51,9 @@ pub struct RoutePoolView {
     pub members: Vec<RoutePoolMemberView>,
     /// 模型匹配模式（glob `*`，大小写不敏感）。空列表=承接所有模型。
     pub models: Vec<String>,
+    /// §3.3 规则列表（按声明顺序评估）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<crate::proxy::route_rules::RouteRule>,
     pub in_queue: bool,
 }
 
@@ -162,7 +165,8 @@ fn effort_alias(name: &str) -> Option<&'static str> {
     }
 }
 
-fn effort_rank(name: &str) -> Option<usize> {
+/// 档位序（规则引擎做 ≥/≤ 比较共用此序）。
+pub(crate) fn effort_rank(name: &str) -> Option<usize> {
     let name = name.trim().to_lowercase();
     let canonical = effort_alias(&name).unwrap_or(name.as_str());
     EFFORT_RANK.iter().position(|r| *r == canonical)
@@ -212,6 +216,23 @@ pub fn nearest_effort(want: &str, levels: &[String]) -> String {
         }
     }
     best
+}
+
+/// §3.3 T2：分组规则列表（settings_config.poolRules，按声明顺序评估）。
+/// 条目 = RouteRule（use_lane/use_model + 条件 AND）。
+pub fn pool_rules(provider: &Provider) -> Vec<crate::proxy::route_rules::RouteRule> {
+    provider
+        .settings_config
+        .get("poolRules")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    serde_json::from_value::<crate::proxy::route_rules::RouteRule>(v.clone()).ok()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn pool_strategy(provider: &Provider) -> String {
@@ -382,6 +403,42 @@ fn member_to_json(member: &PoolMember) -> serde_json::Value {
     serde_json::Value::Object(obj)
 }
 
+/// 规则写前消毒：use_lane 非空且至少设一个条件才保留（§3.3 空规则
+/// 不命中任何东西，落盘只会变成噪音）；use_model 存小写。
+pub fn sanitize_rules(
+    rules: &[crate::proxy::route_rules::RouteRule],
+) -> Vec<crate::proxy::route_rules::RouteRule> {
+    rules
+        .iter()
+        .filter(|r| !r.use_lane.trim().is_empty())
+        .filter(|r| {
+            r.compact
+                || r.images
+                || r.effort.is_some()
+                || r.effort_max.is_some()
+                || r.tokens.is_some()
+        })
+        .cloned()
+        .map(|mut r| {
+            r.use_lane = r.use_lane.trim().to_string();
+            r.use_model = r
+                .use_model
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty());
+            r.effort = r
+                .effort
+                .map(|e| e.trim().to_lowercase())
+                .filter(|e| !e.is_empty());
+            r.effort_max = r
+                .effort_max
+                .map(|e| e.trim().to_lowercase())
+                .filter(|e| !e.is_empty());
+            r
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn update_route_pool(
     db: &Database,
     app_type: &str,
@@ -390,6 +447,7 @@ pub fn update_route_pool(
     members: Option<&[PoolMember]>,
     strategy: Option<&str>,
     models: Option<&[String]>,
+    rules: Option<&[crate::proxy::route_rules::RouteRule]>,
 ) -> Result<Provider, AppError> {
     let mut pool = db
         .get_provider_by_id(pool_id, app_type)?
@@ -416,6 +474,9 @@ pub fn update_route_pool(
     }
     if let Some(models) = models {
         pool.settings_config["poolModels"] = json!(sanitize_models(models));
+    }
+    if let Some(rules) = rules {
+        pool.settings_config["poolRules"] = json!(sanitize_rules(rules));
     }
     db.save_provider(app_type, &pool)?;
 
@@ -457,6 +518,7 @@ pub fn list_route_pools(db: &Database, app_type: &str) -> Result<Vec<RoutePoolVi
                     })
                 })
                 .collect(),
+            rules: pool_rules(p),
             in_queue: p.in_failover_queue,
         })
         .collect();
@@ -496,6 +558,7 @@ mod tests {
             None,
             Some(&[pm("a"), pm("b"), pm("a")]), // 重复成员去重
             Some("rotate"),
+            None,
             None,
         )
         .unwrap();
@@ -544,6 +607,7 @@ mod tests {
             Some(&[pm(&pool_b.id)]),
             None,
             None,
+            None,
         )
         .is_err());
         assert!(update_route_pool(
@@ -554,14 +618,23 @@ mod tests {
             Some(&[pm("g1")]),
             None,
             None,
+            None,
         )
         .is_err());
-        assert!(
-            update_route_pool(&db, "claude", &pool_a.id, None, None, Some("bogus"), None,).is_err()
-        );
+        assert!(update_route_pool(
+            &db,
+            "claude",
+            &pool_a.id,
+            None,
+            None,
+            Some("bogus"),
+            None,
+            None,
+        )
+        .is_err());
         // 非分组 id 不能走分组更新/删除
         db.save_provider("claude", &lane("plain")).unwrap();
-        assert!(update_route_pool(&db, "claude", "plain", None, None, None, None).is_err());
+        assert!(update_route_pool(&db, "claude", "plain", None, None, None, None, None).is_err());
         assert!(delete_route_pool(&db, "claude", "plain").is_err());
     }
 
@@ -583,6 +656,7 @@ mod tests {
                 "claude-sonnet*".into(), // 大小写归一后重复 → 去重
                 "   ".into(),            // 纯空白 → 丢弃
             ]),
+            None,
         )
         .unwrap();
         assert_eq!(pool_models(&updated), vec!["claude-sonnet*", "gpt-5"]);
@@ -614,11 +688,12 @@ mod tests {
             None,
             None,
             Some(&["sonnet".into()]),
+            None,
         )
         .unwrap();
         assert!(!pool_matches_model(&updated, Some("haiku")));
         let cleared =
-            update_route_pool(&db, "claude", &pool.id, None, None, None, Some(&[])).unwrap();
+            update_route_pool(&db, "claude", &pool.id, None, None, None, Some(&[]), None).unwrap();
         assert!(pool_matches_model(&cleared, Some("haiku")));
     }
 
@@ -697,6 +772,7 @@ mod tests {
                     effort: Some(" HIGH ".into()),
                 },
             ]),
+            None,
             None,
             None,
         )

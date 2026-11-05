@@ -532,3 +532,31 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 测试 5 个全绿：有效价排序/无价兜底/词切分/非对话过滤/倍率换算
 - clippy 15（含预存量 forwarder.rs:4170 identical_blocks，非本次引入）
 - 下一步：T2 规则引擎（§3.3：压缩/图片/推理强度/上下文，一轮内保持）
+
+## T2 完成（§3.3 规则引擎）— 待提交
+- 新模块 proxy/route_rules.rs（对齐 magpie gateway/rules.go +
+  compacting.go + grouprule.go）：
+  - RouteRule{use_lane,use_model,compact,images,effort(≥X/"on"),
+    effort_max(≤X，要求显式强度),tokens(≥N)}——条件 AND，
+    settings_config.poolRules 存取
+  - 事实提取 facts_of：tokens=请求体字节÷4 与上轮上报
+    input_tokens 取大；images 跨 Responses/Chat/Anthropic/Gemini
+    形态；effort 读 reasoning.effort/reasoning_effort/thinking(→on)；
+    compact 移植 magpie 词表（compactLead=2048，Codex
+    "CONTEXT CHECKPOINT COMPACTION"、Claude Code/OpenCode/Pi/
+    Gemini CLI/Qwen/Minis/Kimi）
+  - TurnRuleStore：conv|pool → {lane,model,rule,at} 24h 内存记忆；
+    同轮工具回传只沿用（规则改指不重判）；新一轮无论命中与否
+    覆盖记忆（防旧轮误伤，magpie use==""→Held）；压缩请求独立
+    匹配不写记忆；note_input 回写上下文下限
+- 接线：RouteRequest+body；expand_pool 策略排序后应用规则
+  （命中成员提首，其余保序）；handler_context 传 body；
+  response_processor note_turn_input
+- 存储：pool_rules() 读取；update_route_pool +rules 参数；
+  sanitize_rules（use_lane 非空+至少一条件）；RoutePoolView+rules；
+  命令层/前端 relay.ts RouteRule 类型与 rules 参数同步
+- effort_rank 提为 pub(crate) 供 ≥/≤ 比较共用
+- 测试 15 个新绿：条件单测 8 + 集成 7（提首/同轮沿用/规则变更
+  失效/压缩独立/effort_max 模板形态/token 下限/新轮覆盖旧记忆）
+- 验证：lib 3143/0 败、tsc 通过
+- 下一步：T3 三模板+自动成组 rd/auto/<model> 界面（§3.5）

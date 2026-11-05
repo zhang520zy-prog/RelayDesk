@@ -43,6 +43,8 @@ pub struct RouteRequest<'a> {
     pub conv_key: Option<String>,
     /// §7.2 同一轮内（请求末条为工具结果）
     pub within_turn: bool,
+    /// §3.3 T2：原始请求体（规则条件评估——压缩/图片/推理强度/体大小）
+    pub body: Option<&'a serde_json::Value>,
 }
 
 /// §6.1 队列格：一条线路或一个分组（成员已按分组策略排好序）。
@@ -183,6 +185,8 @@ pub struct ProviderRouter {
     pub rest_table: crate::proxy::rest::RestTable,
     /// §5.10 r3 探测状态：休息线路的模型列表探测计划/解除记忆
     pub probe_state: crate::proxy::probe::ProbeState,
+    /// §3.3 T2 规则引擎的回合决策记忆（一轮内沿用判断 + input token 下限）
+    pub turn_rules: crate::proxy::route_rules::TurnRuleStore,
     /// smart 策略读取的额度快照（托管订阅账号按 account_id 查）；
     /// None 时 smart 策略退化为队列原序
     usage_cache: Option<Arc<crate::services::usage_cache::UsageCache>>,
@@ -204,6 +208,7 @@ impl ProviderRouter {
             rotate_cursors: Arc::new(RwLock::new(HashMap::new())),
             rest_table: crate::proxy::rest::RestTable::new(),
             probe_state: crate::proxy::probe::ProbeState::default(),
+            turn_rules: crate::proxy::route_rules::TurnRuleStore::default(),
             usage_cache: None,
             in_flight: Arc::new(std::sync::Mutex::new(HashMap::new())),
         };
@@ -268,6 +273,7 @@ impl ProviderRouter {
             request_model,
             conv_key: session_key.map(|k| format!("sess:{k}")),
             within_turn: false,
+            body: None,
         })
         .await
         .map(|plan| plan.providers())
@@ -315,6 +321,7 @@ impl ProviderRouter {
                     &mut std::collections::HashSet::new(),
                     &mut total_providers,
                     &mut circuit_open_count,
+                    req,
                 )
                 .await;
             if members.is_empty() {
@@ -395,6 +402,7 @@ impl ProviderRouter {
                             &mut selected_ids,
                             &mut total_providers,
                             &mut circuit_open_count,
+                            req,
                         )
                         .await;
                     if !members.is_empty() {
@@ -436,6 +444,7 @@ impl ProviderRouter {
                                 &mut fallback_ids,
                                 &mut total_providers,
                                 &mut circuit_open_count,
+                                req,
                             )
                             .await;
                         if !members.is_empty() {
@@ -464,6 +473,7 @@ impl ProviderRouter {
                             &mut selected_ids,
                             &mut total_providers,
                             &mut circuit_open_count,
+                            req,
                         )
                         .await;
                     if !members.is_empty() {
@@ -575,6 +585,7 @@ impl ProviderRouter {
         selected_ids: &mut std::collections::HashSet<String>,
         total_providers: &mut usize,
         circuit_open_count: &mut usize,
+        req: &RouteRequest<'_>,
     ) -> Vec<Provider> {
         if !crate::services::route_pool::pool_matches_model(pool, request_model) {
             log::debug!(
@@ -611,7 +622,54 @@ impl ProviderRouter {
             self.apply_pool_strategy(app_type, pool, &mut members, request_model)
                 .await;
         }
+        // §3.3 T2：规则只在用户一轮开始时判断一次，命中成员提到第一位，
+        // 其余成员保持策略序在后方故障转移；同轮工具回传沿用记忆。
+        if !members.is_empty() {
+            if let Some(body) = req.body {
+                let rules = crate::services::route_pool::pool_rules(pool);
+                if !rules.is_empty() {
+                    let facts = crate::proxy::route_rules::facts_of(
+                        body,
+                        req.conv_key
+                            .as_deref()
+                            .map(|k| self.turn_rules.last_input(k))
+                            .unwrap_or(0),
+                    );
+                    if let Some(dec) = self.turn_rules.decide(
+                        &pool.id,
+                        req.conv_key.as_deref(),
+                        req.within_turn,
+                        &rules,
+                        &members,
+                        &facts,
+                    ) {
+                        if dec.member_idx > 0 {
+                            let m = members.remove(dec.member_idx);
+                            members.insert(0, m);
+                        }
+                        log::debug!(
+                            "[{app_type}] 路由规则命中: pool={} rule={:?} → {} {}{}",
+                            pool.id,
+                            dec.rule,
+                            dec.member_key.0,
+                            dec.member_key.1.as_deref().unwrap_or(""),
+                            if dec.reused {
+                                "（沿用本轮判断）"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                }
+            }
+        }
         members
+    }
+
+    /// §3.3 T2 token 下限：上游结算的 input_tokens 回写会话键，
+    /// 下轮规则评估取 max(体÷4, 该值)。
+    pub fn note_turn_input(&self, conv_key: &str, input_tokens: u64) {
+        self.turn_rules.note_input(conv_key, input_tokens);
     }
 
     /// 分组内策略：成员子列表独立排序；rotate/weight 游标按分组隔离
@@ -1898,6 +1956,23 @@ mod tests {
             request_model: None,
             conv_key: conv_key.map(str::to_string),
             within_turn,
+            body: None,
+        }
+    }
+
+    /// §3.3 T2 测试：带请求体的选路请求
+    fn plan_req_body<'a>(
+        conv_key: Option<&'a str>,
+        within_turn: bool,
+        body: &'a serde_json::Value,
+    ) -> RouteRequest<'a> {
+        RouteRequest {
+            app_type: "claude",
+            session_key: None,
+            request_model: None,
+            conv_key: conv_key.map(str::to_string),
+            within_turn,
+            body: Some(body),
         }
     }
 
@@ -1986,6 +2061,7 @@ mod tests {
             request_model: Some("rd/pool-1"),
             conv_key: Some("sess:k".to_string()),
             within_turn: false,
+            body: None,
         };
         let plan = router.plan(&req).await.unwrap();
         let ids: Vec<String> = plan.providers().iter().map(|p| p.id.clone()).collect();
@@ -2036,6 +2112,7 @@ mod tests {
                 request_model: Some(m),
                 conv_key: None,
                 within_turn: false,
+                body: None,
             }
         }
         let ids = |plan: &RoutePlan| {
@@ -2544,6 +2621,7 @@ mod tests {
                 request_model: None,
                 conv_key: None,
                 within_turn: false,
+                body: None,
             })
             .await
             .unwrap();
@@ -2980,6 +3058,268 @@ mod tests {
         db.update_proxy_config_for_app(config).await.unwrap();
     }
 
+    /// §3.3 T2：带规则的分组 fixture（poolRules + 可选模型成员）
+    fn pool_with_rules(id: &str, members: serde_json::Value, rules: serde_json::Value) -> Provider {
+        let mut p = Provider::with_id(
+            id.to_string(),
+            format!("Pool {id}"),
+            json!({
+                "poolMembers": members,
+                "poolStrategy": "order",
+                "poolRules": rules,
+            }),
+            None,
+        );
+        p.meta = Some(ProviderMeta {
+            provider_type: Some(crate::services::route_pool::POOL_PROVIDER_TYPE.to_string()),
+            ..Default::default()
+        });
+        p
+    }
+
+    /// T2 测试基建：lanes a/b + 单个分组（队列只放它，首位候选即组首）。
+    async fn rules_pool_db(pool: Provider) -> Arc<Database> {
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b"] {
+            db.save_provider(
+                "claude",
+                &Provider::with_id(id.into(), format!("P{id}"), json!({}), None),
+            )
+            .unwrap();
+        }
+        db.save_provider("claude", &pool).unwrap();
+        db.add_to_failover_queue("claude", &pool.id).unwrap();
+        enable_failover(&db, "claude").await;
+        db
+    }
+
+    /// 图片规则命中 → 点名成员提到组首；无图请求保持成员序。
+    #[tokio::test]
+    #[serial]
+    async fn rule_promotes_named_member_to_front() {
+        let _home = TempHome::new();
+        let pool = pool_with_rules(
+            "pool-r",
+            json!(["a", "b"]),
+            json!([{"useLane": "b", "images": true}]),
+        );
+        let db = rules_pool_db(pool).await;
+        let router = ProviderRouter::new(db);
+
+        let img_body = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"看"},
+            {"type":"input_image","image_url":"data:image/png;base64,x"}
+        ]}]});
+        let req = plan_req_body(None, false, &img_body);
+        let plan = router.plan(&req).await.unwrap();
+        assert_eq!(plan.providers()[0].id, "b", "图片规则命中应点名 b");
+
+        let txt_body = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"hi"}
+        ]}]});
+        let req2 = plan_req_body(None, false, &txt_body);
+        let plan2 = router.plan(&req2).await.unwrap();
+        assert_eq!(plan2.providers()[0].id, "a", "无命中保持成员序");
+    }
+
+    /// §3.3：一轮内工具回传沿用本轮开始时的判断，不重判。
+    #[tokio::test]
+    #[serial]
+    async fn rule_decision_reused_within_turn() {
+        let _home = TempHome::new();
+        let pool = pool_with_rules(
+            "pool-r",
+            json!(["a", "b"]),
+            json!([{"useLane": "b", "images": true}]),
+        );
+        let db = rules_pool_db(pool).await;
+        let router = ProviderRouter::new(db);
+
+        // 新一轮带图 → 判给 b，写入回合记忆
+        let img_body = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"看"},
+            {"type":"input_image","image_url":"data:x"}
+        ]}]});
+        let req = plan_req_body(Some("sess:k1"), false, &img_body);
+        let plan = router.plan(&req).await.unwrap();
+        assert_eq!(plan.providers()[0].id, "b");
+
+        // 同轮工具回传（无图）→ 沿用 b，不因 facts 改变重判
+        let tool_body = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"hi"}
+        ]},{"type":"function_call_output","output":"ok"}]});
+        let req2 = plan_req_body(Some("sess:k1"), true, &tool_body);
+        let plan2 = router.plan(&req2).await.unwrap();
+        assert_eq!(plan2.providers()[0].id, "b", "同轮回传应沿用本轮判断");
+    }
+
+    /// 规则被编辑指向另一成员 → 同轮记忆失效，走默认序（magpie
+    /// tr.use 校验的移植语义）。
+    #[tokio::test]
+    #[serial]
+    async fn rule_decision_dropped_when_rule_changes() {
+        let _home = TempHome::new();
+        let pool = pool_with_rules(
+            "pool-r",
+            json!(["a", "b"]),
+            json!([{"useLane": "b", "images": true}]),
+        );
+        let db = rules_pool_db(pool).await;
+        let router = ProviderRouter::new(db.clone());
+
+        let img_body = json!({"input":[{"role":"user","content":[
+            {"type":"input_image","image_url":"data:x"}
+        ]}]});
+        let req = plan_req_body(Some("sess:k2"), false, &img_body);
+        let plan = router.plan(&req).await.unwrap();
+        assert_eq!(plan.providers()[0].id, "b");
+
+        // 改规则：点名 a
+        let mut p = db.get_provider_by_id("pool-r", "claude").unwrap().unwrap();
+        p.settings_config["poolRules"] = json!([{"useLane": "a", "images": true}]);
+        db.save_provider("claude", &p).unwrap();
+
+        let tool_body = json!({"input":[{"type":"function_call_output","output":"ok"}]});
+        let req2 = plan_req_body(Some("sess:k2"), true, &tool_body);
+        let plan2 = router.plan(&req2).await.unwrap();
+        assert_eq!(plan2.providers()[0].id, "a", "规则改指 a 后同轮不再钉 b");
+    }
+
+    /// 压缩请求独立命中且不写回合记忆——其后新一轮仍按默认序走。
+    #[tokio::test]
+    #[serial]
+    async fn compact_rule_routes_standalone_without_caching() {
+        let _home = TempHome::new();
+        let pool = pool_with_rules(
+            "pool-r",
+            json!(["a", "b"]),
+            json!([{"useLane": "b", "compact": true}]),
+        );
+        let db = rules_pool_db(pool).await;
+        let router = ProviderRouter::new(db);
+
+        let compact_body = json!({"input":[
+            {"role":"user","content":[{"type":"input_text","text":"You are performing a CONTEXT CHECKPOINT COMPACTION. Summarize…"}]}
+        ]});
+        let req = plan_req_body(Some("sess:k3"), false, &compact_body);
+        let plan = router.plan(&req).await.unwrap();
+        assert_eq!(plan.providers()[0].id, "b", "压缩请求独立命中便宜成员");
+        assert_eq!(router.turn_rules.len(), 0, "压缩命中不写回合记忆");
+
+        // 新一轮普通请求：无命中 → 默认序 a
+        let plain = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"下一个问题"}
+        ]}]});
+        let req2 = plan_req_body(Some("sess:k3"), false, &plain);
+        let plan2 = router.plan(&req2).await.unwrap();
+        assert_eq!(plan2.providers()[0].id, "a");
+    }
+
+    /// 模板形态：members {a:big, b:small} + 规则 {effortMax:medium → b}。
+    /// low→b；high→a；未指定→a（§3.5 未指定走强模型）。
+    #[tokio::test]
+    #[serial]
+    async fn effort_max_routes_cheap_member() {
+        let _home = TempHome::new();
+        let pool = pool_with_rules(
+            "pool-r",
+            json!([{"lane": "a", "model": "big"}, {"lane": "b", "model": "small"}]),
+            json!([{"useLane": "b", "useModel": "small", "effortMax": "medium"}]),
+        );
+        let db = rules_pool_db(pool).await;
+        let router = ProviderRouter::new(db);
+
+        let mk = |effort: Option<&str>| {
+            let mut b = json!({"input":[{"role":"user","content":[
+                {"type":"input_text","text":"hi"}
+            ]}]});
+            if let Some(e) = effort {
+                b["reasoning"] = json!({"effort": e});
+            }
+            b
+        };
+        for (effort, want) in [
+            (Some("low"), "b"),
+            (Some("medium"), "b"),
+            (Some("high"), "a"),
+            (None, "a"),
+        ] {
+            let body = mk(effort);
+            let req = plan_req_body(None, false, &body);
+            let plan = router.plan(&req).await.unwrap();
+            assert_eq!(plan.providers()[0].id, want, "effort={effort:?}");
+        }
+    }
+
+    /// 回归：新一轮无命中必须覆盖旧轮记忆——旧轮的命中不得误伤
+    /// 新一轮的同轮工具回传（magpie Held/use=="" 语义）。
+    #[tokio::test]
+    #[serial]
+    async fn new_turn_without_hit_clears_prior_decision() {
+        let _home = TempHome::new();
+        let pool = pool_with_rules(
+            "pool-r",
+            json!(["a", "b"]),
+            json!([{"useLane": "b", "images": true}]),
+        );
+        let db = rules_pool_db(pool).await;
+        let router = ProviderRouter::new(db);
+
+        // 轮1：带图 → 判给 b
+        let img_body = json!({"input":[{"role":"user","content":[
+            {"type":"input_image","image_url":"data:x"}
+        ]}]});
+        let req = plan_req_body(Some("sess:k9"), false, &img_body);
+        assert_eq!(router.plan(&req).await.unwrap().providers()[0].id, "b");
+
+        // 轮2：新一轮无图 → 无命中，按默认序 a，且清掉 b 的记忆
+        let plain = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"新一轮"}
+        ]}]});
+        let req2 = plan_req_body(Some("sess:k9"), false, &plain);
+        assert_eq!(router.plan(&req2).await.unwrap().providers()[0].id, "a");
+
+        // 轮2 的工具回传：不得沿用轮1的 b
+        let tool = json!({"input":[{"type":"function_call_output","output":"ok"}]});
+        let req3 = plan_req_body(Some("sess:k9"), true, &tool);
+        assert_eq!(
+            router.plan(&req3).await.unwrap().providers()[0].id,
+            "a",
+            "新一轮已判默认序，同轮回传不得沿用旧轮的 b"
+        );
+    }
+
+    /// 上下文条件：体÷4 与上轮上报 input 取大后 ≥N 命中。
+    #[tokio::test]
+    #[serial]
+    async fn tokens_rule_uses_reported_input_floor() {
+        let _home = TempHome::new();
+        let pool = pool_with_rules(
+            "pool-r",
+            json!(["a", "b"]),
+            json!([{"useLane": "b", "tokens": 100000}]),
+        );
+        let db = rules_pool_db(pool).await;
+        let router = ProviderRouter::new(db);
+
+        let small = json!({"input":[{"role":"user","content":[
+            {"type":"input_text","text":"hi"}
+        ]}]});
+        let req = plan_req_body(Some("sess:k4"), false, &small);
+        let plan = router.plan(&req).await.unwrap();
+        assert_eq!(plan.providers()[0].id, "a", "小请求不达阈值");
+
+        // 上游上轮报告 120k input → 下限命中
+        router.note_turn_input("sess:k4", 120_000);
+        let req2 = plan_req_body(Some("sess:k4"), false, &small);
+        let plan2 = router.plan(&req2).await.unwrap();
+        assert_eq!(
+            plan2.providers()[0].id,
+            "b",
+            "上轮 input 下限应触发阈值规则"
+        );
+    }
+
     #[tokio::test]
     #[serial]
     async fn test_pool_expands_to_members_in_queue() {
@@ -3298,6 +3638,7 @@ mod tests {
             Some(&[pool_member("m1"), pool_member("m2")]),
             None,
             None,
+            None,
         )
         .unwrap();
         // 当前供应商=分组本体；update_route_pool 已把分组入队，这里再移出模拟空队列
@@ -3344,6 +3685,7 @@ mod tests {
             Some(&[pool_member("m1"), pool_member("m2")]),
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -3380,6 +3722,7 @@ mod tests {
             Some(&[pool_member("m1")]),
             None,
             Some(&["gpt-*".to_string()]),
+            None,
         )
         .unwrap();
 
@@ -3439,6 +3782,7 @@ mod tests {
                 },
                 pool_member("m2"),
             ]),
+            None,
             None,
             None,
         )

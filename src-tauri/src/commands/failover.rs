@@ -1101,6 +1101,7 @@ pub async fn update_route_pool(
     members: Option<Vec<PoolMemberArg>>,
     strategy: Option<String>,
     models: Option<Vec<String>>,
+    rules: Option<Vec<crate::proxy::route_rules::RouteRule>>,
 ) -> Result<crate::provider::Provider, String> {
     require_failover_app(&app_type)?;
     let member_specs: Option<Vec<crate::services::route_pool::PoolMember>> =
@@ -1113,6 +1114,7 @@ pub async fn update_route_pool(
         member_specs.as_deref(),
         strategy.as_deref(),
         models.as_deref(),
+        rules.as_deref(),
     )
     .map_err(|e| e.to_string())
 }
@@ -1163,6 +1165,7 @@ pub async fn add_relay_group_to_pool(
         &pool_id,
         None,
         Some(&members),
+        None,
         None,
         None,
     )
