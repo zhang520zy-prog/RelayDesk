@@ -821,6 +821,7 @@
   "poolEdit": "编辑",
   "poolDone": "完成",
   "restHint": "休息至 {{time}}（{{cls}}），点击立即重试",
+  "probeHint": "后台检测中，下次 {{time}}",
   "proxyBypassed": "系统代理已暂时绕过，至 {time}",
   "proxyBypassedHint": "自动检测的代理连续连接失败，已临时直连；到期自动恢复",
   "restoreProxy": "恢复使用代理",

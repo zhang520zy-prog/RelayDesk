@@ -181,6 +181,8 @@ pub struct ProviderRouter {
     rotate_cursors: Arc<RwLock<HashMap<String, usize>>>,
     /// 休息表（§5.1）：失败线路按类别休息，内存态不写盘
     pub rest_table: crate::proxy::rest::RestTable,
+    /// §5.10 r3 探测状态：休息线路的模型列表探测计划/解除记忆
+    pub probe_state: crate::proxy::probe::ProbeState,
     /// smart 策略读取的额度快照（托管订阅账号按 account_id 查）；
     /// None 时 smart 策略退化为队列原序
     usage_cache: Option<Arc<crate::services::usage_cache::UsageCache>>,
@@ -201,6 +203,7 @@ impl ProviderRouter {
             signals_rebuilt: Arc::new(std::sync::Mutex::new(HashSet::new())),
             rotate_cursors: Arc::new(RwLock::new(HashMap::new())),
             rest_table: crate::proxy::rest::RestTable::new(),
+            probe_state: crate::proxy::probe::ProbeState::default(),
             usage_cache: None,
             in_flight: Arc::new(std::sync::Mutex::new(HashMap::new())),
         };
@@ -710,29 +713,19 @@ impl ProviderRouter {
                     }
                     _ => std::cmp::Ordering::Equal,
                 })
-                // 第三层-3：首字节衰减平均（真实测量；无测量值用测速样本兜底排序），
-                // 相差不到 20% 视为相同
-                .then_with(|| {
-                    let ea = a.first_byte_ms.or_else(|| {
-                        self.route_signals
-                            .probe_first_byte_avg(&providers[i].id, &emodels[i])
-                    });
-                    let eb = b.first_byte_ms.or_else(|| {
-                        self.route_signals
-                            .probe_first_byte_avg(&providers[j].id, &emodels[j])
-                    });
-                    match (ea, eb) {
-                        (Some(x), Some(y)) => {
-                            if first_byte_faster(x, y) {
-                                std::cmp::Ordering::Less
-                            } else if first_byte_faster(y, x) {
-                                std::cmp::Ordering::Greater
-                            } else {
-                                std::cmp::Ordering::Equal
-                            }
+                // 第三层-3：首字节衰减平均（只用真实请求测量——§5.10 r3
+                // 后台探测走模型列表，不产生速度样本），相差不到 20% 视为相同
+                .then_with(|| match (a.first_byte_ms, b.first_byte_ms) {
+                    (Some(x), Some(y)) => {
+                        if first_byte_faster(x, y) {
+                            std::cmp::Ordering::Less
+                        } else if first_byte_faster(y, x) {
+                            std::cmp::Ordering::Greater
+                        } else {
+                            std::cmp::Ordering::Equal
                         }
-                        _ => std::cmp::Ordering::Equal,
                     }
+                    _ => std::cmp::Ordering::Equal,
                 })
         });
         let result: Vec<Provider> = indexed.iter().map(|&i| providers[i].clone()).collect();

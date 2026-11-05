@@ -821,6 +821,7 @@
   "poolEdit": "Edit",
   "poolDone": "Done",
   "restHint": "Resting until {{time}} ({{cls}}) — click to retry now",
+  "probeHint": "Checking in background, next at {{time}}",
   "proxyBypassed": "System proxy bypassed until {time}",
   "proxyBypassedHint": "Detected proxy kept failing to connect; direct until cooldown ends",
   "restoreProxy": "Restore proxy",

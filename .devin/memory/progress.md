@@ -453,3 +453,39 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   f0edb4c0 已提交；beta 15:40 重启新二进制、15721 监听、接管恢复
 - 待验证：用户开桌面端应零等待——会话经 DB+兜底表已可见，文件改写
   在用户无感的后台完成
+
+## 2026-11-05 19:05 — 阶段A（第4轮报告 D1/D3）+ 阶段B（§5.10 r3 模型列表探测）
+- 阶段A 已提交 1063032b：route_signals 删 SLOW_ABS_MS、is_slow 只剩相对
+  阈值（>3×同模型最快 且 >30s）；codex.rs 加 effective_outbound_model；
+  provider_router/forwarder 的尝试记录/休息键/首包信号全部按实发上游
+  模型归因（rd/别名→成员实发模型）
+- 阶段B（§5.10 r3，对齐 magpie internal/gateway/rest_probe.go）：
+  - probe.rs 全量重写：删主动流式对话探测（/responses input:"hi" 消耗
+    额度那套），改为只对"整条线路休息（model=None）+ Upstream5xx/
+    Transport/FirstByteTimeout + 非 RetryAfter/ResetsAt"排程探测
+  - 探测请求 = services/model_fetch::fetch_models（GET models 列表，
+    不耗额度），20s 超时；阶梯 1→2→5→10min 之后保持 10min；休息结束
+    前 30s 内不探（probe_before + REST_MARGIN）
+  - 探测成功只清该 lane 级条目（且仅在 until 未变=同一条休息时清，
+    对齐 magpie probed()），不碰按模型条目；解除记入 lifted
+  - 防反复：lifted 后 30min 内同 lane 又休息 → missed，真实请求成功
+    （forwarder record_success_result → probe_state.note_real_success）
+    前不再探；休息换新（until 变）重置阶梯；stale 计划自动清
+  - 不探：OAuth 策略（CodexOAuth/XaiOAuth/GoogleOAuth/GitHubCopilot）
+    + auth_binding ManagedAccount（magpie 不探订阅账号）；分组行不会在
+    休息表；慢档不进休息表→结构性不探
+  - route_signals 删 probe_first_byte EWMA 全套（record_probe_first_byte/
+    probe_first_byte_avg/effective_first_byte + provider_router 排序兜底）
+    ——§5.10 r3：探测不产生速度样本，快慢只由真实请求判定
+  - 路由页/快捷栏休息徽标 title 追加"后台检测中，下次 HH:MM"
+    （probeHint，zh/en；RoutingViewRow.probe_next_epoch ←
+    probe_state.next_probe_epoch）
+- 测试（§5.10 指定全部存在且通过 + 增补）：
+  probe_only_for_transport_class_rests、probe_uses_model_list_not_chat
+  （TCP 桩断言 GET */models、无 /responses /chat/completions）、
+  probe_steps_1_2_5_10_minutes、probe_success_clears_only_lane_rest、
+  probe_miss_stops_until_real_success、slow_lane_never_probed、
+  probe_skips_oauth_and_managed_providers
+- 验证：lib 3117/0 败；clippy 基线 14；vitest 233/19；tsc 干净；fmt 已跑
+- 阶段B 提交：待本次 commit（信息含 §5.10）
+- 下一步：文档3 T0 分组成员 {lane,model,effort} 结构

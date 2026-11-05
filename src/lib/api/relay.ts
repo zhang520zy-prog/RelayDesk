@@ -844,6 +844,8 @@ export interface RoutingViewRow {
   restUntilEpoch?: number;
   /** 休息原因分类（Auth/RateLimit/Transport 等） */
   restClass?: string;
+  /** §5.10 后台探测的下一次探测时刻 epoch 秒；不在探测计划中为 undefined */
+  probeNextEpoch?: number;
   todayRequests: number;
   avgLatencyMs: number | null;
   /** 近 24h 成功率 0-1；null=无请求记录 */

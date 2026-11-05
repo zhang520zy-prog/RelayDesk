@@ -515,6 +515,11 @@ impl RequestForwarder {
                 model: None,
             };
             self.router.rest_table.clear(&lane_key);
+            // §5.10 r3：真实请求成功——该线路的探测记忆复位
+            // （探测解除后 30min 内再失败不探，直到这里被真实成功清掉）
+            self.router
+                .probe_state
+                .note_real_success(app_type, provider_id);
             // 同模型的非 SlowStart 条目（如 ModelUnavailable）随成功清除
             let last_model = self
                 .attempt_records

@@ -618,10 +618,14 @@ function AppRoutingCard({ app }: { app: string }) {
                     <button
                       type="button"
                       className="rd-sunk-badge"
-                      title={t("restHint", {
+                      title={`${t("restHint", {
                         time: fmtClock(c.restUntilEpoch),
                         cls: c.restClass ?? "",
-                      })}
+                      })}${
+                        c.probeNextEpoch != null
+                          ? ` · ${t("probeHint", { time: fmtClock(c.probeNextEpoch) })}`
+                          : ""
+                      }`}
                       onClick={() =>
                         void write(() => relayApi.unrestProvider(c.providerId))
                       }

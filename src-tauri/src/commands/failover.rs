@@ -497,6 +497,9 @@ pub struct RoutingViewRow {
     /// 休息原因标签（Auth/RateLimit/Transport 等的界面文案键）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest_class: Option<String>,
+    /// §5.10 r3 后台探测的下一次探测时刻（epoch 秒）；不在探测计划中为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_next_epoch: Option<i64>,
     pub today_requests: i64,
     pub avg_latency_ms: Option<u64>,
     /// 近 24h 成功率（0.0-1.0）；无请求记录时为 None，前端显 "—" 不误导
@@ -712,6 +715,15 @@ pub async fn get_routing_view(
             circuit: circuit.to_string(),
             rest_until_epoch: resting.get(&pid).map(|v| v.until_epoch),
             rest_class: resting.get(&pid).map(|v| format!("{:?}", v.class)),
+            // §5.10 r3：该线路的模型列表探测排程（仅休息中的连接类故障有）
+            probe_next_epoch: router.as_ref().and_then(|r| {
+                r.probe_state
+                    .next_probe_epoch(&crate::proxy::rest::RestKey {
+                        app_type: app_type.clone(),
+                        provider_id: pid.clone(),
+                        model: None,
+                    })
+            }),
             today_requests: counts.get(&pid).copied().unwrap_or(0),
             avg_latency_ms: latency.get(&pid).copied(),
             // get_provider_stats 返回 0–100 百分数；视图契约是 0–1 小数（前端 *100 显示）

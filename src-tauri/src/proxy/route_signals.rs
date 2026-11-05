@@ -74,9 +74,6 @@ pub struct RouteSignals {
     /// (provider_id, model) -> (ewma_ms, last_update)
     /// r2：按线路+实际发出的模型统计，luna 9s 与 sol 200s 不混均。
     first_byte: RwLock<HashMap<(String, String), (f64, Instant)>>,
-    /// 主动测速样本（独立于真实请求 EWMA，不混入）：
-    /// (provider_id, model) -> (ewma_ms, last_update)
-    probe_first_byte: RwLock<HashMap<(String, String), (f64, Instant)>>,
     /// 探测游标：每 20 个请求提一条未测线路（§8.2）
     explore_counters: RwLock<HashMap<String, u64>>,
 }
@@ -91,7 +88,6 @@ impl RouteSignals {
     pub fn new() -> Self {
         Self {
             first_byte: RwLock::new(HashMap::new()),
-            probe_first_byte: RwLock::new(HashMap::new()),
             explore_counters: RwLock::new(HashMap::new()),
         }
     }
@@ -114,36 +110,6 @@ impl RouteSignals {
                 entry.1 = now;
             }
         }
-    }
-
-    /// 主动测速样本：与真实请求 EWMA 分离存放，仅用于恢复判断与相对排序。
-    pub fn record_probe_first_byte(&self, provider_id: &str, model: &str, ms: u64) {
-        let mut map = self
-            .probe_first_byte
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        let key = (provider_id.to_string(), model.to_string());
-        match map.get_mut(&key) {
-            None => {
-                map.insert(key, (ms as f64, now));
-            }
-            Some(entry) => {
-                let dt = now.duration_since(entry.1).as_secs_f64();
-                let w = 0.5f64.powf(dt / FIRST_BYTE_HALF_LIFE.as_secs_f64());
-                entry.0 = (entry.0 * w + ms as f64) / (w + 1.0);
-                entry.1 = now;
-            }
-        }
-    }
-
-    /// 测速样本均值（None = 无）。
-    pub fn probe_first_byte_avg(&self, provider_id: &str, model: &str) -> Option<f64> {
-        self.probe_first_byte
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&(provider_id.to_string(), model.to_string()))
-            .map(|(avg, _)| *avg)
     }
 
     /// 启动重建：按时间正序 fold 近 24h 的成功样本。
@@ -197,12 +163,6 @@ impl RouteSignals {
                 .reduce(f64::min);
         }
         vals.into_iter().reduce(f64::min)
-    }
-
-    /// 排序用的有效首字节：真实测量优先，测速样本兜底（未知档相对排序）。
-    pub fn effective_first_byte(&self, provider_id: &str, model: &str) -> Option<f64> {
-        self.first_byte_avg(provider_id, model)
-            .or_else(|| self.probe_first_byte_avg(provider_id, model))
     }
 
     /// §8.2 探测游标：返回本次请求是否应该探测一条未测线路
@@ -383,16 +343,6 @@ mod tests {
         assert!((s.first_byte_avg("p1", "m1").unwrap() - 5_000.0).abs() < 1.0);
         assert!((s.first_byte_avg("p1", "m2").unwrap() - 50_000.0).abs() < 1.0);
         assert!(s.first_byte_avg("p1", "m3").is_none());
-    }
-
-    #[test]
-    fn probe_ewma_separate_from_real() {
-        let s = RouteSignals::new();
-        s.record_probe_first_byte("p1", "m1", 3_000);
-        assert!(s.first_byte_avg("p1", "m1").is_none());
-        assert_eq!(s.probe_first_byte_avg("p1", "m1"), Some(3_000.0));
-        // effective_first_byte 用探测读数兜底
-        assert_eq!(s.effective_first_byte("p1", "m1"), Some(3_000.0));
     }
 
     #[test]
