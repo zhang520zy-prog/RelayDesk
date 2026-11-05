@@ -13,6 +13,18 @@ use super::super::{lock_conn, Database};
 pub(crate) const PRICING_SOURCE_RESPONSE: &str = "response";
 pub(crate) const PRICING_SOURCE_REQUEST: &str = "request";
 
+/// 本地时区当天零点的 epoch 秒（"今日次数"切分边界，S1-7）。
+pub(crate) fn local_day_start_epoch() -> i64 {
+    use chrono::TimeZone;
+    let today = chrono::Local::now().date_naive();
+    let midnight = today.and_hms_opt(0, 0, 0).unwrap_or_default();
+    chrono::Local
+        .from_local_datetime(&midnight)
+        .single()
+        .unwrap_or_default()
+        .timestamp()
+}
+
 /// 单条代理请求日志（路由实况回放用，字段是 proxy_request_logs 列子集）
 #[derive(Debug, Clone)]
 pub struct RecentRequestLog {
@@ -228,22 +240,25 @@ impl Database {
         Ok(())
     }
 
-    /// 各供应商当天（UTC）请求数，供 usage 路由策略排序
+    /// 各供应商当天（本地日期）请求数，供 usage 路由策略排序
+    /// S1-7：按本地零点切分——UTC 零点在日本时间 09:00 会把"今天上午"
+    /// 的请求算进"昨天"。
     pub fn get_provider_request_counts_today(
         &self,
         app_type: &str,
     ) -> Result<std::collections::HashMap<String, i64>, AppError> {
         let conn = lock_conn!(self.conn);
+        let today_start = local_day_start_epoch();
         let mut stmt = conn
             .prepare(
                 "SELECT provider_id, COUNT(*) FROM proxy_request_logs
                  WHERE app_type = ?1
-                   AND created_at >= CAST(strftime('%s','now','start of day') AS INTEGER)
+                   AND created_at >= ?2
                  GROUP BY provider_id",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
         let rows = stmt
-            .query_map([app_type], |row| {
+            .query_map(rusqlite::params![app_type, today_start], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -1379,6 +1394,34 @@ mod tests {
             |r| r.get(0),
         )?;
         assert_eq!(remain, 3, "7 天内记录不清理");
+        Ok(())
+    }
+
+    /// S1-7：今日次数按本地日历日切分——UTC 零点切分会在 UTC+9
+    /// 时区把"今天上午"的请求算进"昨天"。本地零点前后各插一条，
+    /// 只有零点后的计入今日。
+    #[tokio::test]
+    async fn today_count_uses_local_day() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let today_start = super::local_day_start_epoch();
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            let insert = |request_id: &str, created_at: i64| {
+                conn.execute(
+                    "INSERT INTO proxy_request_logs (
+                        request_id, app_type, provider_id, model,
+                        latency_ms, status_code, created_at
+                     ) VALUES (?1, 'claude', 'p1', 'm1', 100, 200, ?2)",
+                    rusqlite::params![request_id, created_at],
+                )
+            };
+            // 本地零点前 60 秒 = 昨天
+            insert("r-yesterday", today_start - 60)?;
+            // 本地零点后 60 秒 = 今天
+            insert("r-today", today_start + 60)?;
+        }
+        let counts = db.get_provider_request_counts_today("claude")?;
+        assert_eq!(counts.get("p1"), Some(&1), "只有本地零点后的请求计入今日");
         Ok(())
     }
 }

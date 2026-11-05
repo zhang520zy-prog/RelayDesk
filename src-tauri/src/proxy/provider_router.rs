@@ -562,14 +562,19 @@ impl ProviderRouter {
         let mut result: Vec<Provider> =
             slots.into_iter().flat_map(|s| s.into_providers()).collect();
 
+        // 限流排序先于亲和（S1-4）：曾被限流的线路沉底，亲和再把粘住的
+        // 会话提回头——否则亲和的排序会被限流沉底覆盖，粘住的会话被移走。
+        if self.rest_engine_enabled() && strategy != "rotate" && strategy != "weight" {
+            self.apply_rate_limit_ordering(app_type, &mut result);
+        }
+
         // §7 亲和层：同一会话尽量留原线路，与策略无关
         self.apply_affinity(req, &mut result);
 
-        // 休息排序 + probeOne + 限流排序（§5.4，默认开启；
-        // rotate/weight 策略下不做限流排序，magpie 同款；
+        // 休息排序 + probeOne（§5.4，默认开启；限流排序已在亲和前执行；
         // 内部开关 routing_rest_engine=off 时整体退回旧行为）
         let candidates = if self.rest_engine_enabled() {
-            self.apply_rest_ordering(app_type, result, strategy.as_str(), req.request_model)
+            self.apply_rest_ordering(app_type, result, req.request_model)
                 .await
         } else {
             result
@@ -1285,11 +1290,10 @@ impl ProviderRouter {
     async fn apply_rest_ordering(
         &self,
         app_type: &str,
-        mut providers: Vec<Provider>,
-        strategy: &str,
+        providers: Vec<Provider>,
         model: Option<&str>,
     ) -> Vec<(Provider, CandidateState)> {
-        use crate::proxy::rest::{FailClass, RestKey};
+        use crate::proxy::rest::RestKey;
         let snap = self.rest_table.snapshot();
         if snap.is_empty() {
             return providers
@@ -1315,18 +1319,6 @@ impl ProviderRouter {
             let b = snap.get(&model_key(p)).map(|e| e.until);
             [a, b].into_iter().flatten().filter(|u| *u > now).max()
         };
-        let key_of = lane_key;
-
-        // 限流排序：曾被限流（含已恢复）的线路排后，seq 越大越靠后
-        if strategy != "rotate" && strategy != "weight" {
-            providers.sort_by_key(|p| {
-                snap.get(&key_of(p))
-                    .filter(|e| e.class == FailClass::RateLimit)
-                    .map(|e| e.seq)
-                    .unwrap_or(0)
-            });
-        }
-
         let now = Instant::now();
         if providers.len() <= 1 {
             return providers
@@ -1362,6 +1354,23 @@ impl ProviderRouter {
         ready
     }
 
+    /// 限流排序（§5.4）：曾被限流（含已恢复）的线路排后，seq 越大越靠后。
+    /// S1-4：在亲和之前执行——亲和随后把粘住的会话提回头。
+    fn apply_rate_limit_ordering(&self, app_type: &str, providers: &mut [Provider]) {
+        use crate::proxy::rest::{FailClass, RestKey};
+        let snap = self.rest_table.snapshot();
+        providers.sort_by_key(|p| {
+            snap.get(&RestKey {
+                app_type: app_type.to_string(),
+                provider_id: p.id.clone(),
+                model: None,
+            })
+            .filter(|e| e.class == FailClass::RateLimit)
+            .map(|e| e.seq)
+            .unwrap_or(0)
+        });
+    }
+
     async fn next_rotate_cursor(&self, app_type: &str) -> usize {
         let mut map = self.rotate_cursors.write().await;
         let cursor = map.entry(app_type.to_string()).or_insert(0);
@@ -1370,12 +1379,9 @@ impl ProviderRouter {
     }
 
     /// 手动解除休息（UI "立即重试"）。前端命令名不变。
+    /// S1-3：清该线路下全部休息条目（整条 + 各模型作用域）与慢启动计数。
     pub async fn unrest_provider(&self, app_type: &str, provider_id: &str) {
-        self.rest_table.clear(&crate::proxy::rest::RestKey {
-            app_type: app_type.to_string(),
-            provider_id: provider_id.to_string(),
-            model: None,
-        });
+        self.rest_table.clear_provider(app_type, provider_id);
     }
 
     /// 休息引擎内部开关（不在界面显示）：`settings.routing_rest_engine=off`
@@ -2227,6 +2233,94 @@ mod tests {
             .record_failure(rest("gpt-5.6-luna"), &fail, std::time::Instant::now());
         let plan = router.plan(&req("rd/pool-1")).await.unwrap();
         assert_eq!(ids(&plan), ["b", "a"]);
+    }
+
+    /// S1-3：「立即重试」必须清掉按模型记录的休息与慢启动计数——
+    /// 只清线路级条目时，模型作用域的休息仍会沉底这条线路。
+    #[tokio::test]
+    #[serial]
+    async fn unrest_clears_model_scoped_rests() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        let router = ProviderRouter::new(db);
+        let lane_key = crate::proxy::rest::RestKey {
+            app_type: "claude".to_string(),
+            provider_id: "a".to_string(),
+            model: None,
+        };
+        let model_key = crate::proxy::rest::RestKey {
+            app_type: "claude".to_string(),
+            provider_id: "a".to_string(),
+            model: Some("m1".to_string()),
+        };
+        let fail = crate::proxy::rest::ClassifiedFailure {
+            class: crate::proxy::rest::FailClass::Transport,
+            retry_after: None,
+            resets_at: None,
+            summary: "test".to_string(),
+        };
+        let now = std::time::Instant::now();
+        router
+            .rest_table
+            .record_failure(lane_key.clone(), &fail, now);
+        router
+            .rest_table
+            .record_failure(model_key.clone(), &fail, now);
+        router.rest_table.note_slow_start(&model_key, now);
+        assert!(router.rest_table.view(&lane_key, now).is_some());
+        assert!(router.rest_table.view(&model_key, now).is_some());
+        assert_eq!(router.rest_table.slow_count(&model_key), 1);
+
+        router.unrest_provider("claude", "a").await;
+
+        assert!(
+            router.rest_table.view(&lane_key, now).is_none(),
+            "线路级休息应清除"
+        );
+        assert!(
+            router.rest_table.view(&model_key, now).is_none(),
+            "模型作用域休息也应清除"
+        );
+        assert_eq!(
+            router.rest_table.slow_count(&model_key),
+            0,
+            "慢启动计数也应清零"
+        );
+    }
+
+    /// S1-4：限流沉底排序先于亲和执行——已被限流但休息到期的线路，
+    /// 仍能被亲和钉住的会话拉回首位。
+    #[tokio::test]
+    #[serial]
+    async fn rate_sink_does_not_override_affinity() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        let router = ProviderRouter::new(db);
+        router.affinity.record_success("sess:k", "b");
+        router.affinity.note_cache("sess:k", 2048);
+
+        // b 曾被限流、休息已到期：retry_after=0 → until=now（条目仍在表、seq>0）
+        router.rest_table.record_failure(
+            crate::proxy::rest::RestKey {
+                app_type: "claude".to_string(),
+                provider_id: "b".to_string(),
+                model: None,
+            },
+            &crate::proxy::rest::ClassifiedFailure {
+                class: crate::proxy::rest::FailClass::RateLimit,
+                retry_after: Some(std::time::Duration::ZERO),
+                resets_at: None,
+                summary: "test".to_string(),
+            },
+            std::time::Instant::now(),
+        );
+
+        let plan = router.plan(&plan_req(Some("sess:k"), false)).await.unwrap();
+        assert_eq!(
+            plan.providers()[0].id,
+            "b",
+            "限流沉底不得覆盖亲和钉住的会话"
+        );
     }
 
     #[tokio::test]

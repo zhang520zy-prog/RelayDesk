@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn is_slow_requires_relative_threshold() {
+    fn is_slow_relative_only() {
         // 第 4 轮 D1：绝对阈值已删——没有最快参照时不判慢
         assert!(!is_slow(200_000.0, None));
         assert!(!is_slow(90_001.0, None));

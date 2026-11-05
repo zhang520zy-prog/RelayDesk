@@ -742,7 +742,7 @@ impl ProxyService {
         .map_err(|e| format!("构建 codex 有效配置失败: {e}"))?
         .settings_config;
         if let Some(existing_live) = existing_live.as_ref() {
-            Self::preserve_toml_mcp_servers_from_existing_config(
+            Self::preserve_foreign_toml_fields_from_existing_config(
                 &mut effective_settings,
                 existing_live,
             )?;
@@ -777,7 +777,7 @@ impl ProxyService {
         )
         .map_err(|e| format!("构建 Grok Build 有效配置失败: {e}"))?;
         if let Some(existing_live) = existing_live.as_ref() {
-            Self::preserve_toml_mcp_servers_from_existing_config(
+            Self::preserve_foreign_toml_fields_from_existing_config(
                 &mut effective_settings,
                 existing_live,
             )?;
@@ -2874,7 +2874,7 @@ impl ProxyService {
                 existing_backup_value.or_else(|| self.read_codex_live().ok());
 
             if let Some(existing_value) = existing_backup_value.as_ref() {
-                Self::preserve_toml_mcp_servers_from_existing_config(
+                Self::preserve_foreign_toml_fields_from_existing_config(
                     &mut effective_settings,
                     existing_value,
                 )?;
@@ -2933,7 +2933,7 @@ impl ProxyService {
                 .transpose()?
                 .or_else(|| self.read_grok_live().ok());
             if let Some(existing_value) = existing_value.as_ref() {
-                Self::preserve_toml_mcp_servers_from_existing_config(
+                Self::preserve_foreign_toml_fields_from_existing_config(
                     &mut effective_settings,
                     existing_value,
                 )?;
@@ -3261,7 +3261,33 @@ impl ProxyService {
         self.switch_locks.lock_for_app(app_type).await
     }
 
-    fn preserve_toml_mcp_servers_from_existing_config(
+    /// RelayDesk 在 config.toml 顶层负责的键：live/备份中的同键不复制，
+    /// 以接管投影/规范化后的目标文本为准。openai_base_url、
+    /// experimental_bearer_token、base_url（顶层遗留改址）、mcp（历史错误
+    /// MCP 容器）、model_catalog_json（RelayDesk 目录指针）、web_search
+    /// （RelayDesk 工具哨兵）由规范化主动移除或重写，复制会复活废弃形态。
+    const CODEX_MANAGED_TOML_KEYS: &[&str] = &[
+        "model_provider",
+        "model",
+        "model_reasoning_effort",
+        "openai_base_url",
+        "experimental_bearer_token",
+        "base_url",
+        "mcp",
+        "model_catalog_json",
+        "web_search",
+    ];
+
+    /// model_providers 内 RelayDesk 拥有的子表 id（接管路由/官方代理写入），
+    /// 其余子表是用户自有配置，一律保留。
+    const CODEX_MANAGED_PROVIDER_IDS: &[&str] = &["relaydesk", "relaydesk-official"];
+
+    /// S1-6：接管/备份/恢复写 config.toml 时，除 RelayDesk 负责的键外，
+    /// live/备份中的其余表和键全部原样保留（Codex 桌面端的 plugins、
+    /// marketplaces、skills、notify 等不再被整份覆盖抹掉）。
+    /// mcp_servers 与 model_providers 是多条目表：按条目并集合并，
+    /// 目标已有的条目（含 RelayDesk 刚重写的线路表）以目标为准。
+    fn preserve_foreign_toml_fields_from_existing_config(
         target_settings: &mut Value,
         existing_config: &Value,
     ) -> Result<(), String> {
@@ -3294,28 +3320,44 @@ impl ProxyService {
             .parse::<toml_edit::DocumentMut>()
             .map_err(|e| format!("解析现有 config.toml 备份失败: {e}"))?;
 
-        if let Some(existing_mcp_servers) = existing_doc.get("mcp_servers") {
-            match target_doc.get_mut("mcp_servers") {
-                Some(target_mcp_servers) => {
+        let mut merge_table_like = |key: &str, skip_ids: &[&str]| {
+            let Some(existing_item) = existing_doc.get(key) else {
+                return;
+            };
+            match target_doc.get_mut(key) {
+                Some(target_item) => {
                     if let (Some(target_table), Some(existing_table)) = (
-                        target_mcp_servers.as_table_like_mut(),
-                        existing_mcp_servers.as_table_like(),
+                        target_item.as_table_like_mut(),
+                        existing_item.as_table_like(),
                     ) {
-                        for (server_id, server_item) in existing_table.iter() {
-                            if target_table.get(server_id).is_none() {
-                                target_table.insert(server_id, server_item.clone());
+                        for (id, child) in existing_table.iter() {
+                            if !skip_ids.contains(&id) && target_table.get(id).is_none() {
+                                target_table.insert(id, child.clone());
                             }
                         }
                     } else {
                         log::warn!(
-                            "config.toml contains a non-table mcp_servers section; skipping MCP merge"
+                            "config.toml contains a non-table {key} section; skipping {key} merge"
                         );
                     }
                 }
                 None => {
-                    target_doc["mcp_servers"] = existing_mcp_servers.clone();
+                    target_doc[key] = existing_item.clone();
                 }
             }
+        };
+
+        merge_table_like("mcp_servers", &[]);
+        merge_table_like("model_providers", &Self::CODEX_MANAGED_PROVIDER_IDS);
+
+        for (key, item) in existing_doc.iter() {
+            if Self::CODEX_MANAGED_TOML_KEYS.contains(&key)
+                || key == "mcp_servers"
+                || key == "model_providers"
+            {
+                continue;
+            }
+            target_doc[key] = item.clone();
         }
 
         target_obj.insert("config".to_string(), json!(target_doc.to_string()));
@@ -11259,6 +11301,142 @@ experimental_bearer_token = "PROXY_MANAGED"
         assert!(
             base_url.contains("127.0.0.1"),
             "pool switch must keep the proxy takeover live fields, got {base_url}"
+        );
+    }
+
+    /// S1-6：接管投影只改 RelayDesk 负责的键，live config.toml 里 Codex
+    /// 桌面端自己的表和键（plugins、marketplaces、skills、notify 等）
+    /// 以及用户自定义 model_providers 子表全部原样保留。
+    #[test]
+    fn takeover_preserves_foreign_toml_tables() {
+        let existing = json!({
+            "config": r#"
+model = "gpt-5.5"
+model_provider = "openai"
+notify = ["notify-send", "done"]
+approval_policy = "never"
+
+[plugins.my-plugin]
+path = "/opt/plugin"
+
+[marketplaces.internal]
+url = "https://m.example/index.json"
+
+[skills.config]
+enabled = true
+
+[mcp_servers.echo]
+command = "echo"
+
+[model_providers.mine]
+base_url = "https://mine.example/v1"
+wire_api = "responses"
+
+[model_providers.relaydesk]
+base_url = "http://stale.invalid"
+"#
+        });
+        // 接管投影：RelayDesk 写入自己的路由键与线路表
+        let mut target = json!({
+            "config": r#"
+model = "gpt-6.1"
+model_provider = "relaydesk"
+model_reasoning_effort = "xhigh"
+openai_base_url = "http://127.0.0.1:15721/codex/v1"
+
+[model_providers.relaydesk]
+base_url = "http://127.0.0.1:15721/codex/v1"
+wire_api = "responses"
+"#
+        });
+        ProxyService::preserve_foreign_toml_fields_from_existing_config(&mut target, &existing)
+            .expect("merge foreign fields");
+        let config = target["config"].as_str().expect("config text");
+        let doc: toml::Value = toml::from_str(config).expect("parse merged");
+
+        // RelayDesk 负责的键以投影为准
+        assert_eq!(doc["model"].as_str(), Some("gpt-6.1"));
+        assert_eq!(doc["model_provider"].as_str(), Some("relaydesk"));
+        assert_eq!(doc["model_reasoning_effort"].as_str(), Some("xhigh"));
+        assert_eq!(
+            doc["model_providers"]["relaydesk"]["base_url"].as_str(),
+            Some("http://127.0.0.1:15721/codex/v1")
+        );
+        // live 中的废弃遗留键不得复活
+        assert_eq!(
+            doc["openai_base_url"].as_str(),
+            Some("http://127.0.0.1:15721/codex/v1")
+        );
+        // 外来表和键原样保留
+        assert_eq!(doc["notify"].as_array().map(|a| a.len()), Some(2));
+        assert_eq!(doc["approval_policy"].as_str(), Some("never"));
+        assert!(doc
+            .get("plugins")
+            .and_then(|p| p.get("my-plugin"))
+            .is_some());
+        assert!(doc
+            .get("marketplaces")
+            .and_then(|m| m.get("internal"))
+            .is_some());
+        assert_eq!(doc["skills"]["config"]["enabled"].as_bool(), Some(true));
+        // mcp_servers / 用户自定义线路表并集保留
+        assert!(doc["mcp_servers"]["echo"].is_table());
+        assert_eq!(
+            doc["model_providers"]["mine"]["base_url"].as_str(),
+            Some("https://mine.example/v1")
+        );
+        // live 里上一代的 relaydesk 表不得覆盖投影
+        assert_ne!(
+            doc["model_providers"]["relaydesk"]["base_url"].as_str(),
+            Some("http://stale.invalid")
+        );
+    }
+
+    /// S1-6：恢复路径（备份 → effective settings）同样保留外来表键。
+    /// 恢复用同一合并函数把备份里的用户配置带进生效设置。
+    #[test]
+    fn restore_preserves_foreign_toml_tables() {
+        let backup = json!({
+            "config": r#"
+model = "gpt-5.5"
+notify = ["say", "ok"]
+
+[plugins.assistant]
+path = "/opt/a"
+
+[skills.config]
+enabled = false
+
+[model_providers.personal]
+base_url = "https://p.example/v1"
+"#
+        });
+        // 恢复目标：供应商存根的 config（仅含 RelayDesk 路由残留）
+        let mut target = json!({
+            "config": r#"
+model_provider = "relaydesk"
+model = "gpt-6.1"
+
+[model_providers.relaydesk]
+base_url = "http://127.0.0.1:15721/codex/v1"
+"#
+        });
+        ProxyService::preserve_foreign_toml_fields_from_existing_config(&mut target, &backup)
+            .expect("merge foreign fields");
+        let config = target["config"].as_str().expect("config text");
+        let doc: toml::Value = toml::from_str(config).expect("parse merged");
+
+        assert!(doc["plugins"]["assistant"].is_table());
+        assert_eq!(doc["skills"]["config"]["enabled"].as_bool(), Some(false));
+        assert_eq!(doc["notify"].as_array().map(|a| a.len()), Some(2));
+        assert_eq!(
+            doc["model_providers"]["personal"]["base_url"].as_str(),
+            Some("https://p.example/v1")
+        );
+        // RelayDesk 路由表不被备份里的同键覆盖（备份未含则投影为准）
+        assert_eq!(
+            doc["model_providers"]["relaydesk"]["base_url"].as_str(),
+            Some("http://127.0.0.1:15721/codex/v1")
         );
     }
 }

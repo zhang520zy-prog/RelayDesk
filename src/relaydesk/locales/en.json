@@ -828,6 +828,7 @@
   "advancedSettings": "Advanced",
   "firstByte": "TTFB {{ms}}ms",
   "firstByteNone": "TTFB no data",
+  "noRecentData": "No recent data",
   "firstByteHint": "Decayed average of upstream time-to-first-byte over 24h",
   "groupRatioHint": "Relay group billing ratio; lower is cheaper",
   "routingDesc_smart": "Smart: prefers available, cheaper, faster lanes; keeps a conversation on one lane",

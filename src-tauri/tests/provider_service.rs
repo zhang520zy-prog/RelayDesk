@@ -480,13 +480,15 @@ requires_openai_auth = true
         Some("bridge-key"),
         "third-party key should be injected into the selected live provider table"
     );
+    // 5685140d：第三方线路恒为 false——Codex 对 requires_openai_auth 的
+    // 非官方线路会走官方登录流，卡登录界面（与 magpie 行为一致）。
     assert_eq!(
         parsed_live
             .get("model_providers")
             .and_then(|v| v.get("aihubmix"))
             .and_then(|v| v.get("requires_openai_auth"))
             .and_then(|v| v.as_bool()),
-        Some(true)
+        Some(false)
     );
 
     ProviderService::switch(&state, AppType::Codex, "plain-provider")

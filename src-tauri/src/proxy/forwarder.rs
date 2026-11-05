@@ -6609,4 +6609,56 @@ mod tests {
         assert_eq!(recs[0].model, "claude-sonnet-4-5");
         Ok(())
     }
+
+    /// S1-5：rd/ 别名请求下，尝试记录必须写实发上游模型而非别名——
+    /// 请求体 model 是 "rd/auto-x"，成员指定 "claude-sonnet-4-5"，
+    /// 尝试记录记后者。
+    #[tokio::test]
+    async fn alias_attempt_records_upstream_model() -> Result<(), AppError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream_body = r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-sonnet-4-5","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let live_port = spawn_recording_upstream(seen.clone(), upstream_body);
+
+        let mut member =
+            provider_with_base_url("lane-member", format!("http://127.0.0.1:{live_port}"));
+        crate::services::route_pool::stamp_member_override(
+            &mut member,
+            &crate::services::route_pool::PoolMember {
+                lane: "lane-member".to_string(),
+                model: Some("claude-sonnet-4-5".to_string()),
+                effort: None,
+            },
+        );
+
+        let mut fwd = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+        fwd.max_attempts = 1;
+        let providers: Vec<(Provider, crate::proxy::provider_router::CandidateState)> =
+            vec![(member, crate::proxy::provider_router::CandidateState::Ready)];
+        let body = json!({
+            "model": "rd/auto-x",
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let result = fwd
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body,
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await;
+        assert!(result.is_ok(), "转发应成功");
+
+        let recs = fwd.attempt_records.lock().expect("attempt records");
+        assert_eq!(recs.len(), 1);
+        assert_eq!(
+            recs[0].model, "claude-sonnet-4-5",
+            "尝试记录必须记实发上游模型，不是 rd/ 别名"
+        );
+        Ok(())
+    }
 }

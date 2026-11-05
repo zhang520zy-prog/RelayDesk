@@ -229,6 +229,19 @@ impl RestTable {
         Some(entry)
     }
 
+    /// 「立即重试」：清除该线路下全部休息条目（整条与各模型作用域）
+    /// 及其慢启动计数（简报 S1-3）。
+    pub fn clear_provider(&self, app_type: &str, provider_id: &str) {
+        self.inner
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| !(k.app_type == app_type && k.provider_id == provider_id));
+        self.slow_counts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| !(k.app_type == app_type && k.provider_id == provider_id));
+    }
+
     /// 成功或「立即重试」：清除休息记录
     pub fn clear(&self, key: &RestKey) {
         self.inner

@@ -425,4 +425,35 @@ describe("RoutingPage queue management", () => {
       /队列顺序|queue order/i,
     );
   });
+
+  // S1-8：超过 24h 的首字节/成功率标"无近期数据"，不再显示"较慢"
+  it("marks first-byte and success-rate older than 24h as 无近期数据", async () => {
+    const staleView: RoutingView = {
+      ...claudeView,
+      candidates: [
+        {
+          ...claudeView.candidates[0],
+          providerId: "stale",
+          providerName: "Stale-Lane",
+          firstByteMs: 3400,
+          successRate: 0.5,
+          slow: true,
+          lastUsedAt: Math.floor(Date.now() / 1000) - 25 * 3600,
+        },
+      ],
+      recentRequests: [],
+    };
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(appType === "claude" ? staleView : emptyView);
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    expect(await screen.findByText("无近期数据")).toBeInTheDocument();
+    // 陈旧数据不显示数值与"较慢"徽标
+    expect(screen.queryByText(/首字节 3400ms/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/50%/)).not.toBeInTheDocument();
+    expect(screen.queryByText("较慢")).not.toBeInTheDocument();
+  });
 });

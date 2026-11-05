@@ -828,6 +828,7 @@
   "advancedSettings": "高级",
   "firstByte": "首字节 {{ms}}ms",
   "firstByteNone": "首字节 暂无数据",
+  "noRecentData": "无近期数据",
   "firstByteHint": "近24h上游响应的衰减平均首字节耗时",
   "groupRatioHint": "中转站分组计费倍率，越低越省",
   "routingDesc_smart": "智能：优先可用、便宜、快的线路，同一会话保持在同一条线路",

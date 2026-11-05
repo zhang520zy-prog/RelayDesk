@@ -320,7 +320,7 @@ impl AffinityStore {
             if let Some(oldest) = inner
                 .map
                 .iter()
-                .max_by_key(|(_, r)| r.last_used)
+                .min_by_key(|(_, r)| r.last_used)
                 .map(|(k, _)| k.clone())
             {
                 inner.map.remove(&oldest);
@@ -578,6 +578,31 @@ mod tests {
         std::fs::write(&path, "{{not json").unwrap();
         let store = AffinityStore::new(Some(path));
         assert_eq!(store.len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S1-2：容量淘汰必须踢最久未用（LRU）而不是最近使用——
+    /// max_by_key 会把刚写入的那条踢掉。
+    #[test]
+    fn affinity_lru_evicts_least_recent() {
+        let dir = std::env::temp_dir().join(format!("affinity-lru-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("affinity.json");
+        let store = AffinityStore::new(Some(path));
+        // victim 最先写入 = 最久未用
+        store.record_success("sess:victim", "p-1");
+        for i in 0..MAX_ENTRIES - 1 {
+            store.record_success(&format!("sess:{i}"), "p-1");
+        }
+        // 复用一条旧记录刷新其 last_used——它必须保住
+        store.record_success("sess:0", "p-1");
+        assert_eq!(store.len(), MAX_ENTRIES);
+        // 第 513 条触发淘汰
+        store.record_success("sess:new", "p-1");
+        assert_eq!(store.len(), MAX_ENTRIES);
+        assert!(store.get("sess:victim").is_none(), "最久未用应被淘汰");
+        assert!(store.get("sess:0").is_some(), "最近使用应保留");
+        assert!(store.get("sess:new").is_some(), "新写入应保留");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

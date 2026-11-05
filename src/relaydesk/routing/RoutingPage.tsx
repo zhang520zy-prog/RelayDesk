@@ -177,6 +177,11 @@ function AppRoutingCard({ app }: { app: string }) {
     0,
     ...(view?.candidates ?? []).map((c) => c.lastUsedAt ?? 0),
   );
+  const nowSec = Math.floor(Date.now() / 1000);
+  // S1-8：最近一次请求超过 24h → 首字节/成功率是陈旧数据，
+  // 标"无近期数据"，"较慢"徽标也不显示
+  const laneDataStale = (c: { lastUsedAt?: number }) =>
+    c.lastUsedAt != null && nowSec - c.lastUsedAt > 24 * 3600;
   const laneCount = (view?.candidates ?? []).reduce(
     (n, c) => n + (c.poolStrategy != null ? (c.poolMembers?.length ?? 0) : 1),
     0,
@@ -1052,21 +1057,29 @@ function AppRoutingCard({ app }: { app: string }) {
                       {t("laneStateReady")}
                     </span>
                   )}
-                  <span
-                    className="rd-route-live__row-stat"
-                    title={t("firstByteHint")}
-                  >
-                    {c.firstByteMs != null
-                      ? t("firstByte", { ms: Math.round(c.firstByteMs) })
-                      : t("firstByteNone")}
-                  </span>
-                  {c.slow === true && (
-                    <span
-                      className="rd-route-live__row-stat rd-route-live__row-stat--bad"
-                      title={t("laneSlowHint")}
-                    >
-                      {t("laneSlow")}
+                  {laneDataStale(c) ? (
+                    <span className="rd-route-live__row-stat">
+                      {t("noRecentData")}
                     </span>
+                  ) : (
+                    <>
+                      <span
+                        className="rd-route-live__row-stat"
+                        title={t("firstByteHint")}
+                      >
+                        {c.firstByteMs != null
+                          ? t("firstByte", { ms: Math.round(c.firstByteMs) })
+                          : t("firstByteNone")}
+                      </span>
+                      {c.slow === true && (
+                        <span
+                          className="rd-route-live__row-stat rd-route-live__row-stat--bad"
+                          title={t("laneSlowHint")}
+                        >
+                          {t("laneSlow")}
+                        </span>
+                      )}
+                    </>
                   )}
                   {c.groupRatio != null && (
                     <span
@@ -1084,7 +1097,7 @@ function AppRoutingCard({ app }: { app: string }) {
                       {t("avgLatency", { ms: c.avgLatencyMs })}
                     </span>
                   )}
-                  {c.successRate != null && (
+                  {c.successRate != null && !laneDataStale(c) && (
                     <span
                       className={`rd-route-live__row-stat${c.successRate < 1 ? " rd-route-live__row-stat--bad" : ""}`}
                       title={t("successRateHint")}

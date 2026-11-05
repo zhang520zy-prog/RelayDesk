@@ -675,3 +675,37 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   重取恢复（go 闸门等挂载 refresh 落定，无竞态）
 - 验证：vitest 237/237（含 App.test.tsx 持续 pending 不再死循环）、
   tsc+prettier 干净
+
+## 2026-11-06 第5轮偏差报告 D1-D4 + S1 八项测试
+- 对象：caf2c944 之后的仓库（上轮验证在外部副本跑的）
+- D1：provider_service.rs:483 requires_openai_auth 断言改
+  Some(false)（5685140d 行为正确，第三方线路走官方登录流会卡死）
+- S1-2：affinity.rs 容量淘汰 max_by_key→min_by_key（LRU）
+- S1-3：unrest_provider → rest_table.clear_provider（清线路全部
+  休息条目含模型作用域 + 慢启动计数）
+- S1-4：限流沉底 apply_rate_limit_ordering 移到 apply_affinity
+  之前（否则亲和被限流覆盖）；从 apply_rest_ordering 内摘除
+- S1-6：preserve_foreign_toml_fields_from_existing_config 替代
+  原仅 mcp_servers 的保留——管理键集合（model_provider/model/
+  model_reasoning_effort/openai_base_url/experimental_bearer_token/
+  base_url/mcp/model_catalog_json/web_search + model_providers 内
+  relaydesk/relaydesk-official）以投影为准，其余外来键（plugins/
+  marketplaces/skills/notify/mcp_servers/用户 provider 表）并集保留
+- S1-7：get_provider_request_counts_today 改用
+  local_day_start_epoch()（chrono Local 零点），不再用 SQLite
+  UTC 'start of day'
+- S1-8：RoutingPage laneDataStale（lastUsedAt>24h）→ "无近期数据"
+  替换首字节/成功率读数并抑制"较慢"徽标；zh/en 键 noRecentData
+- 测试名全对齐简报：is_slow_relative_only（改名）、
+  affinity_lru_evicts_least_recent、unrest_clears_model_scoped_rests、
+  rate_sink_does_not_override_affinity、
+  alias_attempt_records_upstream_model、
+  takeover_preserves_foreign_toml_tables、
+  restore_preserves_foreign_toml_tables、today_count_uses_local_day
+  + routingPage.test.tsx S1-8 断言
+- 验证：cargo test --lib 3160/0；cargo test --test '*' 105/105
+  （含 D1 原失败用例）；vitest 238/238；fmt 净；clippy 13=基线；
+  tsc+prettier 干净
+- 待办：用户 beta 真实流量验收（>1h 使用、rd/难题给强模型
+  medium+xhigh、停用/恢复一条线路、接管/切换/重启后查 Codex
+  配置）→ 出第 6 轮报告，未做不算交付
