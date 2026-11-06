@@ -94,6 +94,10 @@ beforeEach(async () => {
         appType === "claude" ? [{ id: "p3", name: "P-Three" }] : [],
       );
     }),
+    post("get_auto_failover_enabled", async ({ request }) => {
+      const { appType } = (await request.json()) as { appType: string };
+      return HttpResponse.json(appType === "claude");
+    }),
     post("set_auto_failover_enabled", async ({ request }) => {
       calls.push({
         cmd: "set_auto_failover_enabled",
@@ -126,11 +130,8 @@ describe("RoutingPage queue management", () => {
   it("toggles failover via set_auto_failover_enabled", async () => {
     const user = userEvent.setup();
     render(<RoutingPage />, { wrapper });
-    const toggles = await screen.findAllByRole("checkbox", {
-      name: "故障转移",
-    });
-    const toggle = toggles[0];
-    // claude 卡故障转移已开；找到该卡内的开关先关再开
+    // 启用条上按应用名勾选；claude 已开，点击即关
+    const toggle = await screen.findByRole("checkbox", { name: "Claude" });
     await user.click(toggle);
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0].body).toMatchObject({
@@ -183,10 +184,7 @@ describe("RoutingPage queue management", () => {
     );
     const user = userEvent.setup();
     render(<RoutingPage />, { wrapper });
-    const toggles = await screen.findAllByRole("checkbox", {
-      name: "故障转移",
-    });
-    const toggle = toggles[0];
+    const toggle = await screen.findByRole("checkbox", { name: "Claude" });
     await user.click(toggle);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Claude 配置文件不存在",
@@ -246,9 +244,14 @@ describe("RoutingPage queue management", () => {
   });
 
   it("hides queue management when failover is off", async () => {
-    server.use(post("get_routing_view", () => HttpResponse.json(emptyView)));
+    server.use(
+      post("get_auto_failover_enabled", () => HttpResponse.json(false)),
+      post("get_routing_view", () => HttpResponse.json(emptyView)),
+    );
     render(<RoutingPage />, { wrapper });
-    await screen.findAllByText(/暂无供应商候选/);
+    // 全部未启用：不渲染任何应用卡，只留启用条与空态提示
+    expect(await screen.findByText(/暂无启用路由的应用/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("combobox", { name: "＋ 加入队列" }),
     ).not.toBeInTheDocument();
@@ -257,7 +260,7 @@ describe("RoutingPage queue management", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows only the current lane line for a failover-off card", async () => {
+  it("renders no card for failover-off apps", async () => {
     server.use(
       post("get_routing_view", async ({ request }) => {
         const { appType } = (await request.json()) as { appType: string };
@@ -269,12 +272,16 @@ describe("RoutingPage queue management", () => {
                 strategyActive: false,
                 candidates: [{ ...claudeView.candidates[0], isCurrent: true }],
               }
-            : emptyView,
+            : claudeView,
         );
       }),
     );
     render(<RoutingPage />, { wrapper });
-    expect(await screen.findByText("当前：P-One")).toBeInTheDocument();
+    // 只有 claude 启用路由 → 页面只有 Claude 一张卡；codex 的线路信息不出现
+    const headings = await screen.findAllByRole("heading");
+    expect(headings).toHaveLength(1);
+    expect(headings[0]).toHaveTextContent("Claude");
+    expect(screen.queryByText("当前：P-One")).not.toBeInTheDocument();
   });
 
   it("renders management inside a collapsed 路由管理 section", async () => {

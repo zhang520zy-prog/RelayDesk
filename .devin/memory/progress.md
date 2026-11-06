@@ -709,3 +709,20 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 待办：用户 beta 真实流量验收（>1h 使用、rd/难题给强模型
   medium+xhigh、停用/恢复一条线路、接管/切换/重启后查 Codex
   配置）→ 出第 6 轮报告，未做不算交付
+
+## 2026-11-06 17:30 — 「本机数据暂时无法打开」实锤 + sync_failed 可诊断化 37a444a3
+- 现象：用户启动 ~/Applications/RelayDesk.app（正式版 v3.24.1，SCHEMA_VERSION=19）→ 恢复屏
+- 根因（一手）：~/.relaydesk/logs/relaydesk.log 17:03:50「数据库版本过新（v20）」；~/.relaydesk/relaydesk.db 于 11-04 19:56 被 schema-20 二进制迁移（bare target/debug 无 RELAYDESK_CONFIG_DIR 落错目录，同 11-04 事故模式）
+- 处置：备份至 backups/db_backup_*_v20_predowngrade.db → `PRAGMA user_version=19`（v20 纯增量：+proxy_attempt_logs 表 +attempts 列 +超时默认值收敛，v19 可安全忽略）→ 用户点「重试」即恢复
+- 版本矩阵：release db=19 可开；beta db=v21 **只有 HEAD 构建能开**——Oct 31 的 RelayDesk Beta.app（schema 20）现在也会弹恢复屏，beta 只能走 pnpm dev:beta 或重新打包
+- sync_failed 爆发排查：beta 日志 11-04 20:41/22:18、11-05 14:13/17:03 共 ~50 次，原始 message 均为裸 "relay.sync_failed"=client.rs:688 groups() 两源全灭路径；底层错误只写 debug 不可见。**已排除系统代理**：auto_proxy_bypass_until=11-04 19:33 之后再未更新→无新传输层 strike
+- 修复（37a444a3）：groups() 全灭时上抛首个非鉴权错误 → 命令层映射精确键（429→rate_limited、5xx/传输→network）且 WARN 落原始报文；auth_error 优先不变（保 refresh_pending 救活链）；双 200 空 payload 仍 sync_failed 但新增 WARN 标注
+- 验证：relay::client 11/11（+2 新测试）、relay::* 86/86
+- 待办：下次 sync_failed 爆发看 WARN 里的原始报文定位真因（候选：站点 5xx/429、`success:false` 信封、DNS/超时）；global_proxy_url 无前端入口、无「直连」表达——如坐实代理问题再补
+
+## 2026-11-06 19:10 — 路由页 magpie 式收敛 0827db22
+- 需求：路由页只显示"当前启用路由的信息"，未启用 agent 的路由信息不显示（用户嫌挤：9 个 auto 分组卡 + 12 行队列表 + 高级区全展开）
+- 落地：OFF 卡=开关+「当前：线路」一行+折叠「路由管理」；ON 卡=状态条+状态行+线路 chips 条（就绪/休息/回答中/当前四态，tooltip 带明细）+最近请求+折叠管理区；最近请求只在启用态渲染；i18n manageRouting/currentLane
+- 实现细节：`<details class="rd-manage">` 包 desc+分组块+队列表+加入队列+高级；chips 复用 restUntilLabel/laneStateReady/poolBadge 键
+- 验证：routingPage 18/18（+OFF compact 行/管理折叠/chips 三测试），vitest 241/241，tsc+prettier 净
+- 坑：lane chips 使线路名在页面出现 3 次（chip/队列行/最近请求）→ 测试断言改 getAllByText

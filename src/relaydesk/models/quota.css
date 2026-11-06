@@ -1195,10 +1195,19 @@
   color: var(--rd-text);
 }
 
-/* 未启用故障转移的应用卡：只留一行当前线路 */
-.rd-route-off {
-  margin: 2px 0 10px;
+/* 顶部启用条：勾选哪个 agent 用路由，只渲染启用中的卡 */
+.rd-enable-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 8px 12px;
+  margin: 0 0 14px;
+  border: 1px solid var(--rd-line);
+  border-radius: 8px;
   font-size: var(--rd-font-caption, 12px);
+}
+.rd-enable-strip__label {
   color: var(--rd-text-dim);
 }
 

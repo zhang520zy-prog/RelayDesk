@@ -890,6 +890,8 @@
   "whyStepLane": "lane: {{name}}",
   "whyStepResult": "result: {{code}} · total {{dur}}",
   "manageRouting": "Manage routing",
+  "enableRouting": "Enable routing",
+  "routingNoActive": "No app is using routing yet — check one above to start",
   "currentLane": "Current: {{name}}",
   "whyViaModel": "sent as {{model}}",
   "poolTarget": "pool \"{{name}}\"",

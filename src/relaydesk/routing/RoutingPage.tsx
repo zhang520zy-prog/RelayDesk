@@ -57,7 +57,13 @@ type RuleDraft = {
   member: string;
 };
 
-function AppRoutingCard({ app }: { app: string }) {
+function AppRoutingCard({
+  app,
+  onDisabled,
+}: {
+  app: string;
+  onDisabled: (app: string) => void;
+}) {
   const { t } = useTranslation("relaydesk");
   const [view, setView] = useState<RoutingView | null>(null);
   const [error, setError] = useState(false);
@@ -89,9 +95,11 @@ function AppRoutingCard({ app }: { app: string }) {
       .then((v) => {
         setView(v);
         setError(false);
-        return v.failoverEnabled
-          ? relayApi.getAvailableProvidersForFailover(app)
-          : [];
+        if (!v.failoverEnabled) {
+          onDisabled(app);
+          return [];
+        }
+        return relayApi.getAvailableProvidersForFailover(app);
       })
       .then(setAvailable)
       .catch(() => setError(true));
@@ -143,11 +151,12 @@ function AppRoutingCard({ app }: { app: string }) {
         .then((v) => {
           setView(v);
           setError(false);
+          if (!v.failoverEnabled) onDisabled(app);
         })
         .catch(() => {});
     }, 5000);
     return () => clearInterval(id);
-  }, [app]);
+  }, [app, onDisabled]);
 
   const write = async (fn: () => Promise<unknown>) => {
     try {
@@ -246,10 +255,6 @@ function AppRoutingCard({ app }: { app: string }) {
   };
   const restClassLabel = (cls?: string) =>
     cls ? t(`restClass_${cls}`, { defaultValue: cls }) : "";
-  const currentLaneName =
-    view?.candidates.find((c) => c.isCurrent)?.providerName ??
-    view?.candidates[0]?.providerName ??
-    null;
   const chipCls = (c: RoutingViewRow) =>
     `rd-lane-chip${c.restUntilEpoch != null ? " rd-lane-chip--rest" : ""}${
       c.inFlight ? " rd-lane-chip--serving" : ""
@@ -274,11 +279,7 @@ function AppRoutingCard({ app }: { app: string }) {
   return (
     <section className="rd-setting-section">
       <div className="rd-routing-card-head">
-        <h2>
-          {TOOL_VENDORS[app]?.name ??
-            targetLabels[app as keyof typeof targetLabels] ??
-            app}
-        </h2>
+        <h2>{appDisplayName(app)}</h2>
         <Action
           aria-label={t("refresh")}
           disabled={!view && !error}
@@ -306,20 +307,6 @@ function AppRoutingCard({ app }: { app: string }) {
       )}
       {view && (
         <>
-          <div className="rd-setting-row">
-            <label className="rd-sink-toggle" title={t("failoverToggleHint")}>
-              <input
-                type="checkbox"
-                checked={view.failoverEnabled}
-                onChange={(e) =>
-                  void write(() =>
-                    relayApi.setAutoFailoverEnabled(app, e.target.checked),
-                  )
-                }
-              />
-              {t("failoverToggle")}
-            </label>
-          </div>
           {view.failoverEnabled && latestReq && (
             <div className="rd-route-now">
               <p className="rd-route-now__line">
@@ -359,13 +346,6 @@ function AppRoutingCard({ app }: { app: string }) {
                       : ""
                   }`
                 : t("routingStatusWaiting", { lanes: laneCount })}
-            </p>
-          )}
-          {!view.failoverEnabled && (
-            <p className="rd-route-off">
-              {currentLaneName
-                ? t("currentLane", { name: currentLaneName })
-                : t("routeLiveEmpty")}
             </p>
           )}
           {actionError && (
@@ -1462,13 +1442,78 @@ function AppRoutingCard({ app }: { app: string }) {
   );
 }
 
+function appDisplayName(app: string): string {
+  return (
+    TOOL_VENDORS[app === "grokbuild" ? "grok" : app]?.name ??
+    targetLabels[app as keyof typeof targetLabels] ??
+    app
+  );
+}
+
 export function RoutingPage() {
   const { t } = useTranslation("relaydesk");
+  // 只显示正在使用路由的 agent；未启用的不渲染卡片（死命令：不堆信息）
+  const [enabled, setEnabled] = useState<Record<string, boolean>>({});
+  const [loaded, setLoaded] = useState(false);
+  const [toggleErr, setToggleErr] = useState<string | null>(null);
+  useEffect(() => {
+    void Promise.all(
+      ROUTED_APPS.map((app) =>
+        relayApi
+          .getAutoFailoverEnabled(app)
+          .then((v) => [app, v] as const)
+          .catch(() => [app, false] as const),
+      ),
+    ).then((rows) => {
+      setEnabled(Object.fromEntries(rows));
+      setLoaded(true);
+    });
+  }, []);
+  const markDisabled = (app: string) =>
+    setEnabled((m) => (m[app] ? { ...m, [app]: false } : m));
+  const toggle = (app: string, on: boolean) => {
+    setToggleErr(null);
+    void relayApi
+      .setAutoFailoverEnabled(app, on)
+      .then(() => setEnabled((m) => ({ ...m, [app]: on })))
+      .catch((e) => setToggleErr(typeof e === "string" ? e : String(e)));
+  };
+  const active = ROUTED_APPS.filter((a) => enabled[a]);
   return (
     <div className="rd-settings">
       <p className="rd-routing-page-hint">{t("routingPageHint")}</p>
-      {ROUTED_APPS.map((app) => (
-        <AppRoutingCard key={app} app={app} />
+      <div
+        className="rd-enable-strip"
+        role="group"
+        aria-label={t("enableRouting")}
+      >
+        <span className="rd-enable-strip__label">{t("enableRouting")}</span>
+        {ROUTED_APPS.map((app) => (
+          <label
+            key={app}
+            className="rd-sink-toggle"
+            title={t("failoverToggleHint")}
+          >
+            <input
+              type="checkbox"
+              checked={!!enabled[app]}
+              disabled={!loaded}
+              onChange={(e) => toggle(app, e.target.checked)}
+            />
+            {appDisplayName(app)}
+          </label>
+        ))}
+        {toggleErr && (
+          <span className="rd-routing-error" role="alert">
+            {toggleErr}
+          </span>
+        )}
+      </div>
+      {loaded && active.length === 0 && (
+        <p className="rd-routing-state">{t("routingNoActive")}</p>
+      )}
+      {active.map((app) => (
+        <AppRoutingCard key={app} app={app} onDisabled={markDisabled} />
       ))}
     </div>
   );
