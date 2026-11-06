@@ -1179,3 +1179,54 @@
   opacity: 0.5;
   cursor: default;
 }
+
+/* 路由管理折叠区（magpie 式：默认只显示当前启用路由） */
+.rd-manage {
+  border-top: 1px solid var(--rd-line);
+  margin-top: 12px;
+}
+.rd-manage > summary {
+  cursor: pointer;
+  padding: 8px 0;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+.rd-manage > summary:hover {
+  color: var(--rd-text);
+}
+
+/* 未启用故障转移的应用卡：只留一行当前线路 */
+.rd-route-off {
+  margin: 2px 0 10px;
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+}
+
+/* 启用态线路概览 chips：状态一屏可见，管理操作收进「路由管理」 */
+.rd-lane-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+.rd-lane-chip {
+  font-size: 11px;
+  padding: 2px 9px;
+  border: 1px solid var(--rd-line);
+  border-radius: 999px;
+  color: var(--rd-text-dim);
+  white-space: nowrap;
+}
+.rd-lane-chip--current {
+  color: var(--rd-text);
+  border-color: var(--rd-text-dim);
+}
+.rd-lane-chip--serving {
+  color: var(--rd-accent, #22c55e);
+  border-color: var(--rd-accent, #22c55e);
+  animation: rd-serving-pulse 1.2s ease-in-out infinite;
+}
+.rd-lane-chip--rest {
+  opacity: 0.55;
+  border-style: dashed;
+}

@@ -889,6 +889,8 @@
   "whyStepRule": "rule: {{text}}",
   "whyStepLane": "lane: {{name}}",
   "whyStepResult": "result: {{code}} · total {{dur}}",
+  "manageRouting": "Manage routing",
+  "currentLane": "Current: {{name}}",
   "whyViaModel": "sent as {{model}}",
   "poolTarget": "pool \"{{name}}\"",
   "advMaxRetries": "Max lanes to try",

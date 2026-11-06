@@ -850,6 +850,8 @@
   "currentRouteServing": "回答中",
   "routeWhyLabel": "为什么：{{why}}",
   "routeWhyDefault": "没有命中规则，按顺序选路",
+  "manageRouting": "路由管理",
+  "currentLane": "当前：{{name}}",
   "noData": "暂无数据",
   "laneStateReady": "可用",
   "restUntilLabel": "休息至 {{time}}（{{cls}}）",

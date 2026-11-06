@@ -216,7 +216,8 @@ describe("RoutingPage queue management", () => {
   it("replays recent requests with lane, status and duration", async () => {
     render(<RoutingPage />, { wrapper });
     expect(await screen.findByText("claude-sonnet-4-5")).toBeInTheDocument();
-    expect(screen.getByText("P-One")).toBeInTheDocument();
+    // P-One 同时出现在线路 chips、队列行与最近请求行
+    expect(screen.getAllByText("P-One").length).toBeGreaterThan(0);
     expect(screen.getByText("429")).toBeInTheDocument();
     expect(screen.getByText("9.5s")).toBeInTheDocument();
   });
@@ -254,6 +255,46 @@ describe("RoutingPage queue management", () => {
     expect(
       screen.queryByRole("button", { name: /移出队列/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows only the current lane line for a failover-off card", async () => {
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(
+          appType === "codex"
+            ? {
+                strategy: "order",
+                failoverEnabled: false,
+                strategyActive: false,
+                candidates: [{ ...claudeView.candidates[0], isCurrent: true }],
+              }
+            : emptyView,
+        );
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    expect(await screen.findByText("当前：P-One")).toBeInTheDocument();
+  });
+
+  it("renders management inside a collapsed 路由管理 section", async () => {
+    render(<RoutingPage />, { wrapper });
+    await screen.findAllByText("路由管理");
+    const manages = Array.from(
+      document.querySelectorAll("details.rd-manage"),
+    ) as HTMLDetailsElement[];
+    expect(manages.length).toBeGreaterThan(0);
+    expect(manages.every((d) => !d.open)).toBe(true);
+  });
+
+  it("shows lane state chips for the enabled card", async () => {
+    render(<RoutingPage />, { wrapper });
+    await screen.findByText(/已激活 · 线路 2 条/);
+    const strips = document.querySelectorAll(".rd-lane-chips");
+    expect(strips.length).toBeGreaterThan(0);
+    expect(strips[0].querySelectorAll(".rd-lane-chip").length).toBeGreaterThan(
+      0,
+    );
   });
 
   it("edits a pool's model filter and sends sanitized patterns", async () => {
