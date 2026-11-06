@@ -609,6 +609,7 @@ impl RelayClient {
         // 401/403 而不是 sync_failed —— 否则 session-cookie 会话的
         // refresh_pending 自动救活链在吞错处断掉，用户只剩"请重试"。
         let mut auth_error = None;
+        let mut first_error: Option<AppError> = None;
         let is_auth = |error: &AppError| {
             matches!(
                 error,
@@ -650,6 +651,9 @@ impl RelayClient {
                     auth_error = Some(error);
                 } else {
                     log::debug!("relay groups: self/groups 降级跳过: {error}");
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
                 }
             }
         }
@@ -677,6 +681,9 @@ impl RelayClient {
                     }
                 } else {
                     log::debug!("relay groups: pricing usable_group 降级跳过: {error}");
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
                 }
             }
         }
@@ -685,6 +692,13 @@ impl RelayClient {
             if let Some(error) = auth_error {
                 return Err(error);
             }
+            // 非鉴权失败上抛原始错误：命令层按 429/5xx/传输失败映射到
+            // rate_limited/network 等精确键，原始报文也进 WARN 日志，
+            // 不再吞成 sync_failed 让真实原因不可见。
+            if let Some(error) = first_error {
+                return Err(error);
+            }
+            log::warn!("relay groups: self/groups 与 pricing usable_group 均无可用条目");
             return Err(AppError::Message("relay.sync_failed".to_string()));
         }
         let mut groups: Vec<RelayGroup> = merged.into_values().collect();
@@ -1284,5 +1298,46 @@ mod tests {
         // self/groups 5xx 降级后，pricing usable_group 仍应兜底出列表
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].name, "pro");
+    }
+
+    #[tokio::test]
+    async fn groups_surfaces_upstream_error_when_all_sources_fail() {
+        let (base, _server) = groups_fixture(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await;
+        let client = RelayClient::new(&base, "token");
+        let error = client.groups().await.unwrap_err();
+        // 全灭时上抛原始错误而非吞成 sync_failed——命令层据此映射
+        // relay.network 等精确键，原始报文也进 WARN 日志可诊断。
+        assert!(matches!(error, AppError::HttpStatus { status: 500, .. }));
+    }
+
+    #[tokio::test]
+    async fn groups_empty_payload_on_all_sources_still_sync_failed() {
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route(
+                "/api/user/self/groups",
+                get(|| async { Json(json!({"success":true,"data":{}})) }),
+            )
+            .route(
+                "/api/pricing",
+                get(|| async {
+                    Json(json!({"success":true,"usable_group":{},"group_ratio":{},"data":[]}))
+                }),
+            );
+        let _server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = RelayClient::new(&base, "token");
+        let error = client.groups().await.unwrap_err();
+        // 两端都 200 但都无可用条目（无错误可上抛）→ 保持 sync_failed 键
+        match error {
+            AppError::Message(m) => assert_eq!(m, "relay.sync_failed"),
+            other => panic!("expected AppError::Message, got {other:?}"),
+        }
     }
 }
