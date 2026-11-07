@@ -169,6 +169,8 @@ pub struct RestTable {
     inner: RwLock<HashMap<RestKey, RestEntry>>,
     /// §5.9 慢启动计数：key -> (30min 窗内慢启动次数, 最近一次时间)
     slow_counts: RwLock<HashMap<RestKey, (u32, Instant)>>,
+    /// U12：同线路+同模型连续首包超时计数，≥2 次升级按模型休息
+    first_byte_counts: RwLock<HashMap<RestKey, u32>>,
     seq: AtomicU64,
 }
 
@@ -198,6 +200,7 @@ impl RestTable {
         Self {
             inner: RwLock::new(HashMap::new()),
             slow_counts: RwLock::new(HashMap::new()),
+            first_byte_counts: RwLock::new(HashMap::new()),
             seq: AtomicU64::new(0),
         }
     }
@@ -237,6 +240,37 @@ impl RestTable {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| !(k.app_type == app_type && k.provider_id == provider_id));
         self.slow_counts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| !(k.app_type == app_type && k.provider_id == provider_id));
+        self.first_byte_counts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| !(k.app_type == app_type && k.provider_id == provider_id));
+    }
+
+    /// U12：记一次同线路+模型的首包超时，返回连续次数。
+    pub fn note_first_byte_timeout(&self, key: &RestKey) -> u32 {
+        let mut map = self
+            .first_byte_counts
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(key.clone()).or_insert(0);
+        *entry += 1;
+        *entry
+    }
+
+    /// 该线路+模型成功应答后清零连续首包超时计数。
+    pub fn clear_first_byte_count(&self, key: &RestKey) {
+        self.first_byte_counts
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+    }
+
+    /// 线路成功应答：清零其全部连续首包超时计数（一次成功即打断连续）。
+    pub fn clear_first_byte_counts(&self, app_type: &str, provider_id: &str) {
+        self.first_byte_counts
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| !(k.app_type == app_type && k.provider_id == provider_id));

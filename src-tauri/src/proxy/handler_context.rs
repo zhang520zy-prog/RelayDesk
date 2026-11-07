@@ -254,12 +254,15 @@ impl RequestContext {
                     self.app_config.streaming_idle_timeout as u64,
                 )
             } else {
-                // 故障转移关闭：不启用超时配置
+                // 故障转移关闭：不切换线路，但首包超时仍按配置生效——
+                // 上游无响应时按 240s 一类配置值失败，而不是把整个请求
+                // 预算（~600s）耗在一条死线路上。长流空闲/整请求超时
+                // 保持禁用（无后路可换，不误杀长响应）。
                 log::debug!(
-                    "[{}] Failover disabled, timeout configs are bypassed",
+                    "[{}] Failover disabled, only first-byte timeout applies",
                     self.tag
                 );
-                (0, 0, 0)
+                (0, self.app_config.streaming_first_byte_timeout as u64, 0)
             };
 
         // 故障转移关闭时仅尝试 1 个 provider，与「不超时 + 不切换」语义一致。
@@ -321,9 +324,10 @@ impl RequestContext {
                 idle_timeout: self.app_config.streaming_idle_timeout as u64,
             }
         } else {
-            // 故障转移关闭：禁用流式超时检查
+            // 故障转移关闭：首包超时仍按配置生效（见 create_forwarder），
+            // 空闲超时保持禁用。
             StreamingTimeoutConfig {
-                first_byte_timeout: 0,
+                first_byte_timeout: self.app_config.streaming_first_byte_timeout as u64,
                 idle_timeout: 0,
             }
         }

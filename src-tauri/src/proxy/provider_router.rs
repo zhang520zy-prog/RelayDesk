@@ -297,6 +297,8 @@ impl ProviderRouter {
         let mut circuit_open_count = 0usize;
         // §3.6 T5：分组规则命中的可读说明（expand_pool 写入）
         let mut route_why: Option<String> = None;
+        // U12：被排除的线路/分组及原因（写进决策记录）
+        let mut excluded: Vec<String> = Vec::new();
         // ---- resolve_entry: rd/<别名> 直通分组（大小写不敏感名或 id），
         // 跳过模型模式过滤；找不到或成员全熔断时如实报错。
         if let Some(alias) = request_model
@@ -328,6 +330,7 @@ impl ProviderRouter {
                     &mut circuit_open_count,
                     req,
                     &mut route_why,
+                    &mut excluded,
                 )
                 .await;
             if members.is_empty() {
@@ -345,7 +348,7 @@ impl ProviderRouter {
                 return Err(AppError::NoProvidersConfigured);
             }
             slots.push(RouteSlot::Pool(members));
-            return self.finish_plan(req, slots, route_why).await;
+            return self.finish_plan(req, slots, route_why, excluded).await;
         }
 
         let current_id = AppType::from_str(app_type)
@@ -410,6 +413,7 @@ impl ProviderRouter {
                             &mut circuit_open_count,
                             req,
                             &mut route_why,
+                            &mut excluded,
                         )
                         .await;
                     if !members.is_empty() {
@@ -417,9 +421,11 @@ impl ProviderRouter {
                     }
                     continue;
                 }
-                if !provider_supports_failover(app_type, &provider)
-                    || !selected_ids.insert(provider.id.clone())
-                {
+                if !provider_supports_failover(app_type, &provider) {
+                    excluded.push(format!("{}（不支持故障转移）", provider.name));
+                    continue;
+                }
+                if !selected_ids.insert(provider.id.clone()) {
                     continue;
                 }
                 total_providers += 1;
@@ -431,6 +437,7 @@ impl ProviderRouter {
                     slots.push(RouteSlot::Lane(provider));
                 } else {
                     circuit_open_count += 1;
+                    excluded.push(format!("{}（熔断中）", provider.name));
                 }
             }
 
@@ -453,6 +460,7 @@ impl ProviderRouter {
                                 &mut circuit_open_count,
                                 req,
                                 &mut route_why,
+                                &mut excluded,
                             )
                             .await;
                         if !members.is_empty() {
@@ -483,6 +491,7 @@ impl ProviderRouter {
                             &mut circuit_open_count,
                             req,
                             &mut route_why,
+                            &mut excluded,
                         )
                         .await;
                     if !members.is_empty() {
@@ -512,16 +521,18 @@ impl ProviderRouter {
             }
         }
 
-        self.finish_plan(req, slots, route_why).await
+        self.finish_plan(req, slots, route_why, excluded).await
     }
 
     /// §6.1 管线尾段：应用级策略只给**队列格**排序（分组格作为整体参与，
     /// 内部顺序不再被打乱）→ 展开 → 休息排序/probeOne/限流排序。
+    /// U12：`excluded` 收集被过滤/休息的线路原因，并入 route_why。
     async fn finish_plan(
         &self,
         req: &RouteRequest<'_>,
         mut slots: Vec<RouteSlot>,
         route_why: Option<String>,
+        mut excluded: Vec<String>,
     ) -> Result<RoutePlan, AppError> {
         let app_type = req.app_type;
         self.ensure_signals_rebuilt(app_type);
@@ -574,13 +585,29 @@ impl ProviderRouter {
         // 休息排序 + probeOne（§5.4，默认开启；限流排序已在亲和前执行；
         // 内部开关 routing_rest_engine=off 时整体退回旧行为）
         let candidates = if self.rest_engine_enabled() {
-            self.apply_rest_ordering(app_type, result, req.request_model)
-                .await
+            let (cands, rest_excluded) = self
+                .apply_rest_ordering(app_type, result, req.request_model)
+                .await;
+            excluded.extend(rest_excluded);
+            cands
         } else {
             result
                 .into_iter()
                 .map(|p| (p, CandidateState::Ready))
                 .collect()
+        };
+
+        // U12：被排除的线路/分组及原因并入决策记录（去重保序）。
+        let route_why = if excluded.is_empty() {
+            route_why
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            excluded.retain(|e| seen.insert(e.clone()));
+            let suffix = format!("其余线路：{}", excluded.join("、"));
+            match route_why {
+                Some(why) => Some(format!("{why}；{suffix}")),
+                None => Some(suffix),
+            }
         };
 
         Ok(RoutePlan {
@@ -593,6 +620,7 @@ impl ProviderRouter {
     /// 支持/熔断器/与已选去重）后按分组自身策略排序返回（组内顺序
     /// 从此固定，应用级策略只能整体移动该格）。
     /// 分组配了模型模式且请求模型不匹配时整组跳过（该格作废）。
+    /// U12：被排除的分组/成员把原因写进 `excluded`（决策记录展示）。
     #[allow(clippy::too_many_arguments)]
     async fn expand_pool(
         &self,
@@ -606,6 +634,7 @@ impl ProviderRouter {
         req: &RouteRequest<'_>,
         // §3.6 T5：规则命中时写入可读决策说明
         route_why: &mut Option<String>,
+        excluded: &mut Vec<String>,
     ) -> Vec<Provider> {
         if !crate::services::route_pool::pool_matches_model(pool, request_model) {
             log::debug!(
@@ -613,6 +642,11 @@ impl ProviderRouter {
                 pool.id,
                 request_model
             );
+            excluded.push(format!(
+                "{}（不提供 {}）",
+                pool.name,
+                request_model.unwrap_or("该模型")
+            ));
             return Vec::new();
         }
         let mut members: Vec<Provider> = Vec::new();
@@ -620,10 +654,14 @@ impl ProviderRouter {
             let Some(mut member) = all_providers.get(&spec.lane).cloned() else {
                 continue;
             };
-            if member.is_route_pool()
-                || !provider_supports_failover(app_type, &member)
-                || !selected_ids.insert(member.id.clone())
-            {
+            if member.is_route_pool() {
+                continue;
+            }
+            if !provider_supports_failover(app_type, &member) {
+                excluded.push(format!("{}（不支持故障转移）", member.name));
+                continue;
+            }
+            if !selected_ids.insert(member.id.clone()) {
                 continue;
             }
             *total_providers += 1;
@@ -636,6 +674,7 @@ impl ProviderRouter {
                 members.push(member);
             } else {
                 *circuit_open_count += 1;
+                excluded.push(format!("{}（熔断中）", member.name));
             }
         }
         if members.len() > 1 {
@@ -1287,19 +1326,24 @@ impl ProviderRouter {
     /// 限流排序：曾被限流的 ready 线路按 seq 排到未限流过的 ready 之后
     /// （rotate/weight 策略下不启用，与 magpie 一致）。
     /// ready 为空且只有一条候选时，照常尝试这一条（标记 Probe）。
+    /// 返回（候选列表, 被休息排除的线路原因）。休息线路中仅 until
+    /// 最早的一条保留为 Probe 候选，其余剔除并把原因带出（U12）。
     async fn apply_rest_ordering(
         &self,
         app_type: &str,
         providers: Vec<Provider>,
         model: Option<&str>,
-    ) -> Vec<(Provider, CandidateState)> {
+    ) -> (Vec<(Provider, CandidateState)>, Vec<String>) {
         use crate::proxy::rest::RestKey;
         let snap = self.rest_table.snapshot();
         if snap.is_empty() {
-            return providers
-                .into_iter()
-                .map(|p| (p, CandidateState::Ready))
-                .collect();
+            return (
+                providers
+                    .into_iter()
+                    .map(|p| (p, CandidateState::Ready))
+                    .collect(),
+                Vec::new(),
+            );
         }
         // §5.9：休息对本次请求生效 = 整条线路在休（model=None）
         // 或该线路+本模型在休（model=Some）
@@ -1321,17 +1365,20 @@ impl ProviderRouter {
         };
         let now = Instant::now();
         if providers.len() <= 1 {
-            return providers
-                .into_iter()
-                .map(|p| {
-                    let state = if resting_until(&p, now).is_some() {
-                        CandidateState::Probe
-                    } else {
-                        CandidateState::Ready
-                    };
-                    (p, state)
-                })
-                .collect();
+            return (
+                providers
+                    .into_iter()
+                    .map(|p| {
+                        let state = if resting_until(&p, now).is_some() {
+                            CandidateState::Probe
+                        } else {
+                            CandidateState::Ready
+                        };
+                        (p, state)
+                    })
+                    .collect(),
+                Vec::new(),
+            );
         }
         let mut ready = Vec::with_capacity(providers.len());
         let mut resting: Vec<(Provider, Instant)> = Vec::new();
@@ -1341,7 +1388,8 @@ impl ProviderRouter {
                 None => ready.push((p, CandidateState::Ready)),
             }
         }
-        // resting 只保留 until 最早的一条（并列取排在前面的）放在 ready 后做探测
+        // resting 只保留 until 最早的一条（并列取排在前面的）放在 ready 后做探测；
+        // 其余剔除并把「休息至 HH:MM」写进排除原因（U12）。
         if !resting.is_empty() {
             let soonest_idx = resting
                 .iter()
@@ -1351,7 +1399,15 @@ impl ProviderRouter {
                 .unwrap_or(0);
             ready.push((resting.swap_remove(soonest_idx).0, CandidateState::Probe));
         }
-        ready
+        let excluded = resting
+            .into_iter()
+            .map(|(p, until)| {
+                let wall = std::time::SystemTime::now() + until.saturating_duration_since(now);
+                let hhmm = chrono::DateTime::<chrono::Local>::from(wall).format("%H:%M");
+                format!("{}（休息至 {hhmm}）", p.name)
+            })
+            .collect();
+        (ready, excluded)
     }
 
     /// 限流排序（§5.4）：曾被限流（含已恢复）的线路排后，seq 越大越靠后。
@@ -4033,6 +4089,138 @@ mod tests {
                 "claude-stub"
             ),
             "claude-stub"
+        );
+    }
+    /// U12：同线路+同模型连续两次首包超时 → 按模型休息，
+    /// 下一轮先选其他线路。
+    #[tokio::test]
+    #[serial]
+    async fn repeated_first_byte_timeout_rests_model() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        let router = ProviderRouter::new(db);
+        fn req<'a>(m: &'a str) -> RouteRequest<'a> {
+            RouteRequest {
+                app_type: "claude",
+                session_key: None,
+                request_model: Some(m),
+                conv_key: None,
+                within_turn: false,
+                body: None,
+            }
+        }
+        let ids = |plan: &RoutePlan| {
+            plan.candidates
+                .iter()
+                .map(|(p, _)| p.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&router.plan(&req("m1")).await.unwrap()), ["a", "b"]);
+
+        let fb = crate::proxy::rest::ClassifiedFailure {
+            class: crate::proxy::rest::FailClass::FirstByteTimeout,
+            retry_after: None,
+            resets_at: None,
+            summary: "首包超时".to_string(),
+        };
+        let model_key = || crate::proxy::rest::RestKey {
+            app_type: "claude".to_string(),
+            provider_id: "a".to_string(),
+            model: Some("m1".to_string()),
+        };
+        let lane_key = || crate::proxy::rest::RestKey {
+            app_type: "claude".to_string(),
+            provider_id: "a".to_string(),
+            model: None,
+        };
+
+        // 第一次同模型首包超时：streak=1，仍按整条线路休息（现有行为）
+        assert_eq!(router.rest_table.note_first_byte_timeout(&model_key()), 1);
+        router
+            .rest_table
+            .record_failure(lane_key(), &fb, std::time::Instant::now());
+        router.rest_table.clear(&lane_key()); // 模拟休息到期
+        assert!(router
+            .rest_table
+            .view(&model_key(), std::time::Instant::now())
+            .is_none());
+
+        // 第二次连续：streak=2 → forwarder 写模型作用域休息
+        assert_eq!(router.rest_table.note_first_byte_timeout(&model_key()), 2);
+        router
+            .rest_table
+            .record_failure(model_key(), &fb, std::time::Instant::now());
+        assert!(router
+            .rest_table
+            .view(&model_key(), std::time::Instant::now())
+            .is_some());
+
+        // 下一轮：a 因模型级休息沉底为探测候选，b 先选
+        let plan = router.plan(&req("m1")).await.unwrap();
+        assert_eq!(ids(&plan), ["b", "a"]);
+        assert!(matches!(plan.candidates[1].1, CandidateState::Probe));
+
+        // 线路成功应答打断连续计数（下一轮再超时从 1 计起）
+        router.rest_table.clear_first_byte_counts("claude", "a");
+        assert_eq!(router.rest_table.note_first_byte_timeout(&model_key()), 1);
+    }
+
+    /// U12：被过滤或休息的线路及原因写进 route_why（决策记录）。
+    #[tokio::test]
+    #[serial]
+    async fn route_why_lists_excluded_lanes() {
+        let _home = TempHome::new();
+        let db = failover_app(&["a", "b"]).await;
+        // c 只作分组成员存在（不入队），分组只配 opus——请求 sonnet-x 时整组跳过
+        db.save_provider(
+            "claude",
+            &Provider::with_id("c".to_string(), "Provider c".to_string(), json!({}), None),
+        )
+        .unwrap();
+        let mut pool = pool_provider("opus-pool", &["c"], "order");
+        pool.settings_config["poolModels"] = json!(["opus*"]);
+        db.save_provider("claude", &pool).unwrap();
+        db.add_to_failover_queue("claude", "opus-pool").unwrap();
+        let router = ProviderRouter::new(db);
+
+        // a、b 线路级休息：b 休得更久被剔除，a 最早恢复留作探测
+        let fail = crate::proxy::rest::ClassifiedFailure {
+            class: crate::proxy::rest::FailClass::Transport,
+            retry_after: None,
+            resets_at: None,
+            summary: "test".to_string(),
+        };
+        let lane_key = |id: &str| crate::proxy::rest::RestKey {
+            app_type: "claude".to_string(),
+            provider_id: id.to_string(),
+            model: None,
+        };
+        let now = std::time::Instant::now();
+        router.rest_table.record_failure(lane_key("a"), &fail, now);
+        router.rest_table.record_failure(lane_key("b"), &fail, now);
+        // b 再记一次 → backoff 翻倍，恢复时间晚于 a
+        router.rest_table.record_failure(lane_key("b"), &fail, now);
+
+        let req = RouteRequest {
+            app_type: "claude",
+            session_key: None,
+            request_model: Some("sonnet-x"),
+            conv_key: None,
+            within_turn: false,
+            body: None,
+        };
+        let plan = router.plan(&req).await.unwrap();
+        // 只剩 a（探测候选）：b 被剔除、opus-pool 被模型过滤
+        assert_eq!(plan.candidates.len(), 1);
+        assert_eq!(plan.candidates[0].0.id, "a");
+        let why = plan.route_why.expect("排除原因应写进 route_why");
+        assert!(
+            why.contains("opus-pool") && why.contains("不提供 sonnet-x"),
+            "分组模型不匹配原因应出现: {why}"
+        );
+        assert!(
+            why.contains("Provider b") && why.contains("休息至"),
+            "被剔除的休息线路及截止时间应出现: {why}"
         );
     }
 }

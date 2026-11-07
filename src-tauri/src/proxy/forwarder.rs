@@ -515,6 +515,10 @@ impl RequestForwarder {
                 model: None,
             };
             self.router.rest_table.clear(&lane_key);
+            // U12：一次成功应答即打断该线路的连续首包超时计数
+            self.router
+                .rest_table
+                .clear_first_byte_counts(app_type, provider_id);
             // §5.10 r3：真实请求成功——该线路的探测记忆复位
             // （探测解除后 30min 内再失败不探，直到这里被真实成功清掉）
             self.router
@@ -775,7 +779,7 @@ impl RequestForwarder {
         let bypass_circuit_breaker = candidates.len() == 1;
 
         // 依次尝试每个供应商
-        for (provider, candidate_state) in candidates.iter() {
+        for (cand_idx, (provider, candidate_state)) in candidates.iter().enumerate() {
             // 整流器重试标记：每个 provider 独立持有，避免标记跨 provider 短路故障转移
             // —— 首家 provider 整流后被 5xx/timeout 击落时，下家仍能用整流后的请求体走整流流程
             let mut rectifier_retried = false;
@@ -803,16 +807,34 @@ impl RequestForwarder {
                 break;
             }
 
-            // §5.5/§6.3 本次尝试的预算：计划标记为 Probe 的线路只给
-            // min(60s, 剩余预算)；唯一候选不做该限制
+            // §5.5/§6.3 本次尝试的预算。
+            // U12：后面还有候选可试时，为每个后续尝试预留一次完整首包
+            // 超时，避免当前线路吃满剩余预算、后续候选来不及试就出局。
+            // 均分兜底：预算紧张时预留会让候选饿死，此时按剩余尝试数
+            // 均分，保证每个候选至少被试到。
+            let later_attempts = (candidates.len() - cand_idx - 1)
+                .min(self.max_attempts.saturating_sub(attempted_providers + 1));
+            let usable_budget =
+                if later_attempts > 0 && !self.streaming_first_byte_timeout.is_zero() {
+                    let reserve = self
+                        .streaming_first_byte_timeout
+                        .saturating_mul(later_attempts as u32);
+                    let fair_share = remaining_budget / (later_attempts + 1) as u32;
+                    remaining_budget.saturating_sub(reserve).max(fair_share)
+                } else {
+                    remaining_budget
+                };
+            if usable_budget.is_zero() {
+                break;
+            }
             let attempt_budget = if candidates.len() > 1
                 && matches!(
                     candidate_state,
                     crate::proxy::provider_router::CandidateState::Probe
                 ) {
-                remaining_budget.min(Duration::from_secs(60))
+                usable_budget.min(Duration::from_secs(60))
             } else {
-                remaining_budget
+                usable_budget
             };
 
             // 发起请求前先获取熔断器放行许可（HalfOpen 会占用探测名额）
@@ -1418,23 +1440,38 @@ impl RequestForwarder {
                             // 其他类别写休息表 + neutral 释放（不重复计数）。
                             let classified = super::rest::classify_failure(&e, provider);
                             if self.router.rest_engine_enabled() {
+                                // 实发模型（rd/ 别名 → 上游模型），模型粒度键用
+                                let outbound_model = provider_body
+                                    .get("model")
+                                    .and_then(|m| m.as_str())
+                                    .map(|m| {
+                                        super::providers::effective_outbound_model(
+                                            app_type_str,
+                                            provider,
+                                            m,
+                                        )
+                                    });
                                 // §9.1/D9：ModelUnavailable 按模型粒度休息；
-                                // 其余类别（含 FirstByteTimeout）按整条线路。
+                                // U12：同线路+同模型连续首包超时（≥2 次）也按
+                                // 模型休息，下一轮先试其他线路；其余类别按整条线路。
                                 let rest_model = if matches!(
                                     classified.class,
                                     super::rest::FailClass::ModelUnavailable
                                 ) {
-                                    // D3：休息键记实发模型（rd/ 别名 → 上游模型）
-                                    provider_body
-                                        .get("model")
-                                        .and_then(|m| m.as_str())
-                                        .map(|m| {
-                                            super::providers::effective_outbound_model(
-                                                app_type_str,
-                                                provider,
-                                                m,
-                                            )
-                                        })
+                                    outbound_model.clone()
+                                } else if matches!(
+                                    classified.class,
+                                    super::rest::FailClass::FirstByteTimeout
+                                ) && outbound_model.is_some()
+                                {
+                                    let fb_key = super::rest::RestKey {
+                                        app_type: app_type_str.to_string(),
+                                        provider_id: provider.id.clone(),
+                                        model: outbound_model.clone(),
+                                    };
+                                    let streak =
+                                        self.router.rest_table.note_first_byte_timeout(&fb_key);
+                                    (streak >= 2).then(|| outbound_model.clone()).flatten()
                                 } else {
                                     None
                                 };
@@ -2841,9 +2878,23 @@ impl RequestForwarder {
             body_bytes.len(),
             short_value_hash(Some(&filtered_body))
         );
+        // U12：超大请求体记安全日志——只记字节数与图片引用数，不落内容。
+        if body_bytes.len() > LARGE_BODY_LOG_BYTES {
+            log::warn!(
+                "[{tag}] >>> 超大请求体: {} bytes, 图片引用 {} 处（内容不记录）",
+                body_bytes.len(),
+                count_image_refs(&filtered_body)
+            );
+        }
 
-        // §5.5：非流式整请求超时 = min(配置, 剩余预算)，0 配置时预算兜底
-        let timeout = non_streaming_budget;
+        // §5.5/U12：hyper raw write 的 send() 在响应头到达前才算返回，
+        // 流式请求必须按首包预算封顶（与 reqwest 分支对称），否则会把
+        // 整请求预算耗在等响应头上。
+        let timeout = if request_is_streaming {
+            first_byte_budget
+        } else {
+            non_streaming_budget
+        };
 
         // 获取全局代理 URL
         let upstream_proxy_url: Option<String> = super::http_client::get_current_proxy_url();
@@ -4064,6 +4115,25 @@ fn should_preserve_exact_header_case(
     }
 
     matches!(resolved_claude_api_format, None | Some("anthropic"))
+}
+
+/// U12：超过该大小的请求体记一条安全日志（大小 + 图片数，不记内容）。
+const LARGE_BODY_LOG_BYTES: usize = 8 * 1024 * 1024;
+
+/// 递归统计请求体里的图片引用数（image_url 块或 type=image/input_image）。
+fn count_image_refs(value: &Value) -> usize {
+    match value {
+        Value::Object(map) => {
+            let self_is_image = map.contains_key("image_url")
+                || matches!(
+                    map.get("type").and_then(|t| t.as_str()),
+                    Some("image") | Some("input_image")
+                );
+            usize::from(self_is_image) + map.values().map(count_image_refs).sum::<usize>()
+        }
+        Value::Array(items) => items.iter().map(count_image_refs).sum(),
+        _ => 0,
+    }
 }
 
 fn is_streaming_request(endpoint: &str, body: &Value, headers: &axum::http::HeaderMap) -> bool {
@@ -6415,11 +6485,13 @@ mod tests {
             elapsed < Duration::from_secs(4),
             "总耗时应被预算封顶而非逐线路超时叠加: {elapsed:?}"
         );
-        // 预算耗尽后不再发起第二次尝试
+        // U12：预算内按剩余尝试数均分——1s 预算下两家各得 ~0.5s 都被
+        // 尝试，但绝不允许叠加超过总预算。第二家拿到的是切片预算，
+        // 而不是旧行为的"第一家吃满后放弃"。
         let recs = fwd.attempt_records.lock().expect("attempt records");
         assert!(
-            recs.len() <= 1,
-            "预算封顶后不应尝试第二条线路, got {}",
+            recs.len() <= 2,
+            "预算内最多每家一次尝试, got {}",
             recs.len()
         );
         Ok(())
@@ -6660,5 +6732,154 @@ mod tests {
             "尝试记录必须记实发上游模型，不是 rd/ 别名"
         );
         Ok(())
+    }
+
+    /// U12：只剩 1 个候选时首包超时仍按配置值——
+    /// 不放宽到整请求预算（生产事故：配置 240s 实等 599s）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn single_candidate_keeps_configured_first_byte_timeout() -> Result<(), AppError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let hang_port = spawn_hanging_upstream();
+        // 整请求预算 8s、首包配置 1s：唯一候选挂起应 ~1s 报错，不吃满 8s
+        let mut fwd = test_forwarder(Duration::from_secs(8), Duration::from_secs(1));
+        fwd.max_attempts = 1;
+        let providers: Vec<(Provider, crate::proxy::provider_router::CandidateState)> = vec![(
+            provider_with_base_url("lane-hang", format!("http://127.0.0.1:{hang_port}")),
+            crate::proxy::provider_router::CandidateState::Ready,
+        )];
+        let body = json!({
+            "model": "claude-stub",
+            "stream": true,
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let started = std::time::Instant::now();
+        let result = fwd
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body,
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await;
+        let elapsed = started.elapsed();
+        assert!(result.is_err(), "挂起上游应超时失败");
+        assert!(
+            elapsed < Duration::from_secs(6),
+            "首包应按 1s 配置超时而非吃满 8s 预算，实耗 {elapsed:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(900),
+            "首包也不应小于配置值，实耗 {elapsed:?}"
+        );
+        Ok(())
+    }
+
+    /// U12：后面还有候选时给它们预留一次完整首包超时——
+    /// 第一家挂起按预留截断，第二家在预算内被尝试。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn first_byte_timeout_leaves_budget_for_next_candidate() -> Result<(), AppError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let upstream_body = r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-stub","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#;
+        let hang_port = spawn_hanging_upstream();
+        let live_port = spawn_one_shot_json_upstream(upstream_body);
+        // 总预算 4s、首包配置 2s、3 个候选：无预留时第一家吃满 2s；
+        // 有预留时均分兜底 4/3≈1.33s 截断，第二家在预算内被尝试。
+        let mut fwd = test_forwarder(Duration::from_secs(4), Duration::from_secs(2));
+        fwd.max_attempts = 3;
+        let providers: Vec<(Provider, crate::proxy::provider_router::CandidateState)> = vec![
+            provider_with_base_url("lane-hang", format!("http://127.0.0.1:{hang_port}")),
+            provider_with_base_url("lane-live", format!("http://127.0.0.1:{live_port}")),
+            provider_with_base_url("lane-extra", "http://127.0.0.1:1".to_string()),
+        ]
+        .into_iter()
+        .map(|p| (p, crate::proxy::provider_router::CandidateState::Ready))
+        .collect();
+        let body = json!({
+            "model": "claude-stub",
+            "stream": true,
+            "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let started = std::time::Instant::now();
+        let result = fwd
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body,
+                HeaderMap::new(),
+                Extensions::new(),
+                providers,
+            )
+            .await;
+        let elapsed = started.elapsed();
+        assert!(
+            result.is_ok(),
+            "第二条线路应成功: {:?}",
+            result.err().map(|e| e.error.to_string())
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "预留应让第一家 ~1.33s 就被截断（无预留则吃满 2s），实耗 {elapsed:?}"
+        );
+
+        // attempt 1 的错误消息应体现 ~1s 的预留截断（"请求超时: 1s"），
+        // 而非无预留时的 "请求超时: 2s"。
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let rows: Vec<(String, String, Option<String>)> = loop {
+            let rows = {
+                let conn = crate::database::lock_conn!(fwd.db.conn);
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT provider_id, outcome, error_summary
+                         FROM proxy_attempt_logs WHERE request_id = 'test-request'
+                         ORDER BY attempt_no",
+                    )
+                    .expect("prepare");
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .expect("query")
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("collect")
+            };
+            if rows.len() >= 2 || std::time::Instant::now() > deadline {
+                break rows;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(rows.len(), 2, "期望 2 条 attempt 记录, got {rows:?}");
+        assert_eq!(rows[0].0, "lane-hang");
+        assert_eq!(rows[0].1, "failure");
+        assert_eq!(rows[1].0, "lane-live");
+        assert_eq!(rows[1].1, "success");
+        let err = rows[0].2.clone().unwrap_or_default();
+        assert!(
+            err.contains("1s"),
+            "第一家应被 ~1s 预留截断而非 2s 配置值，错误: {err}"
+        );
+        Ok(())
+    }
+
+    /// U12：超大请求体日志只记大小与图片数——计数器本身不含内容。
+    #[test]
+    fn oversized_body_log_counts_images_not_content() {
+        let body = json!({
+            "model": "claude-stub",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "x"},
+                    {"type": "image", "source": {"data": "AAAA"}},
+                    {"type": "input_image", "image_url": {"url": "data:image/png;base64,BBBB"}},
+                    {"type": "tool_result", "content": [{"type": "image", "source": {}}]},
+                ]
+            }],
+            "input": [{"type": "message", "content": [{"image_url": "data:..."}]}]
+        });
+        assert_eq!(count_image_refs(&body), 4);
+        assert_eq!(count_image_refs(&json!({"text": "no images"})), 0);
     }
 }
