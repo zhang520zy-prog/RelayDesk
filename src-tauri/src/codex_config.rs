@@ -1250,6 +1250,70 @@ pub fn codex_auth_has_credential_login_material(auth: &Value) -> bool {
         })
 }
 
+/// The projected `cli_auth_credentials_store` value (top-level key Codex
+/// copies verbatim through the provider projection).
+pub(crate) fn codex_cli_auth_credentials_store(config_text: &str) -> Option<String> {
+    config_text.parse::<DocumentMut>().ok().and_then(|doc| {
+        doc.get("cli_auth_credentials_store")
+            .and_then(|item| item.as_str())
+            .map(str::to_string)
+    })
+}
+
+/// True when auth.json resolves to an OpenAI-account login. Bedrock
+/// credentials resolve the whole file as Bedrock auth — a
+/// `requires_openai_auth` probe then fails startup with
+/// `UnsupportedBedrockApiKeyAuth`, so their presence disqualifies the file
+/// outright. API-key-only files (stale third-party residue) carry no
+/// account context either.
+fn codex_auth_resolves_to_openai_login(auth: &Value) -> bool {
+    if auth
+        .get("bedrock_api_key")
+        .and_then(Value::as_str)
+        .is_some_and(|key| !key.trim().is_empty())
+    {
+        return false;
+    }
+    codex_auth_has_credential_login_material(auth)
+}
+
+/// Decide the `requires_openai_auth` stamp for a managed (request-auth
+/// short-circuiting) third-party table from live auth.json and the
+/// projected `cli_auth_credentials_store`.
+///
+/// The flag drives Codex's account context, not request auth: `true` next
+/// to a live OpenAI login keeps the account session visible (Projects and
+/// other account features stay reachable), while `false` next to one makes
+/// the client treat the session as logged out. Stamping `true` without a
+/// decidable login traps the client in the official login screen instead.
+///
+/// Returns `None` when the disk cannot decide — under `keyring`/`auto`
+/// stores the OS keychain shadows auth.json, so a readable login file does
+/// not prove the effective login. Callers must then keep the table's
+/// stored flag instead of stamping.
+pub(crate) fn codex_openai_auth_stamp_for_live_state(store_mode: Option<&str>) -> Option<bool> {
+    let file_login = || {
+        let auth_path = get_codex_auth_path();
+        if !auth_path.exists() {
+            return false;
+        }
+        read_json_file::<Value>(&auth_path)
+            .map(|auth| codex_auth_resolves_to_openai_login(&auth))
+            .unwrap_or(false)
+    };
+    match store_mode {
+        Some("keyring") | Some("auto") => {
+            if file_login() {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        Some("ephemeral") => Some(false),
+        _ => Some(file_login()),
+    }
+}
+
 /// True when live `auth.json` is the shape a preserve-off third-party switch
 /// leaves behind: an `OPENAI_API_KEY` (possibly alongside metadata like
 /// `auth_mode` / `last_refresh`) with no real login credential next to it.
@@ -3691,6 +3755,7 @@ fn plan_codex_live_write(
     auth: &Value,
     config_text: Option<&str>,
     preserve_official_login: bool,
+    live_auth_stamp: Option<bool>,
 ) -> Result<CodexLiveWritePlan, AppError> {
     // Semantic preflight over EVERY provider table (official and
     // third-party alike, idle tables included): field combinations 0.149
@@ -3812,12 +3877,21 @@ fn plan_codex_live_write(
         other => prepare_codex_provider_live_config(auth, other.unwrap_or(""))?,
     };
     // After injection, so the stamp sees the final credential shape.
-    // 第三方线路恒 false（magpie 同行为）：上游不需要 OpenAI 账号，
-    // bearer 占位符就是全部请求凭据；盖 true 会让客户端在官方登录
-    // 过期/退出后弹官方登录屏。preserve_official_login 只决定
-    // auth.json 去留，不再参与盖章（见 remove_auth_file）。
-    let live_config =
-        align_codex_requires_openai_auth_with_login_preservation(&live_config, false)?;
+    // requires_openai_auth 跟随写入后的真实登录态：flag 决定的是客户端
+    // 账号上下文（官方账号相关 UI，如「项目」区），不是请求认证——
+    // bearer 占位符短接了请求凭据。auth.json 保留且含真实登录材料时
+    // 盖 true，让客户端维持账号上下文；文件将被删除或本就没有登录时
+    // 盖 false，避免账号探测把客户端骗进官方登录屏。store 为
+    // keyring/auto 且磁盘无法自证时（None）保持卡片存储值。
+    let stamp = if preserve_official_login {
+        live_auth_stamp
+    } else {
+        Some(false)
+    };
+    let live_config = match stamp {
+        Some(flag) => align_codex_requires_openai_auth_with_login_preservation(&live_config, flag)?,
+        None => live_config,
+    };
 
     Ok(CodexLiveWritePlan {
         write_full_auth: false,
@@ -3840,6 +3914,11 @@ pub fn preflight_codex_live_write(
         auth,
         config_text,
         crate::settings::preserve_codex_official_auth_on_switch(),
+        codex_openai_auth_stamp_for_live_state(
+            config_text
+                .and_then(codex_cli_auth_credentials_store)
+                .as_deref(),
+        ),
     )
     .map(|_| ())
 }
@@ -3854,6 +3933,11 @@ pub fn write_codex_live_for_provider(
         auth,
         config_text,
         crate::settings::preserve_codex_official_auth_on_switch(),
+        codex_openai_auth_stamp_for_live_state(
+            config_text
+                .and_then(codex_cli_auth_credentials_store)
+                .as_deref(),
+        ),
     )?;
     if plan.write_full_auth {
         return write_codex_live_atomic(auth, plan.config_text.as_deref());
@@ -5730,7 +5814,7 @@ base_url = "https://idle.example/v1"
 [model_providers.amazon-bedrock]
 base_url = "https://bedrock.example/v1"
 "#;
-        let plan = plan_codex_live_write(Some("official"), &json!({}), Some(config), false)
+        let plan = plan_codex_live_write(Some("official"), &json!({}), Some(config), false, None)
             .expect("official plan");
         let written = plan.config_text.expect("official plan carries config");
         assert!(
@@ -5744,25 +5828,27 @@ base_url = "https://bedrock.example/v1"
     }
 
     #[test]
-    fn third_party_plan_always_stamps_requires_openai_auth_false() {
+    fn third_party_plan_stamps_requires_openai_auth_to_post_write_login_state() {
         // Presets and the custom template shipped `requires_openai_auth =
         // true` from the pre-0.149 era (auth.json carried the third-party
         // key back then). On 0.149 the injected bearer decides request auth
-        // either way, and the flag only drives the login gate: a relay lane
-        // never needs the OpenAI account, so the plan stamps false
-        // unconditionally (magpie parity). True with a stale/preserved-but-
-        // dead login traps the client in the official login screen.
-        // preserve_official_login still decides auth.json removal below.
+        // either way, and the flag only drives the account context: it must
+        // mirror the post-write login state of auth.json — preserved file
+        // with real login material stamps true so account features (the
+        // Projects section) stay reachable; a removed or login-less file
+        // stamps false so the account probe cannot trap the client in the
+        // official login screen.
         let auth = json!({"OPENAI_API_KEY": "sk-test"});
         let stale_true = "model_provider = \"relay\"\n\n[model_providers.relay]\nname = \"Relay\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n";
 
-        let off = plan_codex_live_write(None, &auth, Some(stale_true), false)
+        // Preservation off deletes auth.json: false even with a live login.
+        let off = plan_codex_live_write(None, &auth, Some(stale_true), false, Some(true))
             .expect("third-party plan with preservation off");
         let off_text = off.config_text.expect("plan carries config");
         assert!(
             off_text.contains("requires_openai_auth = false")
                 && !off_text.contains("requires_openai_auth = true"),
-            "preservation off must stamp the stale flag to false; got:\n{off_text}"
+            "preservation off must stamp the flag to false; got:\n{off_text}"
         );
         assert!(
             off_text.contains("experimental_bearer_token = \"sk-test\""),
@@ -5770,24 +5856,45 @@ base_url = "https://bedrock.example/v1"
         );
         assert!(off.remove_auth_file, "preservation off deletes auth.json");
 
-        let on = plan_codex_live_write(None, &auth, Some(stale_true), true)
+        // Preservation on + live login material: stamp true so the client
+        // keeps its account context (Projects stays visible).
+        let on = plan_codex_live_write(None, &auth, Some(stale_true), true, Some(true))
             .expect("third-party plan with preservation on");
         let on_text = on.config_text.expect("plan carries config");
         assert!(
-            on_text.contains("requires_openai_auth = false")
-                && !on_text.contains("requires_openai_auth = true"),
-            "relay lanes stamp false under preservation too; got:\n{on_text}"
+            on_text.contains("requires_openai_auth = true"),
+            "live login must be mirrored as true; got:\n{on_text}"
         );
         assert!(!on.remove_auth_file, "preservation on keeps auth.json");
 
-        // A flagless card gets stamped false as well.
+        // Preservation on but no login on disk: stamp false — a true flag
+        // next to a missing/dead login would trip the account probe.
+        let on_no_login = plan_codex_live_write(None, &auth, Some(stale_true), true, Some(false))
+            .expect("third-party plan with preservation on and no login");
+        let on_no_login_text = on_no_login.config_text.expect("plan carries config");
+        assert!(
+            on_no_login_text.contains("requires_openai_auth = false"),
+            "no live login must stamp false; got:\n{on_no_login_text}"
+        );
+
+        // A flagless card gets stamped to the same post-write state.
         let flagless = "model_provider = \"relay\"\n\n[model_providers.relay]\nname = \"Relay\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\n";
-        let on_flagless = plan_codex_live_write(None, &auth, Some(flagless), true)
+        let on_flagless = plan_codex_live_write(None, &auth, Some(flagless), true, Some(true))
             .expect("third-party plan for a flagless card");
         let on_flagless_text = on_flagless.config_text.expect("plan carries config");
         assert!(
-            on_flagless_text.contains("requires_openai_auth = false"),
-            "flagless cards get stamped false; got:\n{on_flagless_text}"
+            on_flagless_text.contains("requires_openai_auth = true"),
+            "flagless cards get stamped to the live login state; got:\n{on_flagless_text}"
+        );
+
+        // Undecidable login (keyring/auto store shadowing the file): the
+        // card's stored flag survives untouched rather than being forced.
+        let undecidable = plan_codex_live_write(None, &auth, Some(stale_true), true, None)
+            .expect("third-party plan with undecidable login");
+        let undecidable_text = undecidable.config_text.expect("plan carries config");
+        assert!(
+            undecidable_text.contains("requires_openai_auth = true"),
+            "undecidable login keeps the stored flag; got:\n{undecidable_text}"
         );
     }
 
@@ -5801,8 +5908,9 @@ base_url = "https://bedrock.example/v1"
         // header survives.
         let header_auth = "model_provider = \"hdr\"\n\n[model_providers.hdr]\nname = \"Header\"\nbase_url = \"https://hdr.example/v1\"\nwire_api = \"responses\"\nhttp_headers = { Authorization = \"Bearer sk-static\" }\n";
         for preserve in [false, true] {
-            let plan = plan_codex_live_write(None, &json!({}), Some(header_auth), preserve)
-                .expect("keyless header-auth plan");
+            let plan =
+                plan_codex_live_write(None, &json!({}), Some(header_auth), preserve, Some(true))
+                    .expect("keyless header-auth plan");
             let text = plan.config_text.expect("plan carries config");
             assert!(
                 !text.contains("requires_openai_auth"),
@@ -5814,7 +5922,7 @@ base_url = "https://bedrock.example/v1"
         // bearer, so the stamp applies: a stale true would otherwise trap
         // the TUI in the login screen once auth.json is deleted.
         let env_key = "model_provider = \"envd\"\n\n[model_providers.envd]\nname = \"EnvKey\"\nbase_url = \"https://envd.example/v1\"\nwire_api = \"responses\"\nenv_key = \"MY_KEY\"\nrequires_openai_auth = true\n";
-        let plan = plan_codex_live_write(None, &json!({}), Some(env_key), false)
+        let plan = plan_codex_live_write(None, &json!({}), Some(env_key), false, Some(true))
             .expect("env_key plan with preservation off");
         let text = plan.config_text.expect("plan carries config");
         assert!(

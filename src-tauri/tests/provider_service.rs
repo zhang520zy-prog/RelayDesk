@@ -480,15 +480,16 @@ requires_openai_auth = true
         Some("bridge-key"),
         "third-party key should be injected into the selected live provider table"
     );
-    // 5685140d：第三方线路恒为 false——Codex 对 requires_openai_auth 的
-    // 非官方线路会走官方登录流，卡登录界面（与 magpie 行为一致）。
+    // requires_openai_auth 跟随写后的真实登录态：auth.json 保留的
+    // ChatGPT OAuth 会话在文件存储下可自证 → 盖 true 维持账号上下文
+    // （项目区可见）；请求认证仍由注入的 bearer 决定。
     assert_eq!(
         parsed_live
             .get("model_providers")
             .and_then(|v| v.get("aihubmix"))
             .and_then(|v| v.get("requires_openai_auth"))
             .and_then(|v| v.as_bool()),
-        Some(false)
+        Some(true)
     );
 
     ProviderService::switch(&state, AppType::Codex, "plain-provider")

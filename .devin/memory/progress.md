@@ -726,3 +726,22 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 实现细节：`<details class="rd-manage">` 包 desc+分组块+队列表+加入队列+高级；chips 复用 restUntilLabel/laneStateReady/poolBadge 键
 - 验证：routingPage 18/18（+OFF compact 行/管理折叠/chips 三测试），vitest 241/241，tsc+prettier 净
 - 坑：lane chips 使线路名在页面出现 3 次（chip/队列行/最近请求）→ 测试断言改 getAllByText
+
+## 2026-11-06 19:40 — 路由页只渲染启用路由的 agent 7ca039d8
+- 用户原话："这个路由界面现在只显示使用路由功能agent...当我关闭codex路由，改用claude路由，这个页面只有claude路由信息"
+- 落地：RoutingPage 页级维护 enabled map（get_auto_failover_enabled ×4），顶部紧凑启用条（启用路由 + 每应用 checkbox，grokbuild→Grok 显示名修正）；只有 enabled[app] 的 AppRoutingCard 才挂载——未启用 agent 连卡都不渲染，连带 syncAutoGroups 等挂载副作用也不再跑（减少莫名分组来源）
+- 卡内故障转移 checkbox 与 OFF 紧凑行删除（启用条是唯一开关）；view 拉到 failoverEnabled=false（如托盘关闭）→ onDisabled 回调自摘卡
+- i18n: enableRouting/routingNoActive；CSS .rd-enable-strip；删 .rd-route-off
+- 测试：mock get_auto_failover_enabled 按 app 返回；"toggle"/"backend error"改走启用条；"hides queue management"改断言零卡片+空态提示；"failover-off card"改断言只有 Claude 标题。routingPage 18/18、vitest 241/241、tsc+prettier 净
+
+## 2026-11-08 00:45 — beta「数据经常down」根因：过期 Beta.app 二进制
+- 现象：用户报「beta版本数据经常down，每次都需要将数据重新拉起来」，截图=「本机数据暂时无法打开」(db_version_too_new 恢复屏)
+- 已确认事实：
+  - beta log 两次同一模式：`21:47:02 Nov7` 与 `00:37:20 Nov8` —— `=== RelayDesk v3.24.1 started ===` 紧跟 `数据库版本过新（v21）`；00:38:19 用户退出
+  - 同日志 `21:52:08` dev:beta 进程（target/debug，Nov 6 18:15 构建，含 87e41d2f→SCHEMA_VERSION=21）正常打开同一 v21 库 → 二进制新旧是唯一变量
+  - `~/.relaydesk-beta/relaydesk.db` user_version=21；源码 SCHEMA_VERSION=21；`~/.relaydesk` v19 正常
+  - 肇事二进制=`target/release/bundle/macos/RelayDesk Beta.app`（10-31 14:21 打包，schema≤20，早于 v21 迁移 87e41d2f）；~/Applications 只有生产版 RelayDesk.app
+- 根因：用户平时双击的是 10-31 打包的 Beta.app（读 beta 数据目录、只支持 schema≤20），库被新版迁到 v21 后每次启动必进恢复屏——「每次都要重新拉数据」即重复此循环；恢复屏若选从备份恢复也无效（备份同样会被判过新）
+- 处置：`pnpm build:beta` 从 HEAD 重打 Beta.app（构建中），打完后同路径覆盖——Dock/Finder 入口不变
+- 连带：今晚日志另见 `relay.session_refresh_pending`（中转站模型目录不可用→非中继降级）与上游 60s 首包超时若干——保存凭据半死状态仍在，等用户重新登录
+- 待办：构建完成后验证新 Beta.app 能开 v21 库；U1/U10 仍待开发

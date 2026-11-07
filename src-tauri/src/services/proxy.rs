@@ -3348,7 +3348,7 @@ impl ProxyService {
         };
 
         merge_table_like("mcp_servers", &[]);
-        merge_table_like("model_providers", &Self::CODEX_MANAGED_PROVIDER_IDS);
+        merge_table_like("model_providers", Self::CODEX_MANAGED_PROVIDER_IDS);
 
         for (key, item) in existing_doc.iter() {
             if Self::CODEX_MANAGED_TOML_KEYS.contains(&key)
@@ -3881,20 +3881,30 @@ impl ProxyService {
                 // the neutralized `false` (`neutralize_codex_proxy_oauth_fallback`)
                 // because the official login is never their credential, and
                 // a login on disk must not raise it back to `true`.
-                // 中继线路恒 false（magpie 同行为）：requires_openai_auth
-                // 决定的是客户端要不要弹官方登录屏——磁盘上残留的过期
-                // ChatGPT 登录会被观察成"已登录"→盖 true→探测失败→弹屏。
-                // bearer 占位符本身已是全部请求凭据，盖 false 不影响请求
-                // 认证，auth.json 也保持不动（登录会话仍然保留）。
+                // 中继线路的 flag 跟随磁盘上的真实登录态（magpie 恒 true
+                // 的等价物）：requires_openai_auth 决定的是客户端的账号
+                // 上下文——auth.json 持有真实登录材料时盖 true，Codex
+                // 维持登录态，「项目」等账号功能保持可见；盖 false 反而让
+                // 客户端把存活会话当成已登出（账号区隐藏、token 不再刷新）。
+                // 磁盘上没有登录材料时盖 false，避免探测空账号弹登录屏。
+                // bearer 占位符本身已是全部请求凭据，auth.json 保持不动。
                 // Proxy-injected OAuth 卡（xai_oauth/copilot）照旧不动——
                 // 它们的中立化由 neutralize_codex_proxy_oauth_fallback 负责。
                 if provider.is_some_and(Provider::uses_proxy_injected_oauth) {
                     injected
                 } else {
-                    crate::codex_config::align_codex_requires_openai_auth_with_login_preservation(
-                        &injected, false,
-                    )
-                    .map_err(|e| format!("写入 Codex 配置失败: {e}"))?
+                    match crate::codex_config::codex_openai_auth_stamp_for_live_state(
+                        crate::codex_config::codex_cli_auth_credentials_store(&injected)
+                            .as_deref(),
+                    ) {
+                        Some(flag) => {
+                            crate::codex_config::align_codex_requires_openai_auth_with_login_preservation(
+                                &injected, flag,
+                            )
+                            .map_err(|e| format!("写入 Codex 配置失败: {e}"))?
+                        }
+                        None => injected,
+                    }
                 }
             };
             crate::codex_config::write_codex_live_config_atomic(Some(&live_config))
@@ -6733,7 +6743,7 @@ requires_openai_auth = true
 
     #[test]
     #[serial]
-    fn codex_takeover_stamps_requires_openai_auth_false_even_with_login_present() {
+    fn codex_takeover_stamps_requires_openai_auth_true_with_login_present() {
         let _home = TempHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
@@ -6757,10 +6767,10 @@ model = "gpt-5-codex"
         )
         .expect("seed live OAuth auth");
 
-        // The card omits the flag: relay lanes stamp false unconditionally —
-        // the placeholder bearer is the whole request credential, and a
-        // true flag would trap the client in the official login screen when
-        // the preserved session dies. auth.json itself is untouched.
+        // The card omits the flag: the stamp mirrors the live login state —
+        // a real login on disk yields `true` so Codex keeps its account
+        // context (Projects section stays visible). The placeholder bearer
+        // is still the whole request credential; auth.json is untouched.
         let mut provider = Provider::with_id(
             "kimi".to_string(),
             "Kimi".to_string(),
@@ -6793,8 +6803,8 @@ wire_api = "responses"
         let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
             .expect("read live config");
         assert!(
-            live_config.contains("requires_openai_auth = false"),
-            "relay lane: the flag must be stamped false even with a login; got:\n{live_config}"
+            live_config.contains("requires_openai_auth = true"),
+            "relay lane: a live login must be mirrored as true; got:\n{live_config}"
         );
         assert!(live_config.contains(&format!(
             "experimental_bearer_token = \"{PROXY_TOKEN_PLACEHOLDER}\""
