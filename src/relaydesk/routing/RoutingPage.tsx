@@ -192,10 +192,10 @@ function AppRoutingCard({
   // 标"无近期数据"，"较慢"徽标也不显示
   const laneDataStale = (c: { lastUsedAt?: number }) =>
     c.lastUsedAt != null && nowSec - c.lastUsedAt > 24 * 3600;
-  const laneCount = (view?.candidates ?? []).reduce(
-    (n, c) => n + (c.poolStrategy != null ? (c.poolMembers?.length ?? 0) : 1),
-    0,
-  );
+  // U1：线路数只数真实线路，分组（含其成员）不计入
+  const laneCount = (view?.candidates ?? []).filter(
+    (c) => c.poolStrategy == null,
+  ).length;
   const todayTotal = (view?.candidates ?? []).reduce(
     (n, c) => n + c.todayRequests,
     0,
@@ -580,7 +580,9 @@ function AppRoutingCard({
                         />
                       ) : (
                         <span className="rd-pool-nameview">
-                          {pool.name}
+                          {pool.auto && pool.name.startsWith("auto/")
+                            ? `rd/${pool.name}`
+                            : pool.name}
                           {pool.auto && (
                             <span
                               className="rd-pool-auto"

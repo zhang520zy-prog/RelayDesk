@@ -529,11 +529,12 @@ pub fn reconcile_auto_groups(
             })
             .collect();
         if let Some(pool) = existing.iter().find(|p| p.name == name) {
-            let is_auto = pool
-                .settings_config
-                .get(POOL_AUTO_KEY)
-                .and_then(|v| v.as_str())
-                .is_some_and(|m| m == model);
+            let is_auto = is_auto_pool(pool)
+                && pool
+                    .settings_config
+                    .get(POOL_AUTO_KEY)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|m| m == model);
             if !is_auto {
                 continue; // 用户自建同名组——不动
             }
@@ -555,15 +556,14 @@ pub fn reconcile_auto_groups(
                 .map(route_pool::member_to_json)
                 .collect::<Vec<_>>());
             db.save_provider(app_type, &pool)?;
-            // 与 update_route_pool 同语义：有成员即入队
-            if !pool.in_failover_queue {
-                db.add_to_failover_queue(app_type, &pool.id)?;
-            }
+            // U1：自动组只服务 rd/auto/<model> 目录注入，不进故障转移队列
             created.push(name.clone());
         }
     }
 
-    // 清理：仍是自动组但模型已不再被 ≥2 线路提供
+    // 清理：仍是自动组但模型已不再被 ≥2 线路提供；另外把所有仍在
+    // 队列里的自动组移出（U1：自动组只服务 rd/auto/<model> 目录注入，
+    // 历史上曾被入队的由 v22 迁移统一清理，这里做防御兜底）。
     let wanted_names: std::collections::HashSet<String> = wanted
         .iter()
         .map(|(m, _)| format!("{AUTO_NAME_PREFIX}{m}"))
@@ -575,6 +575,9 @@ pub fn reconcile_auto_groups(
             .and_then(|v| v.as_str())
             .map(str::to_string);
         if let Some(m) = auto_model {
+            if pool.in_failover_queue {
+                db.remove_from_failover_queue(app_type, &pool.id)?;
+            }
             if !wanted_names.contains(&pool.name) {
                 route_pool::delete_route_pool(db, app_type, &pool.id)?;
                 removed.push(format!("{AUTO_NAME_PREFIX}{m}"));
@@ -582,6 +585,15 @@ pub fn reconcile_auto_groups(
         }
     }
     Ok((created, updated, removed))
+}
+
+/// 自动组判定：分组且 settings_config.poolAuto 带成组模型标记。
+pub fn is_auto_pool(p: &Provider) -> bool {
+    p.is_route_pool()
+        && p.settings_config
+            .get(POOL_AUTO_KEY)
+            .and_then(|v| v.as_str())
+            .is_some()
 }
 
 /// update_route_pool 用户路径清除自动组标记（"用户改过就变成普通组"）。
@@ -848,10 +860,10 @@ mod tests {
         assert_eq!(created, vec!["auto/gpt-6-sol"]);
         assert!(updated.is_empty() && removed.is_empty());
 
-        // 入队 + 成员 model 指定 + auto 标记
+        // U1：自动组不入队（仅目录注入用）+ 成员 model 指定 + auto 标记
         let pools = route_pool::list_route_pools(&db, "codex").unwrap();
         let p = pools.iter().find(|p| p.name == "auto/gpt-6-sol").unwrap();
-        assert!(p.auto && p.in_queue);
+        assert!(p.auto && !p.in_queue);
         assert_eq!(p.members.len(), 2);
         assert_eq!(p.members[0].model.as_deref(), Some("gpt-6-sol"));
 
@@ -870,6 +882,45 @@ mod tests {
         let pools = route_pool::list_route_pools(&db, "codex").unwrap();
         let p = pools.iter().find(|p| p.name == "auto/gpt-6-sol").unwrap();
         assert_eq!(p.members.len(), 3);
+    }
+
+    /// U1：reconcile 创建的自动组永远不进故障转移队列；
+    /// 已在队列里的存量自动组被移出，用户分组不动。
+    #[test]
+    fn auto_groups_never_enqueued() {
+        let db = Database::memory().unwrap();
+        for id in ["l1", "l2"] {
+            db.save_provider("codex", &lane(id)).unwrap();
+            db.add_to_failover_queue("codex", id).unwrap();
+        }
+        let cats = vec![
+            catalog("l1", 0, vec![rated("m1", None, &[])]),
+            catalog("l2", 1, vec![rated("m1", None, &[])]),
+        ];
+        reconcile_auto_groups(&db, "codex", &cats).unwrap();
+        let queue = db.get_failover_queue("codex").unwrap();
+        assert_eq!(queue.len(), 2, "队列只剩两条真实线路: {queue:?}");
+        assert!(queue.iter().all(|i| !i.provider_name.starts_with("auto/")));
+
+        // 存量在队列的自动组：reconcile 兜底移出，用户组不受影响
+        let pools = route_pool::list_route_pools(&db, "codex").unwrap();
+        let auto = pools.iter().find(|p| p.auto).unwrap();
+        db.add_to_failover_queue("codex", &auto.id).unwrap();
+        let user_pool = route_pool::create_route_pool(&db, "codex", "分组 1").unwrap();
+        db.add_to_failover_queue("codex", &user_pool.id).unwrap();
+
+        reconcile_auto_groups(&db, "codex", &cats).unwrap();
+        let queue = db.get_failover_queue("codex").unwrap();
+        let ids: Vec<_> = queue.iter().map(|i| i.provider_id.as_str()).collect();
+        assert!(
+            !ids.contains(&auto.id.as_str()),
+            "自动组应被移出队列: {ids:?}"
+        );
+        assert!(
+            ids.contains(&user_pool.id.as_str()),
+            "用户分组留在队列: {ids:?}"
+        );
+        assert_eq!(queue.len(), 3);
     }
 
     #[test]

@@ -734,7 +734,15 @@ pub async fn get_routing_view(
             success_rate: success.get(&pid).map(|s| s / 100.0),
             weight,
             provider_id: pid.clone(),
-            provider_name: name,
+            // U1：自动组界面统一显示 rd/auto/<model>（与注入目录名一致）
+            provider_name: if all_providers
+                .get(&pid)
+                .is_some_and(crate::services::route_templates::is_auto_pool)
+            {
+                format!("rd/{name}")
+            } else {
+                name
+            },
             pool_members,
             pool_models,
             pool_strategy,

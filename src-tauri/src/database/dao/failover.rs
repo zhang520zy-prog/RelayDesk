@@ -208,9 +208,10 @@ impl Database {
     ) -> Result<Vec<Provider>, AppError> {
         let all_providers = self.get_all_providers(app_type)?;
 
+        // U1：自动组只服务 rd/auto/<model> 目录注入，不可入队
         let available: Vec<Provider> = all_providers
             .into_values()
-            .filter(|p| !p.in_failover_queue)
+            .filter(|p| !p.in_failover_queue && !crate::services::route_templates::is_auto_pool(p))
             .collect();
 
         Ok(available)

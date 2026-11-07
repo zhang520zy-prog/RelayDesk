@@ -304,6 +304,46 @@ describe("RoutingPage queue management", () => {
     );
   });
 
+  it("lane_count_counts_real_lanes", async () => {
+    // U1：3 条真实线路 + 1 个 3 成员分组 → "线路 3 条"（不累加成员数）
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        if (appType !== "claude") return HttpResponse.json(emptyView);
+        return HttpResponse.json({
+          ...claudeView,
+          candidates: [
+            ...claudeView.candidates,
+            {
+              ...claudeView.candidates[0],
+              providerId: "p3",
+              providerName: "P-Three",
+              isCurrent: false,
+            },
+            {
+              providerId: "pool-1",
+              providerName: "分组 1",
+              circuit: "closed",
+              todayRequests: 0,
+              avgLatencyMs: null,
+              successRate: null,
+              weight: 1,
+              isCurrent: false,
+              poolStrategy: "order",
+              poolMembers: [
+                { id: "p1", name: "P-One" },
+                { id: "p2", name: "P-Two" },
+                { id: "p3", name: "P-Three" },
+              ],
+            },
+          ],
+        });
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    expect(await screen.findByText(/线路 3 条/)).toBeInTheDocument();
+  });
+
   it("edits a pool's model filter and sends sanitized patterns", async () => {
     server.use(
       post("list_route_pools", async ({ request }) => {

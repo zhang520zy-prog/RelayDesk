@@ -598,6 +598,11 @@ impl Database {
                         Self::migrate_v20_to_v21(conn)?;
                         Self::set_user_version(conn, 21)?;
                     }
+                    21 => {
+                        log::debug!("迁移数据库从 v21 到 v22（自动组移出故障转移队列）");
+                        Self::migrate_v21_to_v22(conn)?;
+                        Self::set_user_version(conn, 22)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1734,6 +1739,23 @@ impl Database {
     fn migrate_v20_to_v21(conn: &Connection) -> Result<(), AppError> {
         if Self::table_exists(conn, "proxy_request_logs")? {
             Self::add_column_if_missing(conn, "proxy_request_logs", "route_why", "TEXT")?;
+        }
+        Ok(())
+    }
+
+    /// v21 -> v22：U1 自动组不入队——把队列里带 poolAuto 标记的分组
+    /// 移出（自动组只服务 rd/auto/<model> 目录注入）；用户自建分组不动。
+    fn migrate_v21_to_v22(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "providers")?
+            && Self::has_column(conn, "providers", "in_failover_queue")?
+        {
+            conn.execute(
+                "UPDATE providers SET in_failover_queue = 0
+                 WHERE in_failover_queue = 1
+                   AND json_extract(settings_config, '$.poolAuto') IS NOT NULL",
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("v22 迁移（自动组出队）失败: {e}")))?;
         }
         Ok(())
     }
@@ -4057,6 +4079,35 @@ mod tests {
             "proxy_request_logs",
             "attempts"
         )?);
+        Ok(())
+    }
+    /// U1：v21→v22 迁移把队列里的自动组移出，用户分组与线路不动。
+    #[test]
+    fn migration_dequeues_auto_groups_only() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        for (id, cfg) in [
+            ("lane-a", "{}"),
+            ("auto-pool", r#"{"poolAuto":"gpt-6-sol","poolMembers":[]}"#),
+            ("user-pool", r#"{"poolMembers":[]}"#),
+        ] {
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, in_failover_queue)
+                 VALUES (?1, 'codex', ?1, ?2, 1)",
+                rusqlite::params![id, cfg],
+            )?;
+        }
+        Database::set_user_version(&conn, 21)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        let mut stmt =
+            conn.prepare("SELECT id FROM providers WHERE in_failover_queue = 1 ORDER BY id")?;
+        let queued: Vec<String> = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(queued, ["lane-a", "user-pool"]);
         Ok(())
     }
 }

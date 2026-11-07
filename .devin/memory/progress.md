@@ -745,3 +745,12 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 处置：`pnpm build:beta` 从 HEAD 重打 Beta.app（构建中），打完后同路径覆盖——Dock/Finder 入口不变
 - 连带：今晚日志另见 `relay.session_refresh_pending`（中转站模型目录不可用→非中继降级）与上游 60s 首包超时若干——保存凭据半死状态仍在，等用户重新登录
 - 待办：构建完成后验证新 Beta.app 能开 v21 库；U1/U10 仍待开发
+
+## U12 首包超时吃满预算、不换线 —— 完成（commit 46fba531）
+- 根因1：failover 关 → handler_context 把三个超时清零 → fb=0 → first_byte_budget=attempt_budget≈599s + max_attempts=1。
+- 根因2：hyper raw-write send() 用 non_streaming_budget 封顶，等响应头吃满预算。
+- 修法：failover 关仍传配置 fb；hyper 流式走 first_byte_budget；fb×后续尝试数预留+均分兜底；
+  同线路+模型连续 2 次首包超时 → 按模型休息（first_byte_counts，成功清零）；
+  模型过滤/熔断/休息剔除原因并入 route_why；>8MB 请求体记大小+图片数。
+- 决策：reserve=fb×later_attempts 配 fair_share=remaining/(later+1) 兜底——旧 time_budget 测试语义更新为「预算内每家最多试一次」。
+- 验证：lib 3167 全过（新增 5 测试），clippy --lib 13 = 基线。
