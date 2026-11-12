@@ -270,6 +270,22 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 验证：lib 3173/3173 + schema 迁移测试 11/11（含新 v22→v23 旧表补列）、integration 全绿、vitest 243/243、tsc、prettier、fmt、clippy 13（=基线）
 - 提交：U10 本次；同批次前置 bbbce481（requires_openai_auth 跟随登录态——项目区恢复实证）、46fba531（U12）、61ccb1f3（U1）
 - 待办：beta 重打包跑真实验收（rd/ 路由、强弱模型+推理档、切线、重启、接管、Codex 项目/会话留存）；上游"首包 60s 超时"复发时看 FWD- 日志区分传输 vs 上游
+
+## 2026-11-12 — 复验回归修复 + 新 beta 实机验收通过
+- 复验两处问题修复：
+  - `e3475d62` 回归：cfg!(test) 在集成测试链接的普通 debug lib 里恒 false → 测试全灭。改运行时按可执行名判别（exe stem == "relaydesk" 才在 debug 下重定向 .relaydesk-dev）。提交 d3e0e087，12 集成目标全绿
+  - 目录拉取失败删自动组（148ba1fd 老问题，session_refresh_pending 129 次实证）：lane_catalogs 返回目录完整性（拉取失败且队列含中继线路=不完整）→ reconcile 收 catalog_complete 参数整体跳过，不建不删不改。提交 e0293391 + degraded_catalog_preserves_existing_auto_groups 测试
+  - clippy 口径澄清：之前"13"含生成汇总行，真实 lib 警告 12 条（与复验方一致）；基线口径=lib-only
+- 新 beta（含 749d8fe6+两修复）实机验收结果：
+  - v22→v23 迁移真实库落位（version=23，两表列齐）
+  - 接管 live：model=gpt-5.6-luna/effort=high 用户原值保留、requires_openai_auth=true、magpie/foreign 表全留
+  - rd/ 目录注入 10 个别名（2 用户组+8 auto）；rd/auto/gpt-6-astra→gpt-6-astra 200
+  - 尝试日志实发记录：xhigh/medium 档入列，含失败行（死端口 503 → 自动换新渠道不降智 200，客户端无感）
+  - 重启后 model/effort 仍是用户值；Codex state_5.sqlite 7 项目/120 线程完好
+  - 队列=3 真实线路+2 用户分组；自动组全部不在队列（U1）
+- 提交链：bbbce481 flag → 46fba531 U12 → 61ccb1f3 U1 → 749d8fe6 U10 → e3475d62 dev 隔离 → d3e0e087 测试回归修 → e0293391 目录降级保护
+- 验证终态：lib 3175/3175、集成 12 目标全绿、vitest 243/243、tsc/prettier/fmt、clippy lib 12（=基线口径）
+- 待办：停用/启用线路与官方账号重登后的 Codex 项目区由用户在 UI 复核（其余项已实机验证）
   - 撤销了半成品 model_sunk 字段（根因不是模型能力）
 - 已排除：上游整站故障（magpie 同刻流畅）、key 失效（直连 200）、并发限流（6 并发 200）、请求头/store/include/reasoning 字段（小探针全 200）、500KB body（200/13s）
 - 验证：provider_router 31/31、http_client 12/12；端到端自愈测试进行中（预期 1082×2 失败→降级→直连 ~228s→200）
