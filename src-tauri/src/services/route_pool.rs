@@ -422,10 +422,15 @@ pub fn sanitize_rules(
                 || r.effort.is_some()
                 || r.effort_max.is_some()
                 || r.tokens.is_some()
+                || r.intent.as_deref().is_some_and(|i| !i.trim().is_empty())
         })
         .cloned()
         .map(|mut r| {
             r.use_lane = r.use_lane.trim().to_string();
+            r.intent = r
+                .intent
+                .map(|i| i.trim().to_string())
+                .filter(|i| !i.is_empty());
             r.use_model = r
                 .use_model
                 .map(|m| m.trim().to_string())
@@ -499,6 +504,13 @@ pub fn delete_route_pool(db: &Database, app_type: &str, pool_id: &str) -> Result
         .ok_or_else(|| AppError::Message("路由分组不存在".to_string()))?;
     // 分组只是容器，成员线路不受影响；providers 行删除后队列自然清掉
     db.delete_provider(app_type, &pool.id)
+}
+
+/// R4：该应用下用户创建的全部分组（Provider 行，供意图条件收集）。
+pub fn pools_of(db: &Database, app_type: &str) -> Vec<Provider> {
+    db.get_all_providers(app_type)
+        .map(|all| all.into_values().filter(|p| p.is_route_pool()).collect())
+        .unwrap_or_default()
 }
 
 pub fn list_route_pools(db: &Database, app_type: &str) -> Result<Vec<RoutePoolView>, AppError> {

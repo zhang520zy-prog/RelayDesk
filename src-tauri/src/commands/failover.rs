@@ -606,6 +606,12 @@ pub struct RoutingView {
     /// 自动检测代理被降级绕过的冷却截止 epoch 秒（未降级为 None）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_proxy_bypass_until: Option<i64>,
+    /// R4：决策服务已配置（前端据此显示意图条件/自动档选项）
+    #[serde(default)]
+    pub decider_configured: bool,
+    /// R4：最近一次意图判断失败原因（分组上展示；成功后清除）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent_failure: Option<String>,
 }
 
 /// 路由实况视图：候选顺序 + 每行熔断/沉底/用量/延迟/权重。
@@ -996,7 +1002,37 @@ pub async fn get_routing_view(
         recent_requests,
         latest_attempt,
         auto_proxy_bypass_until,
+        decider_configured: crate::services::decider::config_of(&state.db, &app_type).is_some(),
+        intent_failure: crate::services::decider::last_failure(&app_type),
     })
+}
+
+/// R4：决策服务配置读/写（settings `decider:{app}`）。
+#[tauri::command]
+pub async fn get_decider_config(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<Option<crate::services::decider::DeciderConfig>, String> {
+    Ok(crate::services::decider::config_of(&state.db, &app_type))
+}
+
+#[tauri::command]
+pub async fn set_decider_config(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    config: crate::services::decider::DeciderConfig,
+) -> Result<(), String> {
+    crate::services::decider::save_config(&state.db, &app_type, &config)
+}
+
+/// R4：决策调用累计次数（单计，不进线路「今日 N 次」）。
+#[tauri::command]
+pub async fn decider_usage_count(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<u64, String> {
+    let _ = state;
+    Ok(crate::services::decider::usage_count(&app_type))
 }
 
 /// 「恢复使用代理」：清冷却期与降级状态，重新检测系统代理并应用。

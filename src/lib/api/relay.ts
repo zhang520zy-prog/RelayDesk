@@ -656,6 +656,18 @@ export const relayApi = {
     return await invoke("list_lane_models", { appType });
   },
 
+  /** R4：决策服务配置读/写（每应用一份；key 由用户填） */
+  async getDeciderConfig(appType: string): Promise<DeciderConfig | null> {
+    return await invoke("get_decider_config", { appType });
+  },
+
+  async setDeciderConfig(
+    appType: string,
+    config: DeciderConfig,
+  ): Promise<void> {
+    return await invoke("set_decider_config", { appType, config });
+  },
+
   /** §3.7.2 高级区：应用级代理配置（最多尝试线路数/首包超时等） */
   async getAppProxyConfig(appType: string): Promise<AppProxyConfig> {
     return await invoke("get_proxy_config_for_app", { appType });
@@ -938,6 +950,8 @@ export interface RouteRule {
   effortMax?: string;
   /** 上下文 ≥ N token */
   tokens?: number;
+  /** R4：决策服务判出的意图名（需已配置决策服务） */
+  intent?: string;
 }
 
 export interface RoutePoolView {
@@ -1046,6 +1060,23 @@ export interface RoutingView {
   recentRequests?: RecentRequest[];
   /** U10：最近一次实发尝试（含失败）；无尝试记录为 undefined */
   latestAttempt?: LatestAttempt;
+  /** R4：决策服务已配置（据此显示意图条件/成员自动档） */
+  deciderConfigured?: boolean;
+  /** R4：最近一次意图判断失败原因（分组上展示；成功后清除） */
+  intentFailure?: string;
+}
+
+/** R4：决策服务配置（settings `decider:{app}`） */
+export interface DeciderConfig {
+  /** "jev" | "vercel" | "bailian" | "custom" */
+  kind: string;
+  /** bailian/custom 的服务地址；jev/vercel 用固定地址 */
+  baseUrl: string;
+  apiKey: string;
+  /** 决策模型；空 = jev-latest */
+  model: string;
+  /** 等待秒数；0 = 默认 8s */
+  timeoutSecs: number;
 }
 
 export interface UniversalProvider {

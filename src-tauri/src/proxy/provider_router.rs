@@ -48,6 +48,8 @@ pub struct RouteRequest<'a> {
     pub within_turn: bool,
     /// §3.3 T2：原始请求体（规则条件评估——压缩/图片/推理强度/体大小）
     pub body: Option<&'a serde_json::Value>,
+    /// R4：决策服务对本轮的判断（handler_context 在 plan 前问一次）
+    pub verdict: Option<crate::services::decider::Verdict>,
 }
 
 /// §6.1 队列格：一条线路或一个分组（成员已按分组策略排好序）。
@@ -280,6 +282,7 @@ impl ProviderRouter {
             conv_key: session_key.map(|k| format!("sess:{k}")),
             within_turn: false,
             body: None,
+            verdict: None,
         })
         .await
         .map(|plan| plan.providers())
@@ -375,6 +378,7 @@ impl ProviderRouter {
                 conv_key: req.conv_key.clone(),
                 within_turn: req.within_turn,
                 body: req.body,
+                verdict: req.verdict.clone(),
             };
             &eff_req
         } else {
@@ -777,10 +781,15 @@ impl ProviderRouter {
             return Vec::new();
         }
         let mut members: Vec<Provider> = Vec::new();
-        for spec in crate::services::route_pool::pool_members(pool) {
+        for mut spec in crate::services::route_pool::pool_members(pool) {
             let Some(mut member) = all_providers.get(&spec.lane).cloned() else {
                 continue;
             };
+            // R4：成员「自动」推理档 = 决策服务对本轮的强度判断；未配置/
+            // 未判断到时回落为跟随请求（None）
+            if spec.effort.as_deref() == Some("auto") {
+                spec.effort = req.verdict.as_ref().and_then(|v| v.effort.clone());
+            }
             if member.is_route_pool() {
                 continue;
             }
@@ -814,13 +823,15 @@ impl ProviderRouter {
             if let Some(body) = req.body {
                 let rules = crate::services::route_pool::pool_rules(pool);
                 if !rules.is_empty() {
-                    let facts = crate::proxy::route_rules::facts_of(
+                    let mut facts = crate::proxy::route_rules::facts_of(
                         body,
                         req.conv_key
                             .as_deref()
                             .map(|k| self.turn_rules.last_input(k))
                             .unwrap_or(0),
                     );
+                    // R4：意图条件事实来自决策服务对本轮的判断
+                    facts.intent = req.verdict.as_ref().and_then(|v| v.intent.clone());
                     if let Some(dec) = self.turn_rules.decide(
                         &pool.id,
                         req.conv_key.as_deref(),
@@ -2306,6 +2317,7 @@ mod tests {
             conv_key: conv_key.map(str::to_string),
             within_turn,
             body: None,
+            verdict: None,
         }
     }
 
@@ -2322,6 +2334,7 @@ mod tests {
             conv_key: conv_key.map(str::to_string),
             within_turn,
             body: Some(body),
+            verdict: None,
         }
     }
 
@@ -2411,6 +2424,7 @@ mod tests {
             conv_key: Some("sess:k".to_string()),
             within_turn: false,
             body: None,
+            verdict: None,
         };
         let plan = router.plan(&req).await.unwrap();
         let ids: Vec<String> = plan.providers().iter().map(|p| p.id.clone()).collect();
@@ -2462,6 +2476,7 @@ mod tests {
                 conv_key: None,
                 within_turn: false,
                 body: None,
+                verdict: None,
             }
         }
         let ids = |plan: &RoutePlan| {
@@ -3062,6 +3077,7 @@ mod tests {
                 conv_key: None,
                 within_turn: false,
                 body: None,
+                verdict: None,
             })
             .await
             .unwrap();
@@ -4440,6 +4456,7 @@ mod tests {
                 conv_key: None,
                 within_turn: false,
                 body: None,
+                verdict: None,
             }
         }
         let ids = |plan: &RoutePlan| {
@@ -4541,6 +4558,7 @@ mod tests {
             conv_key: None,
             within_turn: false,
             body: None,
+            verdict: None,
         };
         let plan = router.plan(&req).await.unwrap();
         // 只剩 a（探测候选）：b 被剔除、opus-pool 被模型过滤
@@ -4595,6 +4613,7 @@ mod tests {
             conv_key: None,
             within_turn: false,
             body: None,
+            verdict: None,
         }
     }
 

@@ -47,6 +47,8 @@ pub struct RouteRule {
     pub effort_max: Option<String>,
     /// 上下文 ≥ N token（facts.tokens 已含上轮上报 input 下限）
     pub tokens: Option<u64>,
+    /// R4：意图名称（决策服务把本轮消息判为该意图时命中）
+    pub intent: Option<String>,
 }
 
 impl RouteRule {
@@ -66,6 +68,8 @@ pub struct RuleFacts {
     pub effort: Option<String>,
     /// 压缩请求特征命中
     pub compact: bool,
+    /// R4：决策服务对本轮消息的意图判断（None=未配置/未判断/不确信）
+    pub intent: Option<String>,
 }
 
 // ============================================================================
@@ -339,6 +343,7 @@ pub fn facts_of(body: &Value, last_input_tokens: u64) -> RuleFacts {
         images: msgs.iter().any(|m| m.has_image),
         effort: request_effort(body),
         compact: is_compacting(body),
+        intent: None,
     }
 }
 
@@ -413,6 +418,12 @@ pub fn rule_matches(rule: &RouteRule, facts: &RuleFacts) -> bool {
     if let Some(min) = rule.tokens {
         any = true;
         if facts.tokens < min {
+            return false;
+        }
+    }
+    if let Some(want) = &rule.intent {
+        any = true;
+        if facts.intent.as_deref() != Some(want.as_str()) {
             return false;
         }
     }

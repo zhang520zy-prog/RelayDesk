@@ -834,3 +834,12 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 删除：lane chips 条、rd-manage 大折叠、展示态「没有规则」、分组·xxx/账号徽标悬停提示、最近 HH:MM 徽标、stat title 悬停
 - 验证：vitest 248/248（重写 5 旧测+新 5 测：routing_card_sections_collapsible/group_list_user_only/no_rule_line/lanes_fold_at_three/rest_reason_inline）；tsc+prettier 净
 - 待办：commit R3 → R4 Jev 决策服务
+
+## 2026-11-13 04:20 — R4 Jev 决策服务（简报第 4 项）
+- 目标：单独配置决策服务（jev/vercel/bailian/custom，只填 key+模型，默认 jev-latest）；每轮一次问意图+推理强度；短延续带上一轮上下文；<0.4 不采用；默认 8s 超时；失败/超时静默照原路由；先脱敏（失败不发）；用量单计；分组上显示失败原因；最近请求显示判断结果
+- 落点：`services/decider.rs` 新模块（照搬 magpie decide.go+classify.go：SURE_MIN=0.4、KEEP=10min 同消息缓存、REST=30s 失败冷却、levelled 每意图集一次、PRIOR_CAP=1000、MSG_HEAD/TAIL=3000/1000、turns 轮缓存）；`DecideScope{intents,want_effort}`；settings `decider:{app}`；命令 get/set_decider_config + decider_usage_count
+- 接线：handler_context 在 plan() 前 decide()（scope 由所有分组规则的 intent ∪ 成员 effort=="auto" 收集；无 user 文本请求不发）；verdict→RouteRequest；facts.intent 注入 route_rules；expand_pool 把成员 auto 档解析为 verdict.effort（无判断→None=跟随请求）；verdict_note → route_why 前缀进最近请求；RoutingView 加 deciderConfigured/intentFailure
+- 前端：规则编辑器「意图是」条件（仅 deciderConfigured 时显示）；成员档下拉里加 auto；分组区显示 intentFailure 行；高级区决策服务表单（kind/地址[仅百炼&自定义]/key/模型）
+- 修正：timeout_secs==0→DEFAULT 8s（原 max(1) 变 1s）；levelled 探测也计 usage；无 user 文本不发决策请求
+- 验证：lib 3189/3189（decider 7/7：once-per-turn/失败冷却/<0.4 不采用/score→level/脱敏/用量单计/请求体形态）；集成 12 目标绿；vitest 248/248；tsc+prettier+fmt 净；clippy lib 13=HEAD 基线（临时 worktree 对比确认零新增）
+- 待办：commit R4（单独提交；PRODUCT.md 保持未跟踪不带入）

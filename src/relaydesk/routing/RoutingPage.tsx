@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, RefreshCw, X } from "lucide-react";
 import {
   relayApi,
   type AppProxyConfig,
+  type DeciderConfig,
   type PoolMemberInput,
   type RelayGroup,
   type RoutePoolView,
@@ -43,18 +44,20 @@ const EFFORT_LEVELS = [
   "xhigh",
   "max",
 ] as const;
-// §3.7.4 新增规则的条件选项（T4 意图上线后再加）
+// §3.7.4 新增规则的条件选项（R4：已配置决策服务时另有「意图」）
 const RULE_CONDS = [
   "compact",
   "images",
   "effort",
   "effortMax",
   "tokens",
+  "intent",
 ] as const;
 type RuleDraft = {
   cond: string;
   effort: string;
   tokens: string;
+  intent: string;
   member: string;
 };
 
@@ -83,6 +86,8 @@ function AppRoutingCard({ app }: { app: string }) {
   const [ruleDrafts, setRuleDrafts] = useState<Record<string, RuleDraft>>({});
   // §3.7.2 高级区：最多尝试线路数 / 首包超时（应用级代理配置）
   const [appCfg, setAppCfg] = useState<AppProxyConfig | null>(null);
+  // R4：决策服务配置（null=未配置；表单草稿按字段增量改）
+  const [deciderCfg, setDeciderCfg] = useState<DeciderConfig | null>(null);
   // R3：四分区折叠状态本地持久化；reorder=线路排序模式（才显示 ↑↓✕）
   const [reorder, setReorder] = useState(false);
   const foldKey = `relaydesk.routingFolded.${app}`;
@@ -143,6 +148,10 @@ function AppRoutingCard({ app }: { app: string }) {
       .getAppProxyConfig(app)
       .then(setAppCfg)
       .catch(() => setAppCfg(null));
+    relayApi
+      .getDeciderConfig(app)
+      .then(setDeciderCfg)
+      .catch(() => setDeciderCfg(null));
   };
   const refresh = () => {
     relayApi
@@ -244,6 +253,7 @@ function AppRoutingCard({ app }: { app: string }) {
     if (r.effort) parts.push(t("ruleCondEffort", { v: r.effort }));
     if (r.effortMax) parts.push(t("ruleCondEffortMax", { v: r.effortMax }));
     if (r.tokens != null) parts.push(t("ruleCondTokens", { n: r.tokens }));
+    if (r.intent) parts.push(t("ruleCondIntent", { v: r.intent }));
     return parts.join(t("ruleAnd"));
   };
   const ruleTargetText = (pool: RoutePoolView, r: RouteRule) => {
@@ -747,6 +757,14 @@ function AppRoutingCard({ app }: { app: string }) {
                 </button>
               )}
             </summary>
+            {view?.intentFailure && (
+              <p
+                className="rd-pool-ruleline rd-pool-ruleline--dim"
+                role="status"
+              >
+                {t("intentFailure", { err: view.intentFailure })}
+              </p>
+            )}
             <div className="rd-pool-block">
               {tplOpen && templates.length > 0 && (
                 <div className="rd-tpl-row" aria-label={t("routeTemplates")}>
@@ -1055,6 +1073,9 @@ function AppRoutingCard({ app }: { app: string }) {
                                       {lv}
                                     </option>
                                   ))}
+                                  <option value="auto">
+                                    {t("memberEffortAuto")}
+                                  </option>
                                 </select>
                                 <span className="rd-member-mgmt">
                                   <button
@@ -1196,6 +1217,7 @@ function AppRoutingCard({ app }: { app: string }) {
                                   cond: "",
                                   effort: "low",
                                   tokens: "32000",
+                                  intent: "",
                                   member: "",
                                 };
                                 const setDraft = (p: Partial<RuleDraft>) =>
@@ -1221,8 +1243,12 @@ function AppRoutingCard({ app }: { app: string }) {
                                     rule.effortMax = draft.effort;
                                   else if (draft.cond === "tokens")
                                     rule.tokens = Number(draft.tokens) || 0;
+                                  else if (draft.cond === "intent")
+                                    rule.intent = draft.intent.trim();
                                   else return;
                                   if (draft.cond === "tokens" && !rule.tokens)
+                                    return;
+                                  if (draft.cond === "intent" && !rule.intent)
                                     return;
                                   void write(() =>
                                     relayApi.updateRoutePool(app, pool.id, {
@@ -1243,7 +1269,11 @@ function AppRoutingCard({ app }: { app: string }) {
                                       <option value="">
                                         {t("ruleCondPick")}
                                       </option>
-                                      {RULE_CONDS.map((c) => (
+                                      {RULE_CONDS.filter(
+                                        (c) =>
+                                          c !== "intent" ||
+                                          view?.deciderConfigured,
+                                      ).map((c) => (
                                         <option key={c} value={c}>
                                           {t(`ruleCondOption_${c}`)}
                                         </option>
@@ -1276,6 +1306,17 @@ function AppRoutingCard({ app }: { app: string }) {
                                         aria-label={t("ruleCondOption_tokens")}
                                         onChange={(e) =>
                                           setDraft({ tokens: e.target.value })
+                                        }
+                                      />
+                                    )}
+                                    {draft.cond === "intent" && (
+                                      <input
+                                        className="rd-pool-ruletokens"
+                                        value={draft.intent}
+                                        placeholder={t("ruleIntentPh")}
+                                        aria-label={t("ruleCondOption_intent")}
+                                        onChange={(e) =>
+                                          setDraft({ intent: e.target.value })
                                         }
                                       />
                                     )}
@@ -1433,6 +1474,93 @@ function AppRoutingCard({ app }: { app: string }) {
                 />
                 {t("pauseAutoSwitch")}
               </label>
+            </div>
+            <div className="rd-decider" aria-label={t("deciderTitle")}>
+              <p className="rd-routing-desc">{t("deciderDesc")}</p>
+              {(() => {
+                const cfg: DeciderConfig = deciderCfg ?? {
+                  kind: "jev",
+                  baseUrl: "",
+                  apiKey: "",
+                  model: "",
+                  timeoutSecs: 0,
+                };
+                const set = (p: Partial<DeciderConfig>) =>
+                  setDeciderCfg({ ...cfg, ...p });
+                const needUrl = cfg.kind === "bailian" || cfg.kind === "custom";
+                return (
+                  <>
+                    <div className="rd-setting-row">
+                      <label htmlFor={`rd-dkind-${app}`}>
+                        {t("deciderKind")}
+                      </label>
+                      <select
+                        id={`rd-dkind-${app}`}
+                        className="rd-select"
+                        value={cfg.kind}
+                        onChange={(e) => set({ kind: e.target.value })}
+                      >
+                        <option value="jev">TypeSafe Jev</option>
+                        <option value="vercel">Vercel AI Gateway</option>
+                        <option value="bailian">
+                          {t("deciderKindBailian")}
+                        </option>
+                        <option value="custom">{t("deciderKindCustom")}</option>
+                      </select>
+                    </div>
+                    {needUrl && (
+                      <div className="rd-setting-row">
+                        <label htmlFor={`rd-durl-${app}`}>
+                          {t("deciderUrl")}
+                        </label>
+                        <input
+                          id={`rd-durl-${app}`}
+                          className="rd-input"
+                          placeholder="https://…"
+                          value={cfg.baseUrl}
+                          onChange={(e) => set({ baseUrl: e.target.value })}
+                        />
+                      </div>
+                    )}
+                    <div className="rd-setting-row">
+                      <label htmlFor={`rd-dkey-${app}`}>
+                        {t("deciderKey")}
+                      </label>
+                      <input
+                        id={`rd-dkey-${app}`}
+                        type="password"
+                        className="rd-input"
+                        autoComplete="off"
+                        value={cfg.apiKey}
+                        onChange={(e) => set({ apiKey: e.target.value })}
+                      />
+                    </div>
+                    <div className="rd-setting-row">
+                      <label htmlFor={`rd-dmodel-${app}`}>
+                        {t("deciderModel")}
+                      </label>
+                      <input
+                        id={`rd-dmodel-${app}`}
+                        className="rd-input"
+                        placeholder="jev-latest"
+                        value={cfg.model}
+                        onChange={(e) => set({ model: e.target.value })}
+                      />
+                    </div>
+                    <div className="rd-setting-row">
+                      <span />
+                      <Action
+                        size="sm"
+                        onClick={() =>
+                          void write(() => relayApi.setDeciderConfig(app, cfg))
+                        }
+                      >
+                        {t("deciderSave")}
+                      </Action>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </details>
         </>

@@ -179,6 +179,50 @@ impl RequestContext {
         let within_turn = crate::proxy::affinity::is_within_turn(app_type_str, body);
         // 路由分组按请求模型过滤；"unknown"=无模型请求不过滤
         let routing_model = (request_model != "unknown").then_some(request_model.as_str());
+        // R4：每轮开始时问一次决策服务（意图 + 推理强度），失败/超时/
+        // 不确信静默落到原路由；同轮后续请求沿用本轮判断
+        let decider_cfg = crate::services::decider::config_of(&state.db, app_type_str);
+        let scope = decider_cfg
+            .as_ref()
+            .map(|_| {
+                crate::services::route_pool::pools_of(&state.db, app_type_str)
+                    .iter()
+                    .fold(
+                        crate::services::decider::DecideScope::default(),
+                        |mut sc, pool| {
+                            for r in crate::services::route_pool::pool_rules(pool) {
+                                if let Some(i) = r.intent {
+                                    if !i.is_empty() && !sc.intents.contains(&i) {
+                                        sc.intents.push(i);
+                                    }
+                                }
+                            }
+                            sc.want_effort = sc.want_effort
+                                || crate::services::route_pool::pool_members(pool)
+                                    .iter()
+                                    .any(|m| m.effort.as_deref() == Some("auto"));
+                            sc
+                        },
+                    )
+            })
+            .unwrap_or_default();
+        let verdict = if let Some(cfg) = &decider_cfg {
+            crate::services::decider::decide(
+                &state.db,
+                app_type_str,
+                conv_key.as_deref(),
+                within_turn,
+                &scope,
+                body,
+            )
+            .await
+            .map(|v| (v, cfg.label().to_string()))
+        } else {
+            None
+        };
+        let decision_note = verdict
+            .as_ref()
+            .map(|(v, label)| crate::services::decider::verdict_note(label, v));
         let plan = state
             .provider_router
             .plan(&crate::proxy::provider_router::RouteRequest {
@@ -188,6 +232,7 @@ impl RequestContext {
                 conv_key: conv_key.clone(),
                 within_turn,
                 body: Some(body),
+                verdict: verdict.map(|(v, _)| v),
             })
             .await
             .map_err(|e| match e {
@@ -202,6 +247,12 @@ impl RequestContext {
             candidates,
             route_why,
         } = plan;
+        // R4：决策说明作为 why 前缀进入最近请求展示
+        let route_why = match (decision_note, route_why) {
+            (Some(note), Some(why)) => Some(format!("{note} → {why}")),
+            (Some(note), None) => Some(note),
+            (None, why) => why,
+        };
         let provider = candidates
             .first()
             .map(|(p, _)| p.clone())
