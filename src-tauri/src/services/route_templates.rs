@@ -79,7 +79,7 @@ const NAME_STEADY: &str = "永不卡住";
 // ============================================================================
 
 /// 线路 id → 中转站分组名（`universal-{app}-relay-{group}`，含 -kN 多 key 尾缀）。
-fn relay_group_of(app_type: &str, lane_id: &str) -> Option<String> {
+pub(crate) fn relay_group_of(app_type: &str, lane_id: &str) -> Option<String> {
     let prefix = format!("universal-{app_type}-relay-");
     let rest = lane_id.strip_prefix(&prefix)?;
     // 多 key 派生线路 -kN：同一分组的另一把 key
@@ -505,11 +505,17 @@ pub type ReconcileOut = (Vec<String>, Vec<String>, Vec<String>);
 
 /// 同步自动组：建/更新仍"自动"的分组；清理成员不足 2 的自动组。
 /// 用户改过（poolAuto 被 update_route_pool 清除）的分组不再动它。
+/// `catalog_complete=false`（中转站目录拉取失败且队列含中继线路）时
+/// 整体跳过：残缺目录不可信，不建不删不改，保留现状。
 pub fn reconcile_auto_groups(
     db: &Database,
     app_type: &str,
     catalogs: &[LaneCatalog],
+    catalog_complete: bool,
 ) -> Result<ReconcileOut, AppError> {
+    if !catalog_complete {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
     let wanted = auto_group_models(catalogs);
     let all = db.get_all_providers(app_type)?;
     let existing: Vec<&Provider> = all.values().filter(|p| p.is_route_pool()).collect();
@@ -856,7 +862,7 @@ mod tests {
             catalog("l1", 0, vec![rated("gpt-6-sol", None, &[])]),
             catalog("l2", 1, vec![rated("gpt-6-sol", None, &[])]),
         ];
-        let (created, updated, removed) = reconcile_auto_groups(&db, "codex", &cats).unwrap();
+        let (created, updated, removed) = reconcile_auto_groups(&db, "codex", &cats, true).unwrap();
         assert_eq!(created, vec!["auto/gpt-6-sol"]);
         assert!(updated.is_empty() && removed.is_empty());
 
@@ -868,7 +874,7 @@ mod tests {
         assert_eq!(p.members[0].model.as_deref(), Some("gpt-6-sol"));
 
         // 幂等：再跑一遍 nothing created
-        let (c2, u2, r2) = reconcile_auto_groups(&db, "codex", &cats).unwrap();
+        let (c2, u2, r2) = reconcile_auto_groups(&db, "codex", &cats, true).unwrap();
         assert!(c2.is_empty() && u2.is_empty() && r2.is_empty());
 
         // 模型新增第三条线路 → 成员更新
@@ -877,7 +883,7 @@ mod tests {
             catalog("l2", 1, vec![rated("gpt-6-sol", None, &[])]),
             catalog("l3", 2, vec![rated("gpt-6-sol", None, &[])]),
         ];
-        let (_, u3, _) = reconcile_auto_groups(&db, "codex", &cats3).unwrap();
+        let (_, u3, _) = reconcile_auto_groups(&db, "codex", &cats3, true).unwrap();
         assert_eq!(u3, vec!["auto/gpt-6-sol"]);
         let pools = route_pool::list_route_pools(&db, "codex").unwrap();
         let p = pools.iter().find(|p| p.name == "auto/gpt-6-sol").unwrap();
@@ -897,7 +903,7 @@ mod tests {
             catalog("l1", 0, vec![rated("m1", None, &[])]),
             catalog("l2", 1, vec![rated("m1", None, &[])]),
         ];
-        reconcile_auto_groups(&db, "codex", &cats).unwrap();
+        reconcile_auto_groups(&db, "codex", &cats, true).unwrap();
         let queue = db.get_failover_queue("codex").unwrap();
         assert_eq!(queue.len(), 2, "队列只剩两条真实线路: {queue:?}");
         assert!(queue.iter().all(|i| !i.provider_name.starts_with("auto/")));
@@ -909,7 +915,7 @@ mod tests {
         let user_pool = route_pool::create_route_pool(&db, "codex", "分组 1").unwrap();
         db.add_to_failover_queue("codex", &user_pool.id).unwrap();
 
-        reconcile_auto_groups(&db, "codex", &cats).unwrap();
+        reconcile_auto_groups(&db, "codex", &cats, true).unwrap();
         let queue = db.get_failover_queue("codex").unwrap();
         let ids: Vec<_> = queue.iter().map(|i| i.provider_id.as_str()).collect();
         assert!(
@@ -934,7 +940,7 @@ mod tests {
             catalog("l1", 0, vec![rated("m1", None, &[])]),
             catalog("l2", 1, vec![rated("m1", None, &[])]),
         ];
-        reconcile_auto_groups(&db, "codex", &cats).unwrap();
+        reconcile_auto_groups(&db, "codex", &cats, true).unwrap();
 
         // 用户编辑 → 自动标记清除 → 不再被 reconcile 管理
         let pools = route_pool::list_route_pools(&db, "codex").unwrap();
@@ -945,7 +951,7 @@ mod tests {
         assert!(!pools[0].auto, "用户编辑后 auto 标记应清除");
 
         // 模型消失：自动组已变普通组 → 不被删
-        let (c, u, r) = reconcile_auto_groups(&db, "codex", &[]).unwrap();
+        let (c, u, r) = reconcile_auto_groups(&db, "codex", &[], true).unwrap();
         assert!(c.is_empty() && u.is_empty() && r.is_empty());
         assert_eq!(route_pool::list_route_pools(&db, "codex").unwrap().len(), 1);
 
@@ -954,8 +960,8 @@ mod tests {
             catalog("l1", 0, vec![rated("m2", None, &[])]),
             catalog("l2", 1, vec![rated("m2", None, &[])]),
         ];
-        reconcile_auto_groups(&db, "codex", &cats).unwrap();
-        let (_, _, r) = reconcile_auto_groups(&db, "codex", &[]).unwrap();
+        reconcile_auto_groups(&db, "codex", &cats, true).unwrap();
+        let (_, _, r) = reconcile_auto_groups(&db, "codex", &[], true).unwrap();
         assert_eq!(r, vec!["auto/m2"]);
         assert_eq!(route_pool::list_route_pools(&db, "codex").unwrap().len(), 1);
     }
@@ -973,10 +979,35 @@ mod tests {
             catalog("l1", 0, vec![rated("m1", None, &[])]),
             catalog("l2", 1, vec![rated("m1", None, &[])]),
         ];
-        let (c, u, _) = reconcile_auto_groups(&db, "codex", &cats).unwrap();
+        let (c, u, _) = reconcile_auto_groups(&db, "codex", &cats, true).unwrap();
         assert!(c.is_empty() && u.is_empty());
         let pools = route_pool::list_route_pools(&db, "codex").unwrap();
         let p = pools.iter().find(|p| p.id == pool.id).unwrap();
         assert!(p.members.is_empty() && !p.auto);
+    }
+
+    /// 复验回归：中转站目录拉取失败（catalog_complete=false）时 reconcile
+    /// 整体跳过——自动组不删不建不改（session_refresh_pending 期间空目录
+    /// 曾把全部自动组误删）。
+    #[test]
+    fn degraded_catalog_preserves_existing_auto_groups() {
+        let db = Database::memory().unwrap();
+        for id in ["l1", "l2"] {
+            db.save_provider("codex", &lane(id)).unwrap();
+            db.add_to_failover_queue("codex", id).unwrap();
+        }
+        let cats = vec![
+            catalog("l1", 0, vec![rated("m1", None, &[])]),
+            catalog("l2", 1, vec![rated("m1", None, &[])]),
+        ];
+        reconcile_auto_groups(&db, "codex", &cats, true).unwrap();
+        assert_eq!(route_pool::list_route_pools(&db, "codex").unwrap().len(), 1);
+
+        // 目录降级为空 + incomplete → 完全 no-op
+        let (c, u, r) = reconcile_auto_groups(&db, "codex", &[], false).unwrap();
+        assert!(c.is_empty() && u.is_empty() && r.is_empty());
+        let pools = route_pool::list_route_pools(&db, "codex").unwrap();
+        assert_eq!(pools.len(), 1, "自动组必须在目录降级期间存活");
+        assert_eq!(pools[0].name, "auto/m1");
     }
 }

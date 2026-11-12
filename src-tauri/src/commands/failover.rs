@@ -1191,18 +1191,27 @@ fn auto_groups_enabled(db: &crate::database::Database, app_type: &str) -> bool {
 
 /// 线路模型目录采集：中转站分组模型（失败降级为空——未登录/网络抖动
 /// 不阻塞模板预览）+ modelCatalog 线路。
+/// 返回 (catalogs, catalog_complete)：catalog_complete=false 表示中转站
+/// 目录拉取失败且队列确有中继线路——自动组同步据此跳过 reconcile，
+/// 残缺目录不得触发建/改/删（session_refresh_pending 期间曾整批误删）。
 async fn lane_catalogs(
     state: &AppState,
     app_type: &str,
-) -> Result<Vec<crate::services::route_templates::LaneCatalog>, String> {
-    let relay_groups = crate::relay::RelayService::models(state)
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!("[route-templates] 中转站模型目录不可用，降级为非中继线路: {e}");
-            Vec::new()
-        });
-    crate::services::route_templates::collect_lane_catalogs(&state.db, app_type, &relay_groups)
-        .map_err(|e| e.to_string())
+) -> Result<(Vec<crate::services::route_templates::LaneCatalog>, bool), String> {
+    let relay_result = crate::relay::RelayService::models(state).await;
+    let relay_ok = relay_result.is_ok();
+    let relay_groups = relay_result.unwrap_or_else(|e| {
+        log::warn!("[route-templates] 中转站模型目录不可用，降级为非中继线路: {e}");
+        Vec::new()
+    });
+    let catalogs =
+        crate::services::route_templates::collect_lane_catalogs(&state.db, app_type, &relay_groups)
+            .map_err(|e| e.to_string())?;
+    // 完整性只在队列含中转线路时才依赖拉取结果——纯非中继队列不受失败影响
+    let uses_relay = catalogs
+        .iter()
+        .any(|c| crate::services::route_templates::relay_group_of(app_type, &c.lane_id).is_some());
+    Ok((catalogs, relay_ok || !uses_relay))
 }
 
 /// §3.5 三张模板卡片：预览/成员/规则/置灰原因。
@@ -1212,7 +1221,7 @@ pub async fn list_route_templates(
     app_type: String,
 ) -> Result<Vec<crate::services::route_templates::TemplateSpec>, String> {
     require_failover_app(&app_type)?;
-    let catalogs = lane_catalogs(&state, &app_type).await?;
+    let (catalogs, _) = lane_catalogs(&state, &app_type).await?;
     Ok(crate::services::route_templates::build_templates(&catalogs))
 }
 
@@ -1224,7 +1233,7 @@ pub async fn apply_route_template(
     kind: String,
 ) -> Result<crate::services::route_pool::RoutePoolView, String> {
     require_failover_app(&app_type)?;
-    let catalogs = lane_catalogs(&state, &app_type).await?;
+    let (catalogs, _) = lane_catalogs(&state, &app_type).await?;
     let specs = crate::services::route_templates::build_templates(&catalogs);
     let spec = specs
         .into_iter()
@@ -1277,7 +1286,7 @@ pub async fn list_lane_models(
     app_type: String,
 ) -> Result<Vec<serde_json::Value>, String> {
     require_failover_app(&app_type)?;
-    let catalogs = lane_catalogs(&state, &app_type).await?;
+    let (catalogs, _) = lane_catalogs(&state, &app_type).await?;
     Ok(catalogs
         .iter()
         .map(|c| {
@@ -1316,10 +1325,25 @@ pub async fn sync_auto_groups(
         }
         return Ok(serde_json::json!({"created": [], "updated": [], "removed": []}));
     }
-    let catalogs = lane_catalogs(&state, &app_type).await?;
-    let (created, updated, removed) =
-        crate::services::route_templates::reconcile_auto_groups(&state.db, &app_type, &catalogs)
-            .map_err(|e| e.to_string())?;
+    let (catalogs, catalog_complete) = lane_catalogs(&state, &app_type).await?;
+    if !catalog_complete {
+        log::warn!("[route-templates] 中转站目录不完整，跳过自动组同步（保留现状）");
+    }
+    let (created, updated, removed) = crate::services::route_templates::reconcile_auto_groups(
+        &state.db,
+        &app_type,
+        &catalogs,
+        catalog_complete,
+    )
+    .map_err(|e| e.to_string())?;
+    if !catalog_complete {
+        return Ok(serde_json::json!({
+            "created": created,
+            "updated": updated,
+            "removed": removed,
+            "catalogDegraded": true,
+        }));
+    }
     Ok(serde_json::json!({
         "created": created,
         "updated": updated,
