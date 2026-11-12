@@ -242,16 +242,34 @@ pub(crate) const DATA_DIR_NAME: &str = match option_env!("RELAYDESK_DATA_DIR_NAM
     None => ".relaydesk",
 };
 
-/// 开发构建的默认数据目录：未显式指定目录时，debug 二进制一律落到独立的
+/// 开发构建的默认数据目录：未显式指定目录时，debug 真二进制一律落到独立的
 /// `~/.relaydesk-dev`，与已安装应用（正式版 `.relaydesk` / Beta `.relaydesk-beta`）
 /// 的数据目录完全隔离——防止开发版带着新 schema 迁移共享数据库后，旧安装包
 /// 因 "db_version_too_new" 无法打开（已发生 v20/v21/v23 三次同类事故）。
+///
+/// 判别用可执行文件名而非 cfg!(test)：cargo test --test 集成测试链接的是
+/// 普通 debug lib（其内 cfg!(test) 为 false），但测试加载器可执行名形如
+/// `<target>-<hash>`/`relaydesk_lib-<hash>`，只有真二进制叫 `relaydesk`。
 fn default_data_dir_name() -> &'static str {
-    if cfg!(debug_assertions) && !cfg!(test) {
+    if cfg!(debug_assertions) && is_relaydesk_binary() {
         ".relaydesk-dev"
     } else {
         DATA_DIR_NAME
     }
+}
+
+#[cfg(debug_assertions)]
+fn is_relaydesk_binary() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .map(|stem| stem == "relaydesk")
+        .unwrap_or(false)
+}
+
+#[cfg(not(debug_assertions))]
+fn is_relaydesk_binary() -> bool {
+    false
 }
 
 /// 获取应用配置目录路径（默认 `~/.relaydesk`；Beta 构建 `~/.relaydesk-beta`）
