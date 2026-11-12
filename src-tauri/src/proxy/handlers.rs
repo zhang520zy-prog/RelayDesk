@@ -122,11 +122,11 @@ pub async fn handle_models(State(state): State<ProxyState>) -> Result<Json<Value
 /// 复用目录首条目的字段形状（reasoning levels 等必填字段照抄），只改
 /// slug/display_name/description，避免缺字段被客户端丢弃。
 fn inject_route_pool_aliases(catalog: &mut Value, db: &Database, app_type: &str) {
-    let pool_names: Vec<String> = db
+    let pools: Vec<crate::Provider> = db
         .get_all_providers(app_type)
         .map(|providers| {
             providers
-                .values()
+                .into_values()
                 .filter(|provider| {
                     provider.is_route_pool()
                         && !crate::services::route_templates::is_auto_pool(provider)
@@ -134,9 +134,8 @@ fn inject_route_pool_aliases(catalog: &mut Value, db: &Database, app_type: &str)
                             .name
                             .trim()
                             .starts_with(crate::services::route_templates::AUTO_NAME_PREFIX)
+                        && !provider.name.trim().is_empty()
                 })
-                .map(|provider| provider.name.trim().to_string())
-                .filter(|name| !name.is_empty())
                 .collect()
         })
         .unwrap_or_default();
@@ -164,7 +163,7 @@ fn inject_route_pool_aliases(catalog: &mut Value, db: &Database, app_type: &str)
             seen.insert(crate::services::model_norm::normalize_model(slug))
         });
     }
-    if pool_names.is_empty() {
+    if pools.is_empty() {
         return;
     }
     let template = models.first().cloned().unwrap_or_else(|| {
@@ -180,28 +179,43 @@ fn inject_route_pool_aliases(catalog: &mut Value, db: &Database, app_type: &str)
             ]
         })
     });
-    for name in pool_names {
-        let alias = format!("rd/{name}");
-        if models.iter().any(|m| {
-            m.get("slug").and_then(|v| v.as_str()) == Some(alias.as_str())
-                || m.get("id").and_then(|v| v.as_str()) == Some(alias.as_str())
-        }) {
-            continue;
+    let slug_taken = |models: &[Value], slug: &str| {
+        models.iter().any(|m| {
+            m.get("slug").and_then(|v| v.as_str()) == Some(slug)
+                || m.get("id").and_then(|v| v.as_str()) == Some(slug)
+        })
+    };
+    let push_entry = |models: &mut Vec<Value>, slug: String, display: String| {
+        if slug_taken(models, &slug) {
+            return;
         }
         let mut entry = template.clone();
-        entry["slug"] = json!(alias);
+        entry["slug"] = json!(slug);
         if let Some(obj) = entry.as_object_mut() {
             obj.remove("id");
-            obj.insert(
-                "display_name".to_string(),
-                json!(format!("{name}（路由分组）")),
-            );
+            obj.insert("display_name".to_string(), json!(display));
             obj.insert(
                 "description".to_string(),
                 json!("RelayDesk 路由分组：按组内策略在多线路上分流/故障转移"),
             );
         }
         models.push(entry);
+    };
+    for pool in &pools {
+        let name = pool.name.trim();
+        // rd/<组>：整组别名（组内策略+规则决定成员）
+        push_entry(models, format!("rd/{name}"), format!("{name}（路由分组）"));
+        // rd/<组>/<模型>：组内模型逐条进选择器（magpie group/model），
+        // 会话端选具体模型 → 路由落到组内盖该模型戳的成员
+        for member in crate::services::route_pool::pool_members(pool) {
+            if let Some(model) = member.model.filter(|m| !m.trim().is_empty()) {
+                push_entry(
+                    models,
+                    format!("rd/{name}/{model}"),
+                    format!("{model} · {name}"),
+                );
+            }
+        }
     }
 }
 
@@ -3864,5 +3878,45 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
             vec!["gpt-6-astra", "gpt-6-mini", "rd/难题组"],
             "归一去重 + 仅用户组注入"
         );
+    }
+
+    /// 会话端组内模型自选（magpie group/model）：盖了模型戳的成员
+    /// 逐条以 rd/<组>/<模型> 进目录；未盖戳成员不产生条目；同模型
+    /// 多成员去重。
+    #[test]
+    fn route_pool_member_models_injected_as_group_model_entries() {
+        let db = crate::database::Database::memory().expect("init db");
+        for id in ["lane-a", "lane-b", "lane-c"] {
+            db.save_provider(
+                "codex",
+                &crate::Provider::with_id(id.into(), id.into(), serde_json::json!({}), None),
+            )
+            .expect("save lane");
+        }
+        let mut pool = crate::services::route_pool::create_route_pool(&db, "codex", "codex-2")
+            .expect("create pool");
+        pool.settings_config["poolMembers"] = serde_json::json!([
+            {"lane": "lane-a", "model": "gpt-6-astra"},
+            {"lane": "lane-b", "model": "gpt-6-astra"},
+            {"lane": "lane-c"}
+        ]);
+        db.save_provider("codex", &pool).expect("save pool");
+
+        let mut catalog = serde_json::json!({"models": [{"slug": "m1"}]});
+        super::inject_route_pool_aliases(&mut catalog, &db, "codex");
+
+        let slugs: Vec<&str> = catalog["models"]
+            .as_array()
+            .expect("models array")
+            .iter()
+            .filter_map(|m| m.get("slug").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(
+            slugs,
+            vec!["m1", "rd/codex-2", "rd/codex-2/gpt-6-astra"],
+            "整组别名 + 组内模型条目（同模型去重、未盖戳不出条目）"
+        );
+        let member_entry = &catalog["models"][2];
+        assert_eq!(member_entry["display_name"], "gpt-6-astra · codex-2");
     }
 }

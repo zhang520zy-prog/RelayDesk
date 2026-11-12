@@ -1316,6 +1316,9 @@ fn apply_model_blocking(
             .codex
             .get_or_insert_with(CodexModelConfig::default);
         m.model = Some(model.to_string());
+        // 组内模型全集进 modelCatalog → 目录文件 → 会话端逐条自选
+        // （与 Claude Desktop inferenceModels 全量下发同语义）
+        m.model_list = Some(group_models.clone());
     }
     if targets.contains(&AppType::Gemini) {
         let m = universal

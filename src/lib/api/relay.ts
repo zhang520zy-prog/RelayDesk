@@ -1090,7 +1090,8 @@ export interface UniversalProvider {
   apiKeys?: string[];
   models?: {
     claude?: { model?: string; modelList?: string[] };
-    codex?: { model?: string };
+    /** model=默认模型；modelList=组内全集 → codex 目录（会话端自选） */
+    codex?: { model?: string; modelList?: string[] };
     gemini?: { model?: string };
     grok?: { model?: string };
   };

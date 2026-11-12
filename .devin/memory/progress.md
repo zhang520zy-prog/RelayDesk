@@ -843,3 +843,15 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 修正：timeout_secs==0→DEFAULT 8s（原 max(1) 变 1s）；levelled 探测也计 usage；无 user 文本不发决策请求
 - 验证：lib 3189/3189（decider 7/7：once-per-turn/失败冷却/<0.4 不采用/score→level/脱敏/用量单计/请求体形态）；集成 12 目标绿；vitest 248/248；tsc+prettier+fmt 净；clippy lib 13=HEAD 基线（临时 worktree 对比确认零新增）
 - 待办：commit R4（单独提交；PRODUCT.md 保持未跟踪不带入）
+
+## 2026-11-13 05:10 — 会话端选模型→组内成员自适应（用户指正后的语义修正）
+- 用户指正：不是应用端卡用户选择（rd/<组>别名当主交互），而是「会话端选具体模型→路由自适应匹配分组内对应成员」；未启用路由时应用单一分组，桌面端选择器应暴露组内全部模型供自选（magpie codex-2/gpt-6-astra 式）
+- 修正 1（成员级模型过滤）：expand_pool 在 request_model=Some 时排除「盖了别的模型戳」的成员（same_model 归一比较）；未盖戳成员=跟随请求透传保留（上游不支持由故障转移兜底，目录判定只用于分组选择不当成员级门槛——catalog 未知的自建组不被误杀）。request_model=None（rd/<组>整组别名）照旧全成员
+- 修正 2（rd/<组>/<模型> 别名）：会话端组内模型自选——最长组名前缀命中（名/id 大小写不敏感），剩余段即钉选模型；有效请求按钉选模型评估（成员过滤/池模型模式/why 同口径）；未盖戳成员补打钉选模型戳→上游收到用户所选模型。rd/<组>整组、rd/auto/<模型>兼容不变
+- 修正 3（组内模型进 Codex 目录）：CodexModelConfig.modelList 字段；apply_model_blocking 把 group_models 全量写入→sync_universal_to_app 经 to_codex_provider 产出 settings_config.modelCatalog→既有 live 投影写 relaydesk-model-catalog.json+model_catalog_json 指针（switch 测试已验证该链路）；与 Claude Desktop inferenceModels 全量下发同语义
+- 修正 4（目录注入）：inject_route_pool_aliases 除 rd/<组> 外再注入 rd/<组>/<模型> 每盖戳成员模型（同模型多成员去重、未盖戳不出条目、display="<模型> · <组>"）；自动组仍排除
+- 前端：UniversalProvider.models.codex 类型加 modelList；CustomProviders 编辑保存保留 codex.modelList（对齐 claude「编辑保存不丢」语义）
+- 测试语义变更：bare_model_prefers_user_group_member 期望 [a,b]→[a]（请求 astra 不再含 mini 戳成员）；新增 rd_pool_model_alias_pins_member_model（钉组+钉模型/未盖戳补戳/大小写/整组别名）+route_pool_member_models_injected_as_group_model_entries
+- 设计要点：catalog 用裸模型 id 不用 <组>/<模型> 前缀——接管/直连两种模式上游都能识别；组内钉选经 rd/<组>/<模型> 显式别名；未盖戳成员不做目录严格判定（catalog 缺失≠不提供）
+- 验证：lib 3191/3191；集成 13 目标绿；vitest 248/248；tsc+prettier+fmt 净；clippy lib 13=HEAD 基线
+- 待办：commit（单独提交；PRODUCT.md 保持未跟踪）→ beta 实机验收（apply 分组后 Codex 选择器见组内全部模型；rd/<组>/<模型> 钉选落到盖戳成员）

@@ -684,6 +684,12 @@ pub struct CodexModelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "reasoningEffort")]
     pub reasoning_effort: Option<String>,
+    /// 供应商可服务的模型全集（多选）——生成 codex model_catalog_json
+    /// 给会话端自选（同 Claude modelList 语义）；config.toml 的
+    /// `model` 仍是默认模型。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "modelList")]
+    pub model_list: Option<Vec<String>>,
 }
 
 /// Gemini 模型配置
@@ -904,12 +910,25 @@ wire_api = "responses"
 requires_openai_auth = true"#
         );
 
-        let settings_config = serde_json::json!({
+        let mut settings_config = serde_json::json!({
             "auth": {
                 "OPENAI_API_KEY": self.api_key
             },
             "config": config_toml
         });
+        // 组内模型全集 → live 投影生成 model_catalog_json：会话端模型
+        // 选择器逐条列出（magpie group/model 语义，用户在会话端自选）
+        if let Some(list) = models
+            .and_then(|m| m.model_list.as_ref())
+            .filter(|l| !l.is_empty())
+        {
+            settings_config["modelCatalog"] = serde_json::json!({
+                "models": list
+                    .iter()
+                    .map(|m| serde_json::json!({ "model": m }))
+                    .collect::<Vec<_>>()
+            });
+        }
 
         Some(Provider {
             id: format!("universal-codex-{}", self.id),
@@ -1375,6 +1394,7 @@ mod tests {
         universal.models.codex = Some(CodexModelConfig {
             model: Some("gpt-4o-mini".to_string()),
             reasoning_effort: Some("low".to_string()),
+            model_list: None,
         });
 
         let provider = universal.to_codex_provider().expect("codex provider");

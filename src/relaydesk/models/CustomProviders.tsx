@@ -366,7 +366,10 @@ function AddProviderDialog({
               }
             : undefined,
           codex: targets.includes("codex")
-            ? { model: defaultModel }
+            ? {
+                model: defaultModel,
+                modelList: checkedList.length > 0 ? checkedList : undefined,
+              }
             : undefined,
           gemini: targets.includes("gemini")
             ? { model: defaultModel }

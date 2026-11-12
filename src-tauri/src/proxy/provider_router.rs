@@ -318,19 +318,64 @@ impl ProviderRouter {
         {
             let all_providers = self.db.get_all_providers(app_type)?;
             let alias_lower = alias.to_lowercase();
-            let pool = all_providers.values().find(|provider| {
+            // rd/<组>：整组别名（大小写不敏感名或 id）
+            let mut pool = all_providers.values().find(|provider| {
                 provider.is_route_pool()
                     && (provider.name.trim().eq_ignore_ascii_case(alias)
                         || provider.name.trim().to_lowercase() == alias_lower
                         || provider.id == alias)
             });
+            // rd/<组>/<模型>：钉组+钉模型（会话端组内模型自选，magpie
+            // group/model 语义）——最长组名前缀命中，剩余段即钉住的模型；
+            // 组名大小写不敏感、id 同口径
+            let mut pinned_model: Option<&str> = None;
+            if pool.is_none() {
+                let mut best_len = 0usize;
+                for candidate in all_providers.values().filter(|p| p.is_route_pool()) {
+                    for key in [
+                        candidate.name.trim().to_lowercase(),
+                        candidate.id.to_lowercase(),
+                    ] {
+                        let Some(rest) = alias_lower
+                            .strip_prefix(key.as_str())
+                            .and_then(|r| r.strip_prefix('/'))
+                        else {
+                            continue;
+                        };
+                        if !rest.is_empty() && key.len() > best_len {
+                            best_len = key.len();
+                            pinned_model = Some(&alias[key.len() + 1..]);
+                            pool = Some(candidate);
+                        }
+                    }
+                }
+            }
             if let Some(pool) = pool {
-                let members = self
+                // 钉模型别名：全管线按钉住的模型评估（成员过滤/池模型模式/
+                // 出站改写同口径），整组别名照旧不按模型过滤
+                let eff_req;
+                let req = if let Some(m) = pinned_model {
+                    eff_req = RouteRequest {
+                        app_type,
+                        session_key: req.session_key,
+                        request_model: Some(m),
+                        conv_key: req.conv_key.clone(),
+                        within_turn: req.within_turn,
+                        body: req.body,
+                        verdict: req.verdict.clone(),
+                    };
+                    &eff_req
+                } else {
+                    req
+                };
+                let mut members = self
                     .expand_pool(
                         app_type,
                         pool,
                         &all_providers,
-                        None,
+                        // rd/<组> 整组别名不按模型过滤（req.request_model
+                        // 仍是别名本体，须先滤掉）
+                        req.request_model.filter(|m| !m.starts_with("rd/")),
                         &mut std::collections::HashSet::new(),
                         &mut total_providers,
                         &mut circuit_open_count,
@@ -339,6 +384,24 @@ impl ProviderRouter {
                         &mut excluded,
                     )
                     .await;
+                // 钉模型别名 + 未盖戳成员：补打钉选模型戳——上游收到的
+                // 是用户会话端选的那个模型，不是 rd/ 别名或线路默认模型
+                if let Some(m) = pinned_model {
+                    for member in members.iter_mut() {
+                        if crate::services::route_pool::member_model_override(member).is_none() {
+                            crate::services::route_pool::stamp_member_override(
+                                member,
+                                &crate::services::route_pool::PoolMember {
+                                    lane: member.id.clone(),
+                                    model: Some(m.to_string()),
+                                    effort: crate::services::route_pool::member_effort_override(
+                                        member,
+                                    ),
+                                },
+                            );
+                        }
+                    }
+                }
                 if members.is_empty() {
                     if total_providers > 0 && circuit_open_count == total_providers {
                         log::warn!(
@@ -785,6 +848,19 @@ impl ProviderRouter {
             let Some(mut member) = all_providers.get(&spec.lane).cloned() else {
                 continue;
             };
+            // 会话端选了具体模型（裸名或 rd/<组>/<模型>）：盖着别的模型
+            // 戳的成员不参与——它会把请求静默改写成另一个模型。未盖戳成
+            // 员=跟随请求透传，上游不支持时由故障转移兜底（目录判定只
+            // 用于分组选择，不当成员级门槛）。request_model=None=
+            // rd/<组> 整组别名，全成员入列（显式组选择语义）。
+            if let Some(model) = request_model {
+                if let Some(fixed) = spec.model.as_deref() {
+                    if !crate::services::model_norm::same_model(fixed, model) {
+                        excluded.push(format!("{}（成员模型 {fixed} ≠ {model}）", member.name));
+                        continue;
+                    }
+                }
+            }
             // R4：成员「自动」推理档 = 决策服务对本轮的强度判断；未配置/
             // 未判断到时回落为跟随请求（None）
             if spec.effort.as_deref() == Some("auto") {
@@ -4651,8 +4727,9 @@ mod tests {
 
         let plan = router.plan(&model_req("gpt-6-astra")).await.unwrap();
         let ids: Vec<&str> = plan.candidates.iter().map(|(p, _)| p.id.as_str()).collect();
-        // 整组成员（含 mini 成员——规则可在组内改写模型），c 不候选
-        assert_eq!(ids, vec!["a", "b"]);
+        // 会话端选了 astra：只有盖 astra 戳的成员 a 候选；盖 mini 戳的
+        // b 不参与（它会把请求改写成 mini），组外线路 c 不候选
+        assert_eq!(ids, vec!["a"]);
         assert_eq!(
             crate::services::route_pool::member_model_override(&plan.candidates[0].0).as_deref(),
             Some("gpt-6-astra")
@@ -4662,6 +4739,57 @@ mod tests {
             why.contains("难题给强模型"),
             "命中的分组名应写进 route_why: {why}"
         );
+    }
+
+    /// 会话端组内模型自选（magpie group/model）：rd/<组>/<模型> 钉组+
+    /// 钉模型——只落到盖该模型戳的成员；未盖戳成员补打钉选戳，上游
+    /// 收到的就是用户选的模型；整组别名 rd/<组> 照旧全成员。
+    #[tokio::test]
+    #[serial]
+    async fn rd_pool_model_alias_pins_member_model() {
+        let _home = TempHome::new();
+        let db = astra_lanes().await;
+        let mut pool = pool_provider("pool-u", &[], "order");
+        pool.name = "codex-2".to_string();
+        pool.settings_config["poolMembers"] = json!([
+            {"lane": "a", "model": "gpt-6-astra"},
+            {"lane": "b", "model": "gpt-6-mini"},
+            {"lane": "c"}
+        ]);
+        db.save_provider("claude", &pool).unwrap();
+        let router = ProviderRouter::new(db);
+
+        // 会话端选 codex-2/gpt-6-astra：a 戳中候选；c 未盖戳→跟随请求
+        // 候选并补打 astra 钉选戳；b 盖 mini 戳被排除
+        let plan = router
+            .plan(&model_req("rd/codex-2/gpt-6-astra"))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = plan.candidates.iter().map(|(p, _)| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+        assert_eq!(
+            crate::services::route_pool::member_model_override(&plan.candidates[1].0).as_deref(),
+            Some("gpt-6-astra"),
+            "未盖戳成员 c 应补打钉选模型戳"
+        );
+
+        // 选 codex-2/gpt-6-mini：只剩 b；c 出站发 mini（跟随+钉选戳）
+        let plan = router
+            .plan(&model_req("rd/codex-2/gpt-6-mini"))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = plan.candidates.iter().map(|(p, _)| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["b", "c"]);
+        // 组名大小写不敏感
+        let plan = router
+            .plan(&model_req("rd/CODEX-2/gpt-6-astra"))
+            .await
+            .unwrap();
+        assert_eq!(plan.candidates[0].0.id, "a");
+        // 整组别名照旧：不按模型过滤，全成员入列
+        let plan = router.plan(&model_req("rd/codex-2")).await.unwrap();
+        let ids: Vec<&str> = plan.candidates.iter().map(|(p, _)| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
     }
 
     /// R2 req5：rd/auto/<model> 旧别名 ≡ 裸模型 <model>，
