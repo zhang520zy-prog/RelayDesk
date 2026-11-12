@@ -827,3 +827,10 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 已确认事实：RelayService::models 无缓存每请求走实时 API（不能用于选路）；meta.providerType=route_pool 在 meta JSON 列
 - 验证：lib 3182/3182（新 6 测试：bare 模型两线路命中/用户组优先写 why/rd_auto 同候选/不落库/缓存驱动/迁移删自动组）；集成 12 目标绿；vitest 246/246；tsc+prettier+fmt 净；clippy lib 12=基线
 - 待办：commit R2 → R3 路由页四折叠分区重做 → R4 Jev（已排进同简报）
+
+## 2026-11-13 03:44 — R3 路由页四折叠分区重做（简报第 3 项）
+- 目标：每应用一卡、卡内 4 折叠区（最近请求/线路/路由分组/高级）；同站 ≥3 线路折一行；删冗余；默认可见交互 ≤12
+- 决策：折叠态存 localStorage `relaydesk.routingFolded.<app>`（recent/lanes 默认开，pools/advanced 默认关，`lane:<group>` 折叠默认 true）；线路区只渲真实线路（滤 poolMembers 行）；relayGroupOf 前端同后端口径 `universal-<app>-relay-<g>[-kN]`；reorder 模式才显 ↑↓✕ 且禁用折叠；分组删除收进编辑模式；策略说明只在高级区出现一次；「从模板开始」上 summary 行
+- 删除：lane chips 条、rd-manage 大折叠、展示态「没有规则」、分组·xxx/账号徽标悬停提示、最近 HH:MM 徽标、stat title 悬停
+- 验证：vitest 248/248（重写 5 旧测+新 5 测：routing_card_sections_collapsible/group_list_user_only/no_rule_line/lanes_fold_at_three/rest_reason_inline）；tsc+prettier 净
+- 待办：commit R3 → R4 Jev 决策服务

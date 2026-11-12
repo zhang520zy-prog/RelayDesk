@@ -165,9 +165,9 @@ describe("RoutingPage queue management", () => {
     const btn = screen.getByRole("button", { name: "启用 RelayDesk 转发" });
     await user.click(btn);
     await waitFor(() =>
-      expect(
-        calls.some((c) => c.cmd === "set_auto_failover_enabled"),
-      ).toBe(true),
+      expect(calls.some((c) => c.cmd === "set_auto_failover_enabled")).toBe(
+        true,
+      ),
     );
     expect(
       calls.find((c) => c.cmd === "set_auto_failover_enabled")!.body,
@@ -177,7 +177,7 @@ describe("RoutingPage queue management", () => {
   it("adds an available provider to the queue", async () => {
     const user = userEvent.setup();
     render(<RoutingPage />, { wrapper });
-    const add = await screen.findByRole("combobox", { name: "＋ 加入队列" });
+    const add = await screen.findByRole("combobox", { name: "＋ 添加线路" });
     await user.selectOptions(add, "p3");
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0].body).toMatchObject({
@@ -190,7 +190,10 @@ describe("RoutingPage queue management", () => {
     const user = userEvent.setup();
     render(<RoutingPage />, { wrapper });
     await user.click(
-      await screen.findByRole("button", { name: "P-Two 移出队列" }),
+      (await screen.findAllByRole("button", { name: "调整顺序" }))[0],
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "P-Two 停用该线路" }),
     );
     await user.click(await screen.findByRole("button", { name: "P-One 下移" }));
     await waitFor(() => expect(calls).toHaveLength(2));
@@ -305,7 +308,39 @@ describe("RoutingPage queue management", () => {
     expect(screen.getByText("9.5s")).toBeInTheDocument();
   });
 
-  it("labels relay-group lanes with a group badge", async () => {
+  it("lanes_fold_at_three_per_relay", async () => {
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        if (appType !== "claude") return HttpResponse.json(emptyView);
+        const lane = (suffix: string, rest?: number) => ({
+          providerId: `universal-claude-relay-standard${suffix}`,
+          providerName: `中转站 · standard${suffix}`,
+          circuit: "closed",
+          todayRequests: 0,
+          avgLatencyMs: null,
+          successRate: null,
+          weight: 1,
+          isCurrent: false,
+          ...(rest != null
+            ? { restUntilEpoch: rest, restClass: "RateLimit" }
+            : {}),
+        });
+        return HttpResponse.json({
+          ...claudeView,
+          enabledLanes: 3,
+          candidates: [lane("", 4_000_000_000), lane("-k2"), lane("-k3")],
+        });
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    // 3 条同站线路折叠为一行：站名 · 3 条，2 可用 1 休息
+    const fold = await screen.findByText(/standard · 3 条，2 可用 1 休息/);
+    await userEvent.setup().click(fold);
+    expect(await screen.findByText("中转站 · standard-k2")).toBeInTheDocument();
+  });
+
+  it("rest_reason_inline", async () => {
     server.use(
       post("get_routing_view", async ({ request }) => {
         const { appType } = (await request.json()) as { appType: string };
@@ -313,19 +348,21 @@ describe("RoutingPage queue management", () => {
         return HttpResponse.json({
           ...claudeView,
           candidates: [
+            claudeView.candidates[0],
             {
-              ...claudeView.candidates[0],
-              providerId: "universal-claude-relay-standard",
-              providerName: "中转站 · standard",
+              ...claudeView.candidates[1],
+              restUntilEpoch: 4_000_000_000,
+              restClass: "RateLimit",
             },
-            claudeView.candidates[1],
           ],
         });
       }),
     );
     render(<RoutingPage />, { wrapper });
-    expect(await screen.findByText("分组·standard")).toBeInTheDocument();
-    expect(screen.queryByText("分组·p2")).not.toBeInTheDocument();
+    // 休息原因 + 截止时间直接呈现在线路行上，不藏悬停
+    expect(
+      await screen.findByText(/休息至 .*（触发限流）/),
+    ).toBeInTheDocument();
   });
 
   // R1：自动切换关闭（仅剩 1 条启用线路）时显示说明行，卡片照常渲染
@@ -373,24 +410,75 @@ describe("RoutingPage queue management", () => {
     expect(notices.length).toBe(3);
   });
 
-  it("renders management inside a collapsed 路由管理 section", async () => {
+  it("routing_card_sections_collapsible", async () => {
     render(<RoutingPage />, { wrapper });
-    await screen.findAllByText("路由管理");
-    const manages = Array.from(
-      document.querySelectorAll("details.rd-manage"),
+    const status = await screen.findByText(/自动切换中 · 2 条线路/);
+    const card = status.closest("section")!;
+    const secs = Array.from(
+      card.querySelectorAll("details.rd-sec"),
     ) as HTMLDetailsElement[];
-    expect(manages.length).toBeGreaterThan(0);
-    expect(manages.every((d) => !d.open)).toBe(true);
+    expect(secs.length).toBe(4);
+    const bySummary = (name: RegExp) =>
+      secs.find((d) =>
+        name.test(d.querySelector("summary")?.textContent ?? ""),
+      );
+    // 最近请求 + 线路默认展开；分组 + 高级默认折叠
+    expect(bySummary(/最近请求/)?.open).toBe(true);
+    expect(bySummary(/线路（2）/)?.open).toBe(true);
+    expect(bySummary(/路由分组/)?.open).toBe(false);
+    expect(bySummary(/高级/)?.open).toBe(false);
   });
 
-  it("shows lane state chips for the enabled card", async () => {
-    render(<RoutingPage />, { wrapper });
-    await screen.findByText(/自动切换中 · 2 条线路/);
-    const strips = document.querySelectorAll(".rd-lane-chips");
-    expect(strips.length).toBeGreaterThan(0);
-    expect(strips[0].querySelectorAll(".rd-lane-chip").length).toBeGreaterThan(
-      0,
+  it("group_list_shows_user_groups_only", async () => {
+    server.use(
+      post("list_route_pools", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(
+          appType === "claude"
+            ? [
+                {
+                  id: "pool-1",
+                  name: "主力",
+                  strategy: "order",
+                  members: [{ id: "lane-a", name: "Lane A" }],
+                  models: [],
+                  inQueue: false,
+                },
+              ]
+            : [],
+        );
+      }),
     );
+    render(<RoutingPage />, { wrapper });
+    // 只列用户创建的分组；不存在任何 auto/* 派生组
+    expect(await screen.findByText("主力")).toBeInTheDocument();
+    expect(screen.queryByText(/auto\//)).not.toBeInTheDocument();
+    expect(screen.queryByText(/rd\/auto/)).not.toBeInTheDocument();
+  });
+
+  it("no_rule_line_without_rules", async () => {
+    server.use(
+      post("list_route_pools", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(
+          appType === "claude"
+            ? [
+                {
+                  id: "pool-1",
+                  name: "主力",
+                  strategy: "order",
+                  members: [{ id: "lane-a", name: "Lane A" }],
+                  models: [],
+                  inQueue: false,
+                },
+              ]
+            : [],
+        );
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    expect(await screen.findByText("主力")).toBeInTheDocument();
+    expect(screen.queryByText(/没有规则/)).not.toBeInTheDocument();
   });
 
   it("lane_count_counts_real_lanes", async () => {
@@ -430,7 +518,9 @@ describe("RoutingPage queue management", () => {
       }),
     );
     render(<RoutingPage />, { wrapper });
-    expect(await screen.findByText(/自动切换中 · 3 条线路/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/自动切换中 · 3 条线路/),
+    ).toBeInTheDocument();
   });
 
   it("edits a pool's model filter and sends sanitized patterns", async () => {
@@ -674,17 +764,15 @@ describe("RoutingPage queue management", () => {
     server.use(
       post("get_routing_view", async ({ request }) => {
         const { appType } = (await request.json()) as { appType: string };
-        return HttpResponse.json(appType === "claude" ? attemptView : emptyView);
+        return HttpResponse.json(
+          appType === "claude" ? attemptView : emptyView,
+        );
       }),
     );
     render(<RoutingPage />, { wrapper });
-    expect(
-      await screen.findByText(/gpt-6-astra · xhigh/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/gpt-6-astra · xhigh/)).toBeInTheDocument();
     // 没有该模型首字节读数 → "首字节 暂无数据"，不借用其他模型数值
-    expect(
-      screen.getByText(/当前：.*首字节 暂无数据/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/当前：.*首字节 暂无数据/)).toBeInTheDocument();
     // 失败请求的 requestModel（rd/auto 别名）不得顶替实发模型显示
     expect(screen.queryByText(/当前：.*rd\/auto/)).not.toBeInTheDocument();
   });

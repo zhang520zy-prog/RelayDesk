@@ -1180,62 +1180,77 @@
   cursor: default;
 }
 
-/* 路由管理折叠区（magpie 式：默认只显示当前启用路由） */
-.rd-manage {
+/* R3：卡片内四个可折叠分区（最近请求/线路/路由分组/高级） */
+.rd-sec {
   border-top: 1px solid var(--rd-line);
-  margin-top: 12px;
+  margin-top: 10px;
 }
-.rd-manage > summary {
+.rd-sec > summary {
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 8px 0;
   font-size: var(--rd-font-caption, 12px);
   color: var(--rd-text-dim);
+  list-style: none;
 }
-.rd-manage > summary:hover {
+.rd-sec > summary::-webkit-details-marker {
+  display: none;
+}
+.rd-sec > summary::before {
+  content: "▸";
+  font-size: 9px;
+  transition: transform 0.15s ease;
+}
+.rd-sec[open] > summary::before {
+  transform: rotate(90deg);
+}
+.rd-sec > summary:hover {
   color: var(--rd-text);
 }
-
-/* 顶部启用条：勾选哪个 agent 用路由，只渲染启用中的卡 */
-.rd-enable-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 16px;
-  padding: 8px 12px;
-  margin: 0 0 14px;
-  border: 1px solid var(--rd-line);
-  border-radius: 8px;
+.rd-sec-action {
+  margin-left: auto;
   font-size: var(--rd-font-caption, 12px);
-}
-.rd-enable-strip__label {
   color: var(--rd-text-dim);
-}
-
-/* 启用态线路概览 chips：状态一屏可见，管理操作收进「路由管理」 */
-.rd-lane-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 8px 0;
-}
-.rd-lane-chip {
-  font-size: 11px;
-  padding: 2px 9px;
+  background: none;
   border: 1px solid var(--rd-line);
-  border-radius: 999px;
-  color: var(--rd-text-dim);
-  white-space: nowrap;
+  border-radius: 6px;
+  padding: 1px 8px;
+  cursor: pointer;
 }
-.rd-lane-chip--current {
+.rd-sec-action:hover {
   color: var(--rd-text);
   border-color: var(--rd-text-dim);
 }
-.rd-lane-chip--serving {
-  color: var(--rd-accent, #22c55e);
-  border-color: var(--rd-accent, #22c55e);
-  animation: rd-serving-pulse 1.2s ease-in-out infinite;
+.rd-sec > summary .rd-sec-action + .rd-sec-action {
+  margin-left: 0;
 }
-.rd-lane-chip--rest {
-  opacity: 0.55;
-  border-style: dashed;
+
+/* 同一中转站 ≥3 条线路折叠行 */
+.rd-lane-fold {
+  flex-direction: column;
+  align-items: stretch;
+}
+.rd-lane-fold__head {
+  font-size: var(--rd-font-caption, 12px);
+  color: var(--rd-text-dim);
+  background: none;
+  border: none;
+  padding: 4px 0;
+  text-align: left;
+  cursor: pointer;
+}
+.rd-lane-fold__head::before {
+  content: "▸ ";
+  font-size: 9px;
+}
+.rd-lane-fold__head[aria-expanded="true"]::before {
+  content: "▾ ";
+}
+.rd-lane-fold__head:hover {
+  color: var(--rd-text);
+}
+.rd-lane-fold .rd-route-live__row {
+  padding-left: 14px;
 }

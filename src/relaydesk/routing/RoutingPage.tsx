@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronUp, Plus, RefreshCw, X } from "lucide-react";
+import { ChevronDown, ChevronUp, RefreshCw, X } from "lucide-react";
 import {
   relayApi,
   type AppProxyConfig,
@@ -18,13 +18,14 @@ import { Action } from "../ui";
 
 const ROUTED_APPS = ["claude", "codex", "gemini", "grokbuild"] as const;
 
-/** apply 生成的分组线路 child id：universal-<app>-relay-<group> */
-const RELAY_GROUP_PROVIDER_RE = /^universal-[a-z]+-relay-(.+)$/;
+/** apply 生成的分组线路 child id：universal-<app>-relay-<group>[-kN] */
 /** 托管订阅账号物化的线路 id：codex-acct-<account_id> */
 const ACCOUNT_LANE_RE = /^codex-acct-.+$/;
 
-function relayGroupOf(providerId: string): string | null {
-  const m = RELAY_GROUP_PROVIDER_RE.exec(providerId);
+function relayGroupOf(app: string, providerId: string): string | null {
+  const m = new RegExp(`^universal-${app}-relay-(.+?)(-k\\d+)?$`).exec(
+    providerId,
+  );
   return m ? m[1] : null;
 }
 
@@ -82,6 +83,29 @@ function AppRoutingCard({ app }: { app: string }) {
   const [ruleDrafts, setRuleDrafts] = useState<Record<string, RuleDraft>>({});
   // §3.7.2 高级区：最多尝试线路数 / 首包超时（应用级代理配置）
   const [appCfg, setAppCfg] = useState<AppProxyConfig | null>(null);
+  // R3：四分区折叠状态本地持久化；reorder=线路排序模式（才显示 ↑↓✕）
+  const [reorder, setReorder] = useState(false);
+  const foldKey = `relaydesk.routingFolded.${app}`;
+  const [folds, setFolds] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(foldKey) ?? "{}");
+    } catch {
+      return {};
+    }
+  });
+  const folded = (key: string) =>
+    folds[key] ??
+    (key.startsWith("lane:") || key === "pools" || key === "advanced");
+  const setFold = (key: string, f: boolean) =>
+    setFolds((m) => {
+      const next = { ...m, [key]: f };
+      try {
+        localStorage.setItem(foldKey, JSON.stringify(next));
+      } catch {
+        /* noop */
+      }
+      return next;
+    });
   // R1：未接管的应用只拉轻量视图（一行说明 + 接管入口），不加载线路/分组
   const loadDetails = (v: RoutingView) => {
     if (v.takenOver === false) {
@@ -248,26 +272,176 @@ function AppRoutingCard({ app }: { app: string }) {
   };
   const restClassLabel = (cls?: string) =>
     cls ? t(`restClass_${cls}`, { defaultValue: cls }) : "";
-  const chipCls = (c: RoutingViewRow) =>
-    `rd-lane-chip${c.restUntilEpoch != null ? " rd-lane-chip--rest" : ""}${
-      c.inFlight ? " rd-lane-chip--serving" : ""
-    }${c.isCurrent ? " rd-lane-chip--current" : ""}`;
-  const chipTitle = (c: RoutingViewRow) => {
-    const parts = [
-      c.restUntilEpoch != null
-        ? t("restUntilLabel", {
+
+  // R3：线路区只渲染真实线路；同一中转站 ≥3 条折叠为一行（排序模式不折叠）
+  type LaneItem = { c: RoutingViewRow; idx: number };
+  const laneItems: LaneItem[] = (view?.candidates ?? [])
+    .map((c, idx) => ({ c, idx }))
+    .filter((x) => !x.c.poolMembers?.length);
+  const laneGroups: {
+    kind: "fold" | "flat";
+    key: string;
+    items: LaneItem[];
+  }[] = [];
+  {
+    const counts = new Map<string, number>();
+    for (const { c } of laneItems) {
+      const g = relayGroupOf(app, c.providerId);
+      if (g) counts.set(g, (counts.get(g) ?? 0) + 1);
+    }
+    const seen = new Set<string>();
+    for (const it of laneItems) {
+      const g = relayGroupOf(app, it.c.providerId);
+      if (g && !reorder && (counts.get(g) ?? 0) >= 3) {
+        if (!seen.has(g)) {
+          seen.add(g);
+          laneGroups.push({
+            kind: "fold",
+            key: g,
+            items: laneItems.filter(
+              (x) => relayGroupOf(app, x.c.providerId) === g,
+            ),
+          });
+        }
+      } else {
+        laneGroups.push({
+          kind: "flat",
+          key: it.c.providerId,
+          items: [it],
+        });
+      }
+    }
+  }
+  const laneRow = (c: RoutingViewRow, idx: number) => (
+    <div key={c.providerId} className="rd-route-live__row">
+      <span className="rd-route-live__row-pos">#{idx + 1}</span>
+      <span className="rd-route-live__row-name">
+        {c.providerName}
+        {c.isCurrent ? ` · ${t("current")}` : ""}
+        {ACCOUNT_LANE_RE.test(c.providerId) && (
+          <span className="rd-route-live__row-group">
+            {t("routingAccountLane")}
+          </span>
+        )}
+        {c.inFlight && (
+          <span className="rd-route-live__row-serving">
+            {t("laneServing", {
+              name: c.inFlightNames?.[0] ?? c.providerName,
+            })}
+          </span>
+        )}
+      </span>
+      {c.restUntilEpoch != null ? (
+        <span className="rd-route-live__row-state rd-route-live__row-state--rest">
+          {t("restUntilLabel", {
             time: fmtClock(c.restUntilEpoch),
             cls: restClassLabel(c.restClass),
-          })
-        : t("laneStateReady"),
-    ];
-    if (c.inFlight) parts.push(t("currentRouteServing"));
-    if (c.firstByteMs != null && !laneDataStale(c))
-      parts.push(t("firstByte", { ms: Math.round(c.firstByteMs) }));
-    if (c.poolMembers?.length)
-      parts.push(c.poolMembers.map((m) => m.name).join(" · "));
-    return parts.join(" · ");
-  };
+          })}
+          {c.probeNextEpoch != null &&
+            ` · ${t("probeHint", { time: fmtClock(c.probeNextEpoch) })}`}
+        </span>
+      ) : (
+        <span className="rd-route-live__row-state">{t("laneStateReady")}</span>
+      )}
+      {c.restUntilEpoch != null && (
+        <button
+          type="button"
+          className="rd-sunk-badge"
+          onClick={() =>
+            void write(() => relayApi.unrestProvider(c.providerId))
+          }
+        >
+          {t("retryNow")}
+        </button>
+      )}
+      {laneDataStale(c) ? (
+        <span className="rd-route-live__row-stat">{t("noRecentData")}</span>
+      ) : (
+        <>
+          <span className="rd-route-live__row-stat">
+            {c.firstByteMs != null
+              ? t("firstByte", { ms: Math.round(c.firstByteMs) })
+              : t("firstByteNone")}
+          </span>
+          {c.slow === true && (
+            <span className="rd-route-live__row-stat rd-route-live__row-stat--bad">
+              {t("laneSlow")}
+            </span>
+          )}
+        </>
+      )}
+      {c.groupRatio != null && (
+        <span className="rd-route-live__row-stat">
+          {t("laneGroupRatio", { r: c.groupRatio })}
+        </span>
+      )}
+      <span className="rd-route-live__row-stat">
+        {t("todayCount", { n: c.todayRequests })}
+      </span>
+      {c.avgLatencyMs != null && (
+        <span className="rd-route-live__row-stat">
+          {t("avgLatency", { ms: c.avgLatencyMs })}
+        </span>
+      )}
+      {c.successRate != null && !laneDataStale(c) && (
+        <span
+          className={`rd-route-live__row-stat${c.successRate < 1 ? " rd-route-live__row-stat--bad" : ""}`}
+        >
+          {`${t("successRate")} ${Math.round(c.successRate * 100)}%`}
+        </span>
+      )}
+      {view?.strategy === "weight" && (
+        <input
+          type="number"
+          className="rd-route-live__row-weight"
+          min={0}
+          max={16}
+          value={c.weight}
+          aria-label={`${c.providerName} ${t("weightEditor")}`}
+          onChange={(e) =>
+            void write(() =>
+              relayApi.setRoutingWeight(
+                c.providerId,
+                Math.max(0, Math.min(16, Math.floor(Number(e.target.value)))),
+              ),
+            )
+          }
+        />
+      )}
+      {reorder && (
+        <span className="rd-route-live__row-mgmt">
+          <button
+            type="button"
+            aria-label={`${c.providerName} ${t("moveUp")}`}
+            disabled={idx === 0}
+            onClick={() => move(idx, -1)}
+          >
+            <ChevronUp size={13} />
+          </button>
+          <button
+            type="button"
+            aria-label={`${c.providerName} ${t("moveDown")}`}
+            disabled={idx === (view?.candidates.length ?? 0) - 1}
+            onClick={() => move(idx, 1)}
+          >
+            <ChevronDown size={13} />
+          </button>
+          <button
+            type="button"
+            aria-label={`${c.providerName} ${t("queueRemove")}`}
+            title={t("queueRemoveHint")}
+            onClick={() =>
+              void write(() =>
+                relayApi.removeFromFailoverQueue(app, c.providerId),
+              )
+            }
+          >
+            <X size={13} />
+          </button>
+        </span>
+      )}
+    </div>
+  );
 
   return (
     <section className="rd-setting-section">
@@ -371,143 +545,209 @@ function AppRoutingCard({ app }: { app: string }) {
                 ? t("routingPaused")
                 : t("routingAutoOff", { lanes: laneCount })}
           </p>
-          {view.failoverEnabled &&
-            (view.candidates.length === 0 ? (
+          <details
+            className="rd-sec"
+            open={!folded("recent")}
+            onToggle={(e) => setFold("recent", !e.currentTarget.open)}
+          >
+            <summary>{t("recentSection")}</summary>
+            {(view.recentRequests?.length ?? 0) === 0 ? (
+              <p className="rd-routing-state">{t("recentEmpty")}</p>
+            ) : (
+              <div className="rd-route-recent">
+                {view.recentRequests!.map((r, i) => {
+                  const key = `${r.providerId}-${r.createdAt}-${i}`;
+                  const open = !!expandedReqs[key];
+                  const target = poolTarget(r.requestModel) ?? r.providerName;
+                  const dur =
+                    r.durationMs != null
+                      ? `${(r.durationMs / 1000).toFixed(1)}s`
+                      : t("noData");
+                  return (
+                    <div key={key}>
+                      <div className="rd-route-recent__row">
+                        <span className="rd-route-recent__time">
+                          {fmtTime(r.createdAt)}
+                        </span>
+                        <span className="rd-route-recent__model">
+                          {r.requestModel ?? "—"}
+                        </span>
+                        <span className="rd-route-recent__arrow">→</span>
+                        <span className="rd-route-recent__lane">
+                          {r.providerName}
+                        </span>
+                        <span
+                          className={`rd-route-recent__status${
+                            r.statusCode >= 400
+                              ? " rd-route-recent__status--bad"
+                              : ""
+                          }`}
+                        >
+                          {r.statusCode}
+                        </span>
+                        <span className="rd-route-recent__dur">{dur}</span>
+                        <button
+                          type="button"
+                          className="rd-route-recent__why-btn"
+                          aria-label={t("routeWhy")}
+                          aria-expanded={open}
+                          onClick={() =>
+                            setExpandedReqs((e) => ({ ...e, [key]: !open }))
+                          }
+                        >
+                          {open ? "▾" : "▸"}
+                        </button>
+                      </div>
+                      {open && (
+                        <div className="rd-route-recent__why">
+                          <p>
+                            {t("whyStepRequest", {
+                              model: r.requestModel ?? "—",
+                              target,
+                            })}
+                          </p>
+                          <p>
+                            {t("whyStepRule", {
+                              text: r.routeWhy ?? t("routeWhyDefault"),
+                            })}
+                          </p>
+                          <p>{t("whyStepLane", { name: r.providerName })}</p>
+                          <p>
+                            {t("whyStepResult", { code: r.statusCode, dur })}
+                            {r.upstreamModel &&
+                              r.upstreamModel !== r.requestModel &&
+                              ` · ${t("whyViaModel", { model: r.upstreamModel })}`}
+                          </p>
+                          {r.errorMessage && <p>{r.errorMessage}</p>}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </details>
+          <details
+            className="rd-sec"
+            open={!folded("lanes")}
+            onToggle={(e) => setFold("lanes", !e.currentTarget.open)}
+          >
+            <summary>
+              <span>{t("lanesSection", { n: laneCount })}</span>
+              <button
+                type="button"
+                className="rd-sec-action"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setReorder((v) => !v);
+                }}
+              >
+                {reorder ? t("reorderDone") : t("reorderLanes")}
+              </button>
+            </summary>
+            {!view.strategyActive && (
+              <span className="rd-route-live__hint">
+                {t("strategyInactiveHint")}
+              </span>
+            )}
+            {view.candidates.length === 0 ? (
               <p className="rd-routing-state">{t("routeLiveEmpty")}</p>
             ) : (
-              <div className="rd-lane-chips" aria-label={t("routingLive")}>
-                {view.candidates.map((c) => (
-                  <span
-                    key={c.providerId}
-                    className={chipCls(c)}
-                    title={chipTitle(c)}
-                  >
-                    {c.providerName}
-                    {c.poolMembers?.length
-                      ? ` · ${t("poolBadge", { n: c.poolMembers.length })}`
-                      : ""}
-                  </span>
-                ))}
-              </div>
-            ))}
-          {(view.recentRequests?.length ?? 0) > 0 && (
-            <div className="rd-route-recent" aria-label={t("recentRequests")}>
-              <span className="rd-route-recent__title">
-                {t("recentRequests")}
-              </span>
-              {view.recentRequests!.map((r, i) => {
-                const key = `${r.providerId}-${r.createdAt}-${i}`;
-                const open = !!expandedReqs[key];
-                const target = poolTarget(r.requestModel) ?? r.providerName;
-                const dur =
-                  r.durationMs != null
-                    ? `${(r.durationMs / 1000).toFixed(1)}s`
-                    : t("noData");
-                return (
-                  <div key={key}>
-                    <div className="rd-route-recent__row">
-                      <span className="rd-route-recent__time">
-                        {fmtTime(r.createdAt)}
-                      </span>
-                      <span
-                        className="rd-route-recent__model"
-                        title={
-                          r.upstreamModel && r.upstreamModel !== r.requestModel
-                            ? t("recentRequestVia", { model: r.upstreamModel })
-                            : undefined
-                        }
-                      >
-                        {r.requestModel ?? "—"}
-                      </span>
-                      <span className="rd-route-recent__arrow">→</span>
-                      <span className="rd-route-recent__lane">
-                        {r.providerName}
-                      </span>
-                      <span
-                        className={`rd-route-recent__status${
-                          r.statusCode >= 400
-                            ? " rd-route-recent__status--bad"
-                            : ""
-                        }`}
-                        title={r.errorMessage ?? undefined}
-                      >
-                        {r.statusCode}
-                      </span>
-                      <span className="rd-route-recent__dur">{dur}</span>
+              <div className="rd-route-live">
+                {laneGroups.map((g) =>
+                  g.kind === "fold" ? (
+                    <div
+                      key={`fold-${g.key}`}
+                      className="rd-route-live__row rd-lane-fold"
+                    >
                       <button
                         type="button"
-                        className="rd-route-recent__why-btn"
-                        aria-label={t("routeWhy")}
-                        aria-expanded={open}
+                        className="rd-lane-fold__head"
+                        aria-expanded={!folded(`lane:${g.key}`)}
                         onClick={() =>
-                          setExpandedReqs((e) => ({ ...e, [key]: !open }))
+                          setFold(`lane:${g.key}`, !folded(`lane:${g.key}`))
                         }
                       >
-                        {open ? "▾" : "▸"}
+                        {t("relayLaneFold", {
+                          name: g.key,
+                          n: g.items.length,
+                          ready: g.items.filter(
+                            (x) => x.c.restUntilEpoch == null,
+                          ).length,
+                          rest: g.items.filter(
+                            (x) => x.c.restUntilEpoch != null,
+                          ).length,
+                        })}
                       </button>
+                      {!folded(`lane:${g.key}`) &&
+                        g.items.map((x) => laneRow(x.c, x.idx))}
                     </div>
-                    {open && (
-                      <div className="rd-route-recent__why">
-                        <p>
-                          {t("whyStepRequest", {
-                            model: r.requestModel ?? "—",
-                            target,
-                          })}
-                        </p>
-                        <p>
-                          {t("whyStepRule", {
-                            text: r.routeWhy ?? t("routeWhyDefault"),
-                          })}
-                        </p>
-                        <p>{t("whyStepLane", { name: r.providerName })}</p>
-                        <p>
-                          {t("whyStepResult", { code: r.statusCode, dur })}
-                          {r.upstreamModel &&
-                            r.upstreamModel !== r.requestModel &&
-                            ` · ${t("whyViaModel", { model: r.upstreamModel })}`}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          <details className="rd-manage">
-            <summary>{t("manageRouting")}</summary>
-            <p className="rd-routing-desc">
-              {t(`routingDesc_${view.strategy}`)}
-            </p>
-            <div className="rd-pool-block">
-              <div className="rd-pool-head">
-                <span className="rd-pool-title">{t("routePools")}</span>
-                <button
-                  type="button"
-                  className="rd-pool-new"
-                  onClick={() =>
-                    void write(async () => {
-                      const p = await relayApi.createRoutePool(
-                        app,
-                        t("newPoolName", { n: pools.length + 1 }),
-                      );
-                      setEditingPools((e) => ({ ...e, [p.id]: true }));
-                    })
-                  }
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  {t("newRoutePool")}
-                </button>
-                {templates.length > 0 && (
-                  <button
-                    type="button"
-                    className="rd-pool-new"
-                    aria-expanded={tplOpen}
-                    onClick={() => setTplOpen((o) => !o)}
-                  >
-                    {t("tplStart")}
-                  </button>
+                  ) : (
+                    laneRow(g.items[0].c, g.items[0].idx)
+                  ),
                 )}
               </div>
+            )}
+            {available.length > 0 && (
+              <select
+                className="rd-select rd-route-live__add"
+                value=""
+                aria-label={t("queueAdd")}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  if (id)
+                    void write(() => relayApi.addToFailoverQueue(app, id));
+                  e.target.value = "";
+                }}
+              >
+                <option value="">{t("queueAdd")}</option>
+                {available.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </details>
+          <details
+            className="rd-sec"
+            open={!folded("pools")}
+            onToggle={(e) => setFold("pools", !e.currentTarget.open)}
+          >
+            <summary>
+              <span>{t("poolsSection", { n: pools.length })}</span>
+              <button
+                type="button"
+                className="rd-sec-action"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void write(async () => {
+                    const p = await relayApi.createRoutePool(
+                      app,
+                      t("newPoolName", { n: pools.length + 1 }),
+                    );
+                    setEditingPools((e) => ({ ...e, [p.id]: true }));
+                    setFold("pools", false);
+                  });
+                }}
+              >
+                {t("newRoutePool")}
+              </button>
+              {templates.length > 0 && (
+                <button
+                  type="button"
+                  className="rd-sec-action"
+                  aria-expanded={tplOpen}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setTplOpen((o) => !o);
+                  }}
+                >
+                  {t("tplStart")}
+                </button>
+              )}
+            </summary>
+            <div className="rd-pool-block">
               {tplOpen && templates.length > 0 && (
                 <div className="rd-tpl-row" aria-label={t("routeTemplates")}>
                   {templates.map((tpl) => {
@@ -644,25 +884,27 @@ function AppRoutingCard({ app }: { app: string }) {
                           {t("poolEdit")}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="rd-pool-del"
-                        aria-label={t("deletePool")}
-                        title={t("deletePool")}
-                        onClick={() => {
-                          if (
-                            !window.confirm(
-                              t("confirmDeletePool", { name: pool.name }),
+                      {editing && (
+                        <button
+                          type="button"
+                          className="rd-pool-del"
+                          aria-label={t("deletePool")}
+                          title={t("deletePool")}
+                          onClick={() => {
+                            if (
+                              !window.confirm(
+                                t("confirmDeletePool", { name: pool.name }),
+                              )
                             )
-                          )
-                            return;
-                          void write(() =>
-                            relayApi.deleteRoutePool(app, pool.id),
-                          );
-                        }}
-                      >
-                        <X size={13} />
-                      </button>
+                              return;
+                            void write(() =>
+                              relayApi.deleteRoutePool(app, pool.id),
+                            );
+                          }}
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
                     </div>
                     {editing && (
                       <div className="rd-pool-modelsrow">
@@ -698,11 +940,6 @@ function AppRoutingCard({ app }: { app: string }) {
                             {ruleCondText(r)} → {ruleTargetText(pool, r)}
                           </span>
                         ))}
-                        {(pool.rules ?? []).length === 0 && (
-                          <span className="rd-pool-ruleline rd-pool-ruleline--dim">
-                            {t("poolNoRules")}
-                          </span>
-                        )}
                       </div>
                     ) : (
                       <>
@@ -1082,338 +1319,121 @@ function AppRoutingCard({ app }: { app: string }) {
                 );
               })}
             </div>
-            {view.candidates.length === 0 ? (
-              <p className="rd-routing-state">{t("routeLiveEmpty")}</p>
-            ) : (
-              <div className="rd-route-live" aria-label={t("routingLive")}>
-                {!view.strategyActive && (
-                  <span className="rd-route-live__hint">
-                    {t("strategyInactiveHint")}
-                  </span>
-                )}
-                {view.candidates.map((c, i) => (
-                  <div key={c.providerId} className="rd-route-live__row">
-                    <span className="rd-route-live__row-pos">#{i + 1}</span>
-                    <span className="rd-route-live__row-name">
-                      {c.providerName}
-                      {c.isCurrent ? ` · ${t("current")}` : ""}
-                      {relayGroupOf(c.providerId) && (
-                        <span
-                          className="rd-route-live__row-group"
-                          title={t("routingGroupLaneHint")}
-                        >
-                          {t("routingGroupLane", {
-                            group: relayGroupOf(c.providerId),
-                          })}
-                        </span>
-                      )}
-                      {ACCOUNT_LANE_RE.test(c.providerId) && (
-                        <span
-                          className="rd-route-live__row-group"
-                          title={t("routingAccountLaneHint")}
-                        >
-                          {t("routingAccountLane")}
-                        </span>
-                      )}
-                      {c.poolMembers && c.poolMembers.length > 0 && (
-                        <span
-                          className="rd-route-live__row-group"
-                          title={
-                            c.poolMembers.map((m) => m.name).join(" · ") +
-                            (c.poolModels?.length
-                              ? `\n${t("poolModels")}: ${c.poolModels.join(", ")}`
-                              : "")
-                          }
-                        >
-                          {t("poolBadge", { n: c.poolMembers.length })}
-                        </span>
-                      )}
-                      {c.inFlight && (
-                        <span className="rd-route-live__row-serving">
-                          {t("laneServing", {
-                            name: c.inFlightNames?.[0] ?? c.providerName,
-                          })}
-                        </span>
-                      )}
-                    </span>
-                    {c.restUntilEpoch != null ? (
-                      <>
-                        <span className="rd-route-live__row-state rd-route-live__row-state--rest">
-                          {t("restUntilLabel", {
-                            time: fmtClock(c.restUntilEpoch),
-                            cls: restClassLabel(c.restClass),
-                          })}
-                          {c.probeNextEpoch != null &&
-                            ` · ${t("probeHint", { time: fmtClock(c.probeNextEpoch) })}`}
-                        </span>
-                        <button
-                          type="button"
-                          className="rd-sunk-badge"
-                          onClick={() =>
-                            void write(() =>
-                              relayApi.unrestProvider(c.providerId),
-                            )
-                          }
-                        >
-                          {t("retryNow")}
-                        </button>
-                      </>
-                    ) : (
-                      <span className="rd-route-live__row-state">
-                        {t("laneStateReady")}
-                      </span>
-                    )}
-                    {laneDataStale(c) ? (
-                      <span className="rd-route-live__row-stat">
-                        {t("noRecentData")}
-                      </span>
-                    ) : (
-                      <>
-                        <span
-                          className="rd-route-live__row-stat"
-                          title={t("firstByteHint")}
-                        >
-                          {c.firstByteMs != null
-                            ? t("firstByte", { ms: Math.round(c.firstByteMs) })
-                            : t("firstByteNone")}
-                        </span>
-                        {c.slow === true && (
-                          <span
-                            className="rd-route-live__row-stat rd-route-live__row-stat--bad"
-                            title={t("laneSlowHint")}
-                          >
-                            {t("laneSlow")}
-                          </span>
-                        )}
-                      </>
-                    )}
-                    {c.groupRatio != null && (
-                      <span
-                        className="rd-route-live__row-stat"
-                        title={t("groupRatioHint")}
-                      >
-                        {t("laneGroupRatio", { r: c.groupRatio })}
-                      </span>
-                    )}
-                    <span className="rd-route-live__row-stat">
-                      {t("todayCount", { n: c.todayRequests })}
-                    </span>
-                    {c.avgLatencyMs != null && (
-                      <span className="rd-route-live__row-stat">
-                        {t("avgLatency", { ms: c.avgLatencyMs })}
-                      </span>
-                    )}
-                    {c.successRate != null && !laneDataStale(c) && (
-                      <span
-                        className={`rd-route-live__row-stat${c.successRate < 1 ? " rd-route-live__row-stat--bad" : ""}`}
-                        title={t("successRateHint")}
-                      >
-                        {`${t("successRate")} ${Math.round(c.successRate * 100)}%`}
-                      </span>
-                    )}
-                    {c.lastUsedAt != null && (
-                      <span
-                        className={`rd-route-live__row-stat rd-route-live__row-last${
-                          c.lastUsedAt === newestUsedAt
-                            ? " rd-route-live__row-last--live"
-                            : ""
-                        }`}
-                        title={t("lastUsedHint")}
-                      >
-                        {c.lastUsedAt === newestUsedAt
-                          ? t("lastUsedLive", { t: fmtTime(c.lastUsedAt) })
-                          : fmtTime(c.lastUsedAt)}
-                      </span>
-                    )}
-                    {view.strategy === "weight" && (
-                      <input
-                        type="number"
-                        className="rd-route-live__row-weight"
-                        min={0}
-                        max={16}
-                        value={c.weight}
-                        aria-label={`${c.providerName} ${t("weightEditor")}`}
-                        onChange={(e) =>
-                          void write(() =>
-                            relayApi.setRoutingWeight(
-                              c.providerId,
-                              Math.max(
-                                0,
-                                Math.min(
-                                  16,
-                                  Math.floor(Number(e.target.value)),
-                                ),
-                              ),
-                            ),
-                          )
-                        }
-                      />
-                    )}
-                    <span className="rd-route-live__row-mgmt">
-                      <button
-                        type="button"
-                        aria-label={`${c.providerName} ${t("moveUp")}`}
-                        disabled={i === 0}
-                        onClick={() => move(i, -1)}
-                      >
-                        <ChevronUp size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`${c.providerName} ${t("moveDown")}`}
-                        disabled={i === view.candidates.length - 1}
-                        onClick={() => move(i, 1)}
-                      >
-                        <ChevronDown size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`${c.providerName} ${t("queueRemove")}`}
-                        title={t("queueRemoveHint")}
-                        onClick={() =>
-                          void write(() =>
-                            relayApi.removeFromFailoverQueue(app, c.providerId),
-                          )
-                        }
-                      >
-                        <X size={13} />
-                      </button>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-            {available.length > 0 && (
+          </details>
+          <details
+            className="rd-sec"
+            open={!folded("advanced")}
+            onToggle={(e) => setFold("advanced", !e.currentTarget.open)}
+          >
+            <summary>{t("advancedSettings")}</summary>
+            <div className="rd-setting-row">
+              <label htmlFor={`rd-strategy-${app}`}>
+                {t("routingStrategy")}
+              </label>
               <select
-                className="rd-select rd-route-live__add"
-                value=""
-                aria-label={t("queueAdd")}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  if (id)
-                    void write(() => relayApi.addToFailoverQueue(app, id));
-                  e.target.value = "";
-                }}
+                id={`rd-strategy-${app}`}
+                className="rd-select"
+                value={view.strategy}
+                onChange={(e) =>
+                  void write(() =>
+                    relayApi.setRoutingStrategy(app, e.target.value),
+                  )
+                }
+                title={t("routingStrategyHint")}
               >
-                <option value="">{t("queueAdd")}</option>
-                {available.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
+                {STRATEGIES.map((s) => (
+                  <option key={s} value={s}>
+                    {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
                   </option>
                 ))}
               </select>
+            </div>
+            <p className="rd-routing-desc">
+              {t(`routingDesc_${view.strategy}`)}
+            </p>
+            {appCfg && (
+              <>
+                <div className="rd-setting-row">
+                  <label
+                    htmlFor={`rd-maxretries-${app}`}
+                    title={t("advMaxRetriesHint")}
+                  >
+                    {t("advMaxRetries")}
+                  </label>
+                  <input
+                    id={`rd-maxretries-${app}`}
+                    type="number"
+                    className="rd-adv-num"
+                    min={0}
+                    max={50}
+                    key={`mr-${appCfg.maxRetries}`}
+                    defaultValue={appCfg.maxRetries}
+                    title={t("advMaxRetriesHint")}
+                    onBlur={(e) => {
+                      const v = Math.max(
+                        0,
+                        Math.min(50, Math.floor(Number(e.target.value) || 0)),
+                      );
+                      if (v !== appCfg.maxRetries)
+                        void write(() =>
+                          relayApi.updateAppProxyConfig({
+                            ...appCfg,
+                            maxRetries: v,
+                          }),
+                        );
+                    }}
+                  />
+                </div>
+                <div className="rd-setting-row">
+                  <label
+                    htmlFor={`rd-fbto-${app}`}
+                    title={t("advFirstByteTimeoutHint")}
+                  >
+                    {t("advFirstByteTimeout")}
+                  </label>
+                  <input
+                    id={`rd-fbto-${app}`}
+                    type="number"
+                    className="rd-adv-num"
+                    min={5}
+                    max={600}
+                    key={`fb-${appCfg.streamingFirstByteTimeout}`}
+                    defaultValue={appCfg.streamingFirstByteTimeout}
+                    title={t("advFirstByteTimeoutHint")}
+                    onBlur={(e) => {
+                      const v = Math.max(
+                        5,
+                        Math.min(600, Math.floor(Number(e.target.value) || 0)),
+                      );
+                      if (v !== appCfg.streamingFirstByteTimeout)
+                        void write(() =>
+                          relayApi.updateAppProxyConfig({
+                            ...appCfg,
+                            streamingFirstByteTimeout: v,
+                          }),
+                        );
+                    }}
+                  />
+                </div>
+              </>
             )}
-            <details className="rd-advanced">
-              <summary>{t("advancedSettings")}</summary>
-              <div className="rd-setting-row">
-                <label htmlFor={`rd-strategy-${app}`}>
-                  {t("routingStrategy")}
-                </label>
-                <select
-                  id={`rd-strategy-${app}`}
-                  className="rd-select"
-                  value={view.strategy}
+            <div className="rd-setting-row">
+              <label
+                className="rd-sink-toggle"
+                title={t("pauseAutoSwitchHint")}
+              >
+                <input
+                  type="checkbox"
+                  checked={!!view.failoverPaused}
                   onChange={(e) =>
                     void write(() =>
-                      relayApi.setRoutingStrategy(app, e.target.value),
+                      relayApi.setFailoverPaused(app, e.target.checked),
                     )
                   }
-                  title={t("routingStrategyHint")}
-                >
-                  {STRATEGIES.map((s) => (
-                    <option key={s} value={s}>
-                      {t(`strategy${s[0].toUpperCase()}${s.slice(1)}`)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {appCfg && (
-                <>
-                  <div className="rd-setting-row">
-                    <label
-                      htmlFor={`rd-maxretries-${app}`}
-                      title={t("advMaxRetriesHint")}
-                    >
-                      {t("advMaxRetries")}
-                    </label>
-                    <input
-                      id={`rd-maxretries-${app}`}
-                      type="number"
-                      className="rd-adv-num"
-                      min={0}
-                      max={50}
-                      key={`mr-${appCfg.maxRetries}`}
-                      defaultValue={appCfg.maxRetries}
-                      title={t("advMaxRetriesHint")}
-                      onBlur={(e) => {
-                        const v = Math.max(
-                          0,
-                          Math.min(50, Math.floor(Number(e.target.value) || 0)),
-                        );
-                        if (v !== appCfg.maxRetries)
-                          void write(() =>
-                            relayApi.updateAppProxyConfig({
-                              ...appCfg,
-                              maxRetries: v,
-                            }),
-                          );
-                      }}
-                    />
-                  </div>
-                  <div className="rd-setting-row">
-                    <label
-                      htmlFor={`rd-fbto-${app}`}
-                      title={t("advFirstByteTimeoutHint")}
-                    >
-                      {t("advFirstByteTimeout")}
-                    </label>
-                    <input
-                      id={`rd-fbto-${app}`}
-                      type="number"
-                      className="rd-adv-num"
-                      min={5}
-                      max={600}
-                      key={`fb-${appCfg.streamingFirstByteTimeout}`}
-                      defaultValue={appCfg.streamingFirstByteTimeout}
-                      title={t("advFirstByteTimeoutHint")}
-                      onBlur={(e) => {
-                        const v = Math.max(
-                          5,
-                          Math.min(
-                            600,
-                            Math.floor(Number(e.target.value) || 0),
-                          ),
-                        );
-                        if (v !== appCfg.streamingFirstByteTimeout)
-                          void write(() =>
-                            relayApi.updateAppProxyConfig({
-                              ...appCfg,
-                              streamingFirstByteTimeout: v,
-                            }),
-                          );
-                      }}
-                    />
-                  </div>
-                </>
-              )}
-              <div className="rd-setting-row">
-                <label
-                  className="rd-sink-toggle"
-                  title={t("pauseAutoSwitchHint")}
-                >
-                  <input
-                    type="checkbox"
-                    checked={!!view.failoverPaused}
-                    onChange={(e) =>
-                      void write(() =>
-                        relayApi.setFailoverPaused(app, e.target.checked),
-                      )
-                    }
-                  />
-                  {t("pauseAutoSwitch")}
-                </label>
-              </div>
-            </details>
+                />
+                {t("pauseAutoSwitch")}
+              </label>
+            </div>
           </details>
         </>
       )}
