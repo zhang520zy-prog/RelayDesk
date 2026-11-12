@@ -610,6 +610,13 @@ impl Database {
                         Self::migrate_v22_to_v23(conn)?;
                         Self::set_user_version(conn, 23)?;
                     }
+                    23 => {
+                        log::debug!(
+                            "迁移数据库从 v23 到 v24（自动组派生化：删 poolAuto 行、分组出队）"
+                        );
+                        Self::migrate_v23_to_v24(conn)?;
+                        Self::set_user_version(conn, 24)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1778,6 +1785,35 @@ impl Database {
         }
         if Self::table_exists(conn, "proxy_attempt_logs")? {
             Self::add_column_if_missing(conn, "proxy_attempt_logs", "reasoning_effort", "TEXT")?;
+        }
+        Ok(())
+    }
+
+    /// v23 -> v24：R2 自动组派生化——
+    /// - 删掉仍带 poolAuto 标记的分组行（自动组不再入库）；
+    /// - 全部分组移出故障转移队列（R2 req7：分组没有"加入队列"概念，
+    ///   命中与否只看模型匹配，队列只剩真实线路）。
+    /// 用户改过的、已清掉标记的分组保留为用户分组。
+    fn migrate_v23_to_v24(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "providers")? {
+            return Ok(());
+        }
+        conn.execute(
+            "DELETE FROM providers
+             WHERE json_valid(settings_config)
+               AND json_extract(settings_config, '$.poolAuto') IS NOT NULL",
+            [],
+        )
+        .map_err(|e| AppError::Database(format!("v24 迁移（删除自动组）失败: {e}")))?;
+        if Self::has_column(conn, "providers", "in_failover_queue")? {
+            conn.execute(
+                "UPDATE providers SET in_failover_queue = 0
+                 WHERE in_failover_queue = 1
+                   AND json_valid(meta)
+                   AND json_extract(meta, '$.providerType') = 'route_pool'",
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("v24 迁移（分组出队）失败: {e}")))?;
         }
         Ok(())
     }
@@ -4103,33 +4139,61 @@ mod tests {
         )?);
         Ok(())
     }
-    /// U1：v21→v22 迁移把队列里的自动组移出，用户分组与线路不动。
+    /// R2：v24 迁移删除带 poolAuto 标记的分组行、全部分组移出队列；
+    /// 用户自建分组保留为用户分组（行在、出队），真实线路不动。
     #[test]
-    fn migration_dequeues_auto_groups_only() -> Result<(), AppError> {
+    fn migration_drops_stored_auto_groups() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
         Database::create_tables_on_conn(&conn)?;
-        for (id, cfg) in [
-            ("lane-a", "{}"),
-            ("auto-pool", r#"{"poolAuto":"gpt-6-sol","poolMembers":[]}"#),
-            ("user-pool", r#"{"poolMembers":[]}"#),
-        ] {
+        // (id, settings_config, meta, in_queue)
+        let rows: [(&str, &str, &str, i64); 4] = [
+            ("lane-a", "{}", "{}", 1),
+            (
+                "auto-pool",
+                r#"{"poolAuto":"gpt-6-sol","poolMembers":[]}"#,
+                r#"{"providerType":"route_pool"}"#,
+                1,
+            ),
+            (
+                "user-pool",
+                r#"{"poolMembers":[]}"#,
+                r#"{"providerType":"route_pool"}"#,
+                1,
+            ),
+            // 被用户改过、已清掉标记的"原自动组" → 视为用户分组保留
+            (
+                "edited-pool",
+                r#"{"poolMembers":[]}"#,
+                r#"{"providerType":"route_pool"}"#,
+                0,
+            ),
+        ];
+        for (id, cfg, meta, inq) in rows {
             conn.execute(
-                "INSERT INTO providers (id, app_type, name, settings_config, in_failover_queue)
-                 VALUES (?1, 'codex', ?1, ?2, 1)",
-                rusqlite::params![id, cfg],
+                "INSERT INTO providers (id, app_type, name, settings_config, meta, in_failover_queue)
+                 VALUES (?1, 'codex', ?1, ?2, ?3, ?4)",
+                rusqlite::params![id, cfg, meta, inq],
             )?;
         }
-        Database::set_user_version(&conn, 21)?;
+        Database::set_user_version(&conn, 23)?;
 
         Database::apply_schema_migrations_on_conn(&conn)?;
 
         assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
-        let mut stmt =
-            conn.prepare("SELECT id FROM providers WHERE in_failover_queue = 1 ORDER BY id")?;
-        let queued: Vec<String> = stmt
-            .query_map([], |row| row.get(0))?
+        // auto-pool 行已删除；edited/user 分组保留但全部出队；线路不动
+        let mut stmt = conn.prepare("SELECT id, in_failover_queue FROM providers ORDER BY id")?;
+        let rows: Vec<(String, i64)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(queued, ["lane-a", "user-pool"]);
+        assert_eq!(
+            rows,
+            vec![
+                ("edited-pool".to_string(), 0),
+                ("lane-a".to_string(), 1),
+                ("user-pool".to_string(), 0),
+            ],
+            "自动组被删、用户分组保留出队、线路保持入队"
+        );
         Ok(())
     }
 

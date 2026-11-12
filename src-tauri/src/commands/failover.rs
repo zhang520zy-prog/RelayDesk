@@ -348,6 +348,17 @@ pub async fn add_to_failover_queue(
 ) -> Result<(), String> {
     require_failover_app(&app_type)?;
     require_failover_provider(&state.db, &app_type, &provider_id)?;
+    // R2 req7：分组没有"加入队列"概念——是否生效只看模型匹配，
+    // 队列只剩真实线路（DAO 保持宽容，存量/测试路径可写）。
+    let is_pool = state
+        .db
+        .get_provider_by_id(&provider_id, &app_type)
+        .ok()
+        .flatten()
+        .is_some_and(|p| p.is_route_pool());
+    if is_pool {
+        return Err("路由分组不进队列——按模型名匹配生效".to_string());
+    }
     state
         .db
         .add_to_failover_queue(&app_type, &provider_id)
@@ -1215,40 +1226,45 @@ pub async fn delete_route_pool(
 // §3.5 T3：一键模板与自动成组
 // ============================================================================
 
-const AUTO_GROUPS_SETTING: &str = "route_auto_groups";
-
-/// "自动创建路由组"开关（M2 默认开）：按应用存 settings 表。
-fn auto_groups_enabled(db: &crate::database::Database, app_type: &str) -> bool {
-    db.get_setting(&format!("{AUTO_GROUPS_SETTING}:{app_type}"))
-        .ok()
-        .flatten()
-        .map(|v| v != "0")
-        .unwrap_or(true)
-}
-
-/// 线路模型目录采集：中转站分组模型（失败降级为空——未登录/网络抖动
-/// 不阻塞模板预览）+ modelCatalog 线路。
-/// 返回 (catalogs, catalog_complete)：catalog_complete=false 表示中转站
-/// 目录拉取失败且队列确有中继线路——自动组同步据此跳过 reconcile，
-/// 残缺目录不得触发建/改/删（session_refresh_pending 期间曾整批误删）。
+/// 线路模型目录采集：中转站分组模型 + modelCatalog 线路。
+/// 拉取成功即写入 last-good 缓存（R2：选路层只读缓存，绝不做实时拉取）；
+/// 拉取失败回退缓存目录。返回 (catalogs, catalog_complete)：
+/// catalog_complete=false 表示拉取失败、无可用缓存、且队列确有中继线路
+/// ——残缺目录不得触发任何清理动作（session_refresh_pending 期间曾
+/// 整批误删自动组；R2 后自动组派生化，此标志留给模板/界面提示用）。
 async fn lane_catalogs(
     state: &AppState,
     app_type: &str,
 ) -> Result<(Vec<crate::services::route_templates::LaneCatalog>, bool), String> {
     let relay_result = crate::relay::RelayService::models(state).await;
     let relay_ok = relay_result.is_ok();
-    let relay_groups = relay_result.unwrap_or_else(|e| {
-        log::warn!("[route-templates] 中转站模型目录不可用，降级为非中继线路: {e}");
-        Vec::new()
-    });
+    let relay_groups = match relay_result {
+        Ok(groups) => {
+            crate::services::route_templates::cache_relay_groups(&state.db, &groups);
+            groups
+        }
+        Err(e) => {
+            let cached = crate::services::route_templates::cached_relay_groups(&state.db);
+            log::warn!(
+                "[route-templates] 中转站模型目录不可用，回退 last-good 缓存\
+                 （{} 个分组）: {e}",
+                cached.len()
+            );
+            cached
+        }
+    };
     let catalogs =
         crate::services::route_templates::collect_lane_catalogs(&state.db, app_type, &relay_groups)
             .map_err(|e| e.to_string())?;
-    // 完整性只在队列含中转线路时才依赖拉取结果——纯非中继队列不受失败影响
+    // 完整性只在队列含中转线路时才依赖拉取结果——纯非中继队列不受失败影响；
+    // 有 last-good 缓存时目录可信（沿用上次成功数据）。
     let uses_relay = catalogs
         .iter()
         .any(|c| crate::services::route_templates::relay_group_of(app_type, &c.lane_id).is_some());
-    Ok((catalogs, relay_ok || !uses_relay))
+    Ok((
+        catalogs,
+        relay_ok || !uses_relay || !relay_groups.is_empty(),
+    ))
 }
 
 /// §3.5 三张模板卡片：预览/成员/规则/置灰原因。
@@ -1336,83 +1352,9 @@ pub async fn list_lane_models(
         .collect())
 }
 
-/// §3.5 M2：同步自动组 rd/auto/<model>（路由页加载时调用）。
-/// 开关关闭时清掉全部自动组并返回。
-#[tauri::command]
-pub async fn sync_auto_groups(
-    state: tauri::State<'_, AppState>,
-    app_type: String,
-) -> Result<serde_json::Value, String> {
-    require_failover_app(&app_type)?;
-    if !auto_groups_enabled(&state.db, &app_type) {
-        // 关闭：删掉仍是自动标记的分组
-        let all = state
-            .db
-            .get_all_providers(&app_type)
-            .map_err(|e| e.to_string())?;
-        for pool in all.values().filter(|p| p.is_route_pool()) {
-            if pool
-                .settings_config
-                .get(crate::services::route_templates::POOL_AUTO_KEY)
-                .is_some()
-            {
-                crate::services::route_pool::delete_route_pool(&state.db, &app_type, &pool.id)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        return Ok(serde_json::json!({"created": [], "updated": [], "removed": []}));
-    }
-    let (catalogs, catalog_complete) = lane_catalogs(&state, &app_type).await?;
-    if !catalog_complete {
-        log::warn!("[route-templates] 中转站目录不完整，跳过自动组同步（保留现状）");
-    }
-    let (created, updated, removed) = crate::services::route_templates::reconcile_auto_groups(
-        &state.db,
-        &app_type,
-        &catalogs,
-        catalog_complete,
-    )
-    .map_err(|e| e.to_string())?;
-    if !catalog_complete {
-        return Ok(serde_json::json!({
-            "created": created,
-            "updated": updated,
-            "removed": removed,
-            "catalogDegraded": true,
-        }));
-    }
-    Ok(serde_json::json!({
-        "created": created,
-        "updated": updated,
-        "removed": removed,
-    }))
-}
-
-/// "自动创建路由组"开关读写（M2 默认开）。
-#[tauri::command]
-pub async fn get_auto_groups_enabled(
-    state: tauri::State<'_, AppState>,
-    app_type: String,
-) -> Result<bool, String> {
-    require_failover_app(&app_type)?;
-    Ok(auto_groups_enabled(&state.db, &app_type))
-}
-
-#[tauri::command]
-pub async fn set_auto_groups_enabled(
-    state: tauri::State<'_, AppState>,
-    app_type: String,
-    enabled: bool,
-) -> Result<(), String> {
-    require_failover_app(&app_type)?;
-    state
-        .db
-        .set_setting(
-            &format!("{AUTO_GROUPS_SETTING}:{app_type}"),
-            if enabled { "1" } else { "0" },
-        )
-        .map_err(|e| e.to_string())
-}
+// R2：自动组改为请求时派生——sync_auto_groups / get|set_auto_groups_enabled
+// 命令与「自动创建路由组」开关均已移除（rd/auto/<model> 旧别名仍按裸模型
+// 处理，见 provider_router）。
 
 /// 把中转站分组物化为该端线路并加入路由分组（幂等：已物化只同步；
 /// 不切当前供应商、不写 live config）

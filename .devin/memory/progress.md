@@ -819,3 +819,11 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 决策与理由：`db.failover_active(app)` = `proxy_takeover_enabled && !failover_paused && enabled_lanes≥2`；`enabled_lanes` 把队列里分组格展开为成员数（与 effective_lanes 同口径）。plan() 三分支：不可转移 current→无条件单路由；active→队列展开；单线路→走队列那一条（尊重分组模型过滤）；其余→current。「新线路自动入队」门槛=proxy_takeover_enabled（入队是凑数机制本身，不能依赖派生计数）。暂停走 settings 键 `failover_paused:{app}`（新键默认 false，不复用旧列防反转语义）
 - 验证：provider_router 65/65 + 新 4 测试（auto_on_2lanes/auto_off_1lane/never_takes_over/pause_freezes）；lib 3179/3179；vitest 246/246（routingPage 23 个按 R1 重写：no_enable_strip/untaken_one_liner/takeover_entry/pause_checkbox/paused_status/auto_off_notice）；tsc+prettier 净；clippy lib 12=基线
 - 待办：commit R1（单独提交）→ R2 模型自动匹配（裸模型→用户分组→派生自动组；sameModel 归一；自动组不入库+v24 迁移删 poolAuto；rd/auto/旧别名兼容；模型列表去重）→ R3 路由页四折叠分区重做
+
+## 2026-11-13 03:35 — R2 模型自动匹配 + 自动组派生化（简报第 2 项）
+- 目标：裸模型名→先用户分组后派生组；sameModel 归一；自动组不入库；rd/auto/ 旧别名等价裸模型；模型列表无 rd/auto 且去重；分组无队列概念；目录失败用 last-good 缓存
+- 决策与理由：plan() 在 taken_over && !paused 下先 find_pool_for_model（成员 model 戳归一命中，或无戳+线路目录提供；组名序取靠前）→命中整组 RouteSlot::Pool；否则 enabled≥2 时 offered lanes→派生 Pool 格；rd/auto/X 先按全名找用户组再剥 auto/ 当裸模型（eff_req 覆写 request_model 贯通模型过滤/休息键）。offered_model_ids = 中继组目录(读 relay_models_cache settings 键) ∪ modelCatalog ∪ settings.model ∪ env.*MODEL ∪ codex_upstream；空目录=不提供（严格）。lane_catalogs 成功写缓存、失败读缓存，catalog_complete = 缓存非空亦算完整。forwarder 在 rd/ 改写块前剥 rd/auto/ → 实发裸模型
+- 落点：v24 迁移删 poolAuto 行+全部分组出队（json_valid 守卫）；update_route_pool 去入队逻辑；命令层 add_to_failover_queue 拒分组（DAO 保持宽容，存量/测试可写）；空队列自动入队过滤 is_route_pool；tray current=pool 时跳过入队；sync_auto_groups/get|set_auto_groups_enabled 三命令删除+前端删开关
+- 已确认事实：RelayService::models 无缓存每请求走实时 API（不能用于选路）；meta.providerType=route_pool 在 meta JSON 列
+- 验证：lib 3182/3182（新 6 测试：bare 模型两线路命中/用户组优先写 why/rd_auto 同候选/不落库/缓存驱动/迁移删自动组）；集成 12 目标绿；vitest 246/246；tsc+prettier+fmt 净；clippy lib 12=基线
+- 待办：commit R2 → R3 路由页四折叠分区重做 → R4 Jev（已排进同简报）

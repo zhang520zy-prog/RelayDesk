@@ -484,15 +484,11 @@ pub fn update_route_pool(
         pool.settings_config["poolRules"] = json!(sanitize_rules(rules));
     }
     // §3.5 T3：用户改过就变成普通组——update_route_pool 是用户编辑
-    // 路径（reconcile 走 save_provider 直写不过这里），清掉自动标记
+    // 路径，清掉自动标记
     crate::services::route_templates::clear_auto_flag(&mut pool.settings_config);
     db.save_provider(app_type, &pool)?;
-
-    // 有成员即入队：分组加了人却不入队=保存了个寂寞，用户无法感知生效。
-    // add_to_failover_queue 幂等（已在队列的只置标志位）。
-    if !pool_member_ids(&pool).is_empty() && !pool.in_failover_queue {
-        db.add_to_failover_queue(app_type, &pool.id)?;
-    }
+    // R2 req7：分组没有"加入队列"概念——启用即按模型匹配生效，
+    // 队列只剩真实线路。
     Ok(pool)
 }
 

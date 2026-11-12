@@ -595,9 +595,12 @@ fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), A
                     "Codex Official 账号卡不支持自动故障转移".to_string(),
                 ));
             }
-            app_state
-                .db
-                .add_to_failover_queue(app_type_str, &current_id)?;
+            // R2：分组不入队——逻辑当前指向分组行时跳过入队，仅过滤保留
+            if !current.is_route_pool() {
+                app_state
+                    .db
+                    .add_to_failover_queue(app_type_str, &current_id)?;
+            }
             queue = app_state
                 .db
                 .get_failover_queue(app_type_str)?

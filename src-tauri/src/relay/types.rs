@@ -203,7 +203,7 @@ pub struct RelayGroup {
 }
 
 /// 分组下的模型列表
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayGroupModels {
     pub group: String,
@@ -213,7 +213,7 @@ pub struct RelayGroupModels {
 }
 
 /// 模型信息（合并 /api/models 与 /api/pricing）
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayModelInfo {
     pub id: String,

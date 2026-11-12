@@ -2146,6 +2146,21 @@ impl RequestForwarder {
             mapped_body
         };
 
+        // R2 旧别名 `rd/auto/<model>` ≡ 裸模型 `<model>`（自动组已派生
+        // 化，别名永久可用）：先还原为真模型，再走下方分组别名改写。
+        if let Some(stripped) = request_body
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .and_then(|m| m.strip_prefix("rd/auto/"))
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+        {
+            log::info!("[{}] rd/auto 别名还原: → {stripped}", app_type.as_str());
+            request_body["model"] = Value::String(stripped);
+        }
+
         // `rd/<分组名>` 是 RelayDesk 内部路由别名：选路层用它点名分组，
         // 但上游网关不认识这个名字。原生 Responses 透传路径不做任何模型
         // 改写（chat/anthropic 转换路径已由 apply_codex_upstream_model 覆

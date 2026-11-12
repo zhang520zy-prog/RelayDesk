@@ -70,9 +70,8 @@ function AppRoutingCard({ app }: { app: string }) {
     { id: string; name: string; isPool: boolean }[]
   >([]);
   const [relayGroups, setRelayGroups] = useState<RelayGroup[]>([]);
-  // §3.5 T3 一键模板卡片 + 自动成组开关（默认开）；§3.7.3 卡片收进"从模板开始"
+  // §3.5 T3 一键模板卡片；§3.7.3 卡片收进"从模板开始"
   const [templates, setTemplates] = useState<RouteTemplateSpec[]>([]);
-  const [autoGroupsOn, setAutoGroupsOn] = useState(true);
   const [tplOpen, setTplOpen] = useState(false);
   // 分组卡两态：editingPools[id]=true 时显示改名/策略/成员编辑控件，否则纯展示
   const [editingPools, setEditingPools] = useState<Record<string, boolean>>({});
@@ -93,11 +92,8 @@ function AppRoutingCard({ app }: { app: string }) {
       .getAvailableProvidersForFailover(app)
       .then(setAvailable)
       .catch(() => {});
-    // §3.5 M2：路由页加载即对账自动组，再拉分组列表拿到最新状态
     relayApi
-      .syncAutoGroups(app)
-      .catch(() => {})
-      .then(() => relayApi.listRoutePools(app))
+      .listRoutePools(app)
       .then(setPools)
       .catch(() => {});
     relayApi
@@ -113,10 +109,6 @@ function AppRoutingCard({ app }: { app: string }) {
       .listRouteTemplates(app)
       .then(setTemplates)
       .catch(() => setTemplates([]));
-    relayApi
-      .getAutoGroupsEnabled(app)
-      .then(setAutoGroupsOn)
-      .catch(() => {});
     relayApi
       .listLaneModels(app)
       .then((rows) =>
@@ -489,11 +481,6 @@ function AppRoutingCard({ app }: { app: string }) {
             <div className="rd-pool-block">
               <div className="rd-pool-head">
                 <span className="rd-pool-title">{t("routePools")}</span>
-                {!view.failoverEnabled && pools.length > 0 && (
-                  <span className="rd-pool-offhint">
-                    {t("poolFailoverOffHint")}
-                  </span>
-                )}
                 <button
                   type="button"
                   className="rd-pool-new"
@@ -605,19 +592,7 @@ function AppRoutingCard({ app }: { app: string }) {
                           }}
                         />
                       ) : (
-                        <span className="rd-pool-nameview">
-                          {pool.auto && pool.name.startsWith("auto/")
-                            ? `rd/${pool.name}`
-                            : pool.name}
-                          {pool.auto && (
-                            <span
-                              className="rd-pool-auto"
-                              title={t("autoGroupsToggleHint")}
-                            >
-                              {t("poolAutoBadge")}
-                            </span>
-                          )}
-                        </span>
+                        <span className="rd-pool-nameview">{pool.name}</span>
                       )}
                       {editing && (
                         <select
@@ -647,21 +622,6 @@ function AppRoutingCard({ app }: { app: string }) {
                         >
                           {t("poolModels")} {pool.models.join(", ")}
                         </span>
-                      )}
-                      {pool.inQueue ? (
-                        <span className="rd-pool-inq">{t("poolInQueue")}</span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="rd-pool-inq-btn"
-                          onClick={() =>
-                            void write(() =>
-                              relayApi.addToFailoverQueue(app, pool.id),
-                            )
-                          }
-                        >
-                          {t("enqueuePool")}
-                        </button>
                       )}
                       {editing ? (
                         <button
@@ -1451,27 +1411,6 @@ function AppRoutingCard({ app }: { app: string }) {
                     }
                   />
                   {t("pauseAutoSwitch")}
-                </label>
-              </div>
-              <div className="rd-setting-row">
-                <label
-                  className="rd-sink-toggle"
-                  title={t("autoGroupsToggleHint")}
-                >
-                  <input
-                    type="checkbox"
-                    checked={autoGroupsOn}
-                    onChange={(e) =>
-                      void write(async () => {
-                        await relayApi.setAutoGroupsEnabled(
-                          app,
-                          e.target.checked,
-                        );
-                        await relayApi.syncAutoGroups(app);
-                      })
-                    }
-                  />
-                  {t("autoGroupsToggle")}
                 </label>
               </div>
             </details>

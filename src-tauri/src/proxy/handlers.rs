@@ -127,15 +127,19 @@ fn inject_route_pool_aliases(catalog: &mut Value, db: &Database, app_type: &str)
         .map(|providers| {
             providers
                 .values()
-                .filter(|provider| provider.is_route_pool())
+                .filter(|provider| {
+                    provider.is_route_pool()
+                        && !crate::services::route_templates::is_auto_pool(provider)
+                        && !provider
+                            .name
+                            .trim()
+                            .starts_with(crate::services::route_templates::AUTO_NAME_PREFIX)
+                })
                 .map(|provider| provider.name.trim().to_string())
                 .filter(|name| !name.is_empty())
                 .collect()
         })
         .unwrap_or_default();
-    if pool_names.is_empty() {
-        return;
-    }
 
     if !catalog.get("models").is_some_and(|m| m.is_array()) {
         catalog["models"] = json!([]);
@@ -143,6 +147,26 @@ fn inject_route_pool_aliases(catalog: &mut Value, db: &Database, app_type: &str)
     let models = catalog["models"]
         .as_array_mut()
         .expect("models is an array after normalization");
+
+    // R2：同一模型只列一次——不同写法（厂商前缀/分隔符/快照日期）
+    // 归一为同一键，首个条目胜出。
+    {
+        let mut seen = std::collections::HashSet::new();
+        models.retain(|m| {
+            let slug = m
+                .get("slug")
+                .or_else(|| m.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if slug.is_empty() {
+                return true;
+            }
+            seen.insert(crate::services::model_norm::normalize_model(slug))
+        });
+    }
+    if pool_names.is_empty() {
+        return;
+    }
     let template = models.first().cloned().unwrap_or_else(|| {
         json!({
             "slug": "",
@@ -3799,5 +3823,46 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         super::inject_route_pool_aliases(&mut catalog, &db, "codex");
         let models = catalog["models"].as_array().expect("models array");
         assert_eq!(models.len(), 2, "重复注入不能制造重复条目");
+    }
+
+    /// R2 req6：模型列表没有 rd/auto/ 条目；同一模型归一去重只列一次；
+    /// 用户分组仍以 rd/<组名> 注入。存量 poolAuto 行（未及迁移的）
+    /// 防御性跳过。
+    #[test]
+    fn codex_catalog_has_no_rd_auto_entries() {
+        let db = crate::database::Database::memory().expect("init db");
+        crate::services::route_pool::create_route_pool(&db, "codex", "难题组")
+            .expect("create pool");
+        // 防御：手工造一条带 poolAuto 标记的存量自动组
+        let mut auto = crate::services::route_pool::create_route_pool(&db, "codex", "auto/m")
+            .expect("create auto pool");
+        auto.settings_config["poolAuto"] = serde_json::json!("m");
+        db.save_provider("codex", &auto).expect("save auto pool");
+
+        let mut catalog = serde_json::json!({
+            "models": [
+                {"slug": "gpt-6-astra"},
+                {"slug": "openai/gpt-6.astra"},   // 归一同名 → 去重
+                {"slug": "GPT-6 Astra"},           // 大小写/空格写法 → 去重
+                {"slug": "gpt-6-mini"}
+            ]
+        });
+        super::inject_route_pool_aliases(&mut catalog, &db, "codex");
+
+        let slugs: Vec<&str> = catalog["models"]
+            .as_array()
+            .expect("models array")
+            .iter()
+            .filter_map(|m| m.get("slug").and_then(|v| v.as_str()))
+            .collect();
+        assert!(
+            !slugs.iter().any(|s| s.starts_with("rd/auto")),
+            "rd/auto 不得出现在模型列表: {slugs:?}"
+        );
+        assert_eq!(
+            slugs,
+            vec!["gpt-6-astra", "gpt-6-mini", "rd/难题组"],
+            "归一去重 + 仅用户组注入"
+        );
     }
 }

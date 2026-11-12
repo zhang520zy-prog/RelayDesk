@@ -673,20 +673,8 @@ export const relayApi = {
     return await invoke("apply_route_template", { appType, kind });
   },
 
-  /** §3.5 M2 同步自动组 rd/auto/<model>；开关关闭时清理全部自动组 */
-  async syncAutoGroups(
-    appType: string,
-  ): Promise<{ created: string[]; updated: string[]; removed: string[] }> {
-    return await invoke("sync_auto_groups", { appType });
-  },
-
-  async getAutoGroupsEnabled(appType: string): Promise<boolean> {
-    return await invoke("get_auto_groups_enabled", { appType });
-  },
-
-  async setAutoGroupsEnabled(appType: string, enabled: boolean): Promise<void> {
-    return await invoke("set_auto_groups_enabled", { appType, enabled });
-  },
+  // R2：自动组改为请求时派生——sync_auto_groups / auto_groups_enabled
+  // 命令与「自动创建路由组」开关均已移除。
 
   /** PII 脱敏：off(默认) / mask / warn / block */
   async getPiiMode(): Promise<string> {

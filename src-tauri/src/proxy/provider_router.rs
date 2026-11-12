@@ -118,7 +118,10 @@ pub(crate) fn seed_queue_if_empty(
 
     let mut providers: Vec<_> = all_providers
         .values()
-        .filter(|provider| provider_supports_failover(app_type, provider))
+        .filter(|provider| {
+            // R2：队列只剩真实线路——分组不入队（按模型匹配生效）
+            !provider.is_route_pool() && provider_supports_failover(app_type, provider)
+        })
         .collect();
     providers.sort_by_key(|p| (p.sort_index.unwrap_or(usize::MAX), p.id.clone()));
     let mut candidates: Vec<String> = providers.into_iter().map(|p| p.id.clone()).collect();
@@ -299,6 +302,9 @@ impl ProviderRouter {
         let mut route_why: Option<String> = None;
         // U12：被排除的线路/分组及原因（写进决策记录）
         let mut excluded: Vec<String> = Vec::new();
+        // R2：rd/auto/<model> 旧别名 ≡ 裸模型 <model>（自动组已派生化，
+        // 别名永久可用）；先按全名找用户分组，找不到按裸模型走选路。
+        let mut effective_model = request_model;
         // ---- resolve_entry: rd/<别名> 直通分组（大小写不敏感名或 id），
         // 跳过模型模式过滤；找不到或成员全熔断时如实报错。
         if let Some(alias) = request_model
@@ -315,41 +321,65 @@ impl ProviderRouter {
                         || provider.name.trim().to_lowercase() == alias_lower
                         || provider.id == alias)
             });
-            let Some(pool) = pool else {
-                log::warn!("[{app_type}] rd/ 别名 {alias:?} 未匹配到任何路由分组");
-                return Err(AppError::NoProvidersConfigured);
-            };
-            let members = self
-                .expand_pool(
-                    app_type,
-                    pool,
-                    &all_providers,
-                    None,
-                    &mut std::collections::HashSet::new(),
-                    &mut total_providers,
-                    &mut circuit_open_count,
-                    req,
-                    &mut route_why,
-                    &mut excluded,
-                )
-                .await;
-            if members.is_empty() {
-                if total_providers > 0 && circuit_open_count == total_providers {
+            if let Some(pool) = pool {
+                let members = self
+                    .expand_pool(
+                        app_type,
+                        pool,
+                        &all_providers,
+                        None,
+                        &mut std::collections::HashSet::new(),
+                        &mut total_providers,
+                        &mut circuit_open_count,
+                        req,
+                        &mut route_why,
+                        &mut excluded,
+                    )
+                    .await;
+                if members.is_empty() {
+                    if total_providers > 0 && circuit_open_count == total_providers {
+                        log::warn!(
+                            "[{app_type}] rd/ 别名 {alias:?} 分组 {} 成员全部熔断",
+                            pool.id
+                        );
+                        return Err(AppError::AllProvidersCircuitOpen);
+                    }
                     log::warn!(
-                        "[{app_type}] rd/ 别名 {alias:?} 分组 {} 成员全部熔断",
+                        "[{app_type}] rd/ 别名 {alias:?} 分组 {} 无可用成员",
                         pool.id
                     );
-                    return Err(AppError::AllProvidersCircuitOpen);
+                    return Err(AppError::NoProvidersConfigured);
                 }
-                log::warn!(
-                    "[{app_type}] rd/ 别名 {alias:?} 分组 {} 无可用成员",
-                    pool.id
-                );
+                slots.push(RouteSlot::Pool(members));
+                return self.finish_plan(req, slots, route_why, excluded).await;
+            }
+            if let Some(auto) = alias
+                .strip_prefix(crate::services::route_templates::AUTO_NAME_PREFIX)
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+            {
+                // rd/auto/<model>：按裸模型 <model> 继续走下方管线
+                effective_model = Some(auto);
+            } else {
+                log::warn!("[{app_type}] rd/ 别名 {alias:?} 未匹配到任何路由分组");
                 return Err(AppError::NoProvidersConfigured);
             }
-            slots.push(RouteSlot::Pool(members));
-            return self.finish_plan(req, slots, route_why, excluded).await;
         }
+        // 裸模型等价视图：rd/auto/X 之后全管线按 X 评估（模型过滤/休息键/规则）
+        let eff_req;
+        let req = if effective_model != request_model {
+            eff_req = RouteRequest {
+                app_type,
+                session_key: req.session_key,
+                request_model: effective_model,
+                conv_key: req.conv_key.clone(),
+                within_turn: req.within_turn,
+                body: req.body,
+            };
+            &eff_req
+        } else {
+            req
+        };
 
         let current_id = AppType::from_str(app_type)
             .ok()
@@ -382,31 +412,29 @@ impl ProviderRouter {
             // for another card.
             total_providers = 1;
             slots.push(RouteSlot::Lane(current_provider.expect("checked above")));
-        } else if auto_failover_enabled {
-            // 故障转移开启：队列格按序展开（Lane 格 / Pool 格）
+        } else if taken_over && !failover_paused {
+            // R2（对齐 magpie GroupFor）：已接管+未暂停时，裸模型名先找用户
+            // 分组（成员指定模型归一命中，或未指定且线路目录提供），命中即
+            // 整组接管该请求；其次用派生自动组（所有提供该模型的启用线路，
+            // 按队列序）；都没有再走队列/单线路径。
             let all_providers = self.db.get_all_providers(app_type)?;
-
-            // 使用 DAO 返回的排序结果，确保和前端展示一致
-            let ordered_ids: Vec<String> = self
-                .db
-                .get_failover_queue(app_type)?
-                .into_iter()
-                .map(|item| item.provider_id)
-                .collect();
-
-            let mut selected_ids = std::collections::HashSet::new();
-            for provider_id in ordered_ids {
-                let Some(provider) = all_providers.get(&provider_id).cloned() else {
-                    continue;
-                };
-                if provider.is_route_pool() {
+            let mut matched = false;
+            if let Some(model) = req.request_model {
+                let relay_groups = crate::services::route_templates::cached_relay_groups(&self.db);
+                let relay_map: std::collections::HashMap<String, &crate::relay::RelayGroupModels> =
+                    relay_groups.iter().map(|g| (g.group.clone(), g)).collect();
+                if let Some(pool) =
+                    Self::find_pool_for_model(app_type, model, &all_providers, &relay_map)
+                {
+                    let pool_name = pool.name.clone();
+                    let mut ids = std::collections::HashSet::new();
                     let members = self
                         .expand_pool(
                             app_type,
-                            &provider,
+                            pool,
                             &all_providers,
-                            request_model,
-                            &mut selected_ids,
+                            req.request_model,
+                            &mut ids,
                             &mut total_providers,
                             &mut circuit_open_count,
                             req,
@@ -414,119 +442,73 @@ impl ProviderRouter {
                             &mut excluded,
                         )
                         .await;
-                    if !members.is_empty() {
+                    if members.is_empty() {
+                        excluded.push(format!("分组「{pool_name}」成员暂不可用"));
+                    } else {
+                        let base = format!("模型 {model} 命中分组「{pool_name}」");
+                        route_why = Some(match route_why.take() {
+                            Some(w) => format!("{base}；{w}"),
+                            None => base,
+                        });
                         slots.push(RouteSlot::Pool(members));
+                        matched = true;
                     }
-                    continue;
                 }
-                if !provider_supports_failover(app_type, &provider) {
-                    excluded.push(format!("{}（不支持故障转移）", provider.name));
-                    continue;
-                }
-                if !selected_ids.insert(provider.id.clone()) {
-                    continue;
-                }
-                total_providers += 1;
-
-                let circuit_key = format!("{app_type}:{}", provider.id);
-                let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-
-                if breaker.is_available().await {
-                    slots.push(RouteSlot::Lane(provider));
-                } else {
-                    circuit_open_count += 1;
-                    excluded.push(format!("{}（熔断中）", provider.name));
-                }
-            }
-
-            // 队列是空的（或所有成员都被过滤掉）：退化为当前供应商，
-            // 而不是让"开关开了但队列空"这个可达状态灭掉全部请求。
-            // 能走到这里说明 current 本身就是可转移线路（不可转移的已
-            // 在上一分支单独处理）。
-            if total_providers == 0 {
-                match current_provider {
-                    Some(current) if current.is_route_pool() => {
-                        let mut fallback_ids = std::collections::HashSet::new();
-                        let members = self
-                            .expand_pool(
-                                app_type,
-                                &current,
-                                &all_providers,
-                                request_model,
-                                &mut fallback_ids,
-                                &mut total_providers,
-                                &mut circuit_open_count,
-                                req,
-                                &mut route_why,
-                                &mut excluded,
-                            )
-                            .await;
-                        if !members.is_empty() {
-                            slots.push(RouteSlot::Pool(members));
+                // 派生自动组：≥2 条启用线路才存在"在线路间切换"的对象；
+                // 单线路径照旧（它本来就只有那一条可走）。
+                if !matched && enabled_lanes.len() >= 2 {
+                    let norm = crate::services::model_norm::normalize_model(model);
+                    let mut offering: Vec<Provider> = Vec::new();
+                    let mut offering_ids = std::collections::HashSet::new();
+                    for lane in &enabled_lanes {
+                        let offers = crate::services::route_templates::offered_model_ids(
+                            app_type, lane, &relay_map,
+                        )
+                        .iter()
+                        .any(|id| crate::services::model_norm::normalize_model(id) == norm);
+                        if !offers || !offering_ids.insert(lane.id.clone()) {
+                            continue;
+                        }
+                        total_providers += 1;
+                        let circuit_key = format!("{app_type}:{}", lane.id);
+                        let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
+                        if breaker.is_available().await {
+                            offering.push(lane.clone());
+                        } else {
+                            circuit_open_count += 1;
+                            excluded.push(format!("{}（熔断中）", lane.name));
                         }
                     }
-                    Some(current) => {
-                        total_providers = 1;
-                        slots.push(RouteSlot::Lane(current));
+                    if !offering.is_empty() {
+                        route_why =
+                            Some(format!("无分组提供 {model}，{} 条线路提供", offering.len()));
+                        slots.push(RouteSlot::Pool(offering));
+                        matched = true;
                     }
-                    None => {}
                 }
             }
-        } else {
-            // 自动切换未生效。已接管+未暂停+恰好 1 条启用线路 → 固定走那一条
-            // （magpie 单 key 语义）；队列格仍按自身语义展开——分组格尊重其
-            // 模型过滤，全被滤掉时回退当前供应商。未接管（不顺带启用任何
-            // 东西）或已暂停（冻结在用户所选线路）→ 仅当前供应商。
-            let single_lane_mode = taken_over && !failover_paused && enabled_lanes.len() == 1;
-            let mut single_routed = false;
-            if single_lane_mode {
-                let all_providers = self.db.get_all_providers(app_type)?;
-                for item in self.db.get_failover_queue(app_type)? {
-                    let Some(provider) = all_providers.get(&item.provider_id).cloned() else {
+            if !matched && auto_failover_enabled {
+                // 故障转移开启：队列格按序展开（Lane 格 / Pool 格）
+                // 使用 DAO 返回的排序结果，确保和前端展示一致
+                let ordered_ids: Vec<String> = self
+                    .db
+                    .get_failover_queue(app_type)?
+                    .into_iter()
+                    .map(|item| item.provider_id)
+                    .collect();
+
+                let mut selected_ids = std::collections::HashSet::new();
+                for provider_id in ordered_ids {
+                    let Some(provider) = all_providers.get(&provider_id).cloned() else {
                         continue;
                     };
                     if provider.is_route_pool() {
-                        let mut ids = std::collections::HashSet::new();
                         let members = self
                             .expand_pool(
                                 app_type,
                                 &provider,
                                 &all_providers,
-                                request_model,
-                                &mut ids,
-                                &mut total_providers,
-                                &mut circuit_open_count,
-                                req,
-                                &mut route_why,
-                                &mut excluded,
-                            )
-                            .await;
-                        if !members.is_empty() {
-                            slots.push(RouteSlot::Pool(members));
-                            single_routed = true;
-                        }
-                    } else if provider_supports_failover(app_type, &provider) {
-                        total_providers += 1;
-                        slots.push(RouteSlot::Lane(provider));
-                        single_routed = true;
-                    }
-                }
-                if single_routed && route_why.is_none() {
-                    route_why = Some("仅 1 条启用线路，自动切换关闭".to_string());
-                }
-            }
-            if !single_routed {
-                // 未接管/已暂停/单线路被过滤尽：仅使用当前供应商，跳过熔断器检查
-                if let Some(current) = current_provider {
-                    if current.is_route_pool() {
-                        let all_providers = self.db.get_all_providers(app_type)?;
-                        let mut selected_ids = std::collections::HashSet::new();
-                        let members = self
-                            .expand_pool(
-                                app_type,
-                                &current,
-                                &all_providers,
-                                request_model,
+                                req.request_model,
                                 &mut selected_ids,
                                 &mut total_providers,
                                 &mut circuit_open_count,
@@ -538,12 +520,115 @@ impl ProviderRouter {
                         if !members.is_empty() {
                             slots.push(RouteSlot::Pool(members));
                         }
+                        continue;
+                    }
+                    if !provider_supports_failover(app_type, &provider) {
+                        excluded.push(format!("{}（不支持故障转移）", provider.name));
+                        continue;
+                    }
+                    if !selected_ids.insert(provider.id.clone()) {
+                        continue;
+                    }
+                    total_providers += 1;
+
+                    let circuit_key = format!("{app_type}:{}", provider.id);
+                    let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
+
+                    if breaker.is_available().await {
+                        slots.push(RouteSlot::Lane(provider));
                     } else {
-                        total_providers = 1;
-                        slots.push(RouteSlot::Lane(current));
+                        circuit_open_count += 1;
+                        excluded.push(format!("{}（熔断中）", provider.name));
                     }
                 }
+
+                // 队列是空的（或所有成员都被过滤掉）：退化为当前供应商，
+                // 而不是让"开关开了但队列空"这个可达状态灭掉全部请求。
+                if total_providers == 0 {
+                    self.push_current_slot(
+                        app_type,
+                        current_provider.as_ref(),
+                        &all_providers,
+                        req,
+                        &mut slots,
+                        &mut total_providers,
+                        &mut circuit_open_count,
+                        &mut route_why,
+                        &mut excluded,
+                    )
+                    .await;
+                }
             }
+            if !matched && !auto_failover_enabled {
+                // 已接管+未暂停+恰好 1 条启用线路 → 固定走那一条（magpie
+                // 单 key 语义）；走不动时回退当前供应商。
+                let mut single_routed = false;
+                if enabled_lanes.len() == 1 {
+                    for item in self.db.get_failover_queue(app_type)? {
+                        let Some(provider) = all_providers.get(&item.provider_id).cloned() else {
+                            continue;
+                        };
+                        if provider.is_route_pool() {
+                            let mut ids = std::collections::HashSet::new();
+                            let members = self
+                                .expand_pool(
+                                    app_type,
+                                    &provider,
+                                    &all_providers,
+                                    req.request_model,
+                                    &mut ids,
+                                    &mut total_providers,
+                                    &mut circuit_open_count,
+                                    req,
+                                    &mut route_why,
+                                    &mut excluded,
+                                )
+                                .await;
+                            if !members.is_empty() {
+                                slots.push(RouteSlot::Pool(members));
+                                single_routed = true;
+                            }
+                        } else if provider_supports_failover(app_type, &provider) {
+                            total_providers += 1;
+                            slots.push(RouteSlot::Lane(provider));
+                            single_routed = true;
+                        }
+                    }
+                    if single_routed && route_why.is_none() {
+                        route_why = Some("仅 1 条启用线路，自动切换关闭".to_string());
+                    }
+                }
+                if !single_routed {
+                    self.push_current_slot(
+                        app_type,
+                        current_provider.as_ref(),
+                        &all_providers,
+                        req,
+                        &mut slots,
+                        &mut total_providers,
+                        &mut circuit_open_count,
+                        &mut route_why,
+                        &mut excluded,
+                    )
+                    .await;
+                }
+            }
+        } else {
+            // 未接管（不顺带启用任何东西）或已暂停（冻结在用户所选线路）：
+            // 仅当前供应商，跳过熔断器检查。
+            let all_providers = self.db.get_all_providers(app_type)?;
+            self.push_current_slot(
+                app_type,
+                current_provider.as_ref(),
+                &all_providers,
+                req,
+                &mut slots,
+                &mut total_providers,
+                &mut circuit_open_count,
+                &mut route_why,
+                &mut excluded,
+            )
+            .await;
         }
 
         let candidate_total: usize = slots
@@ -772,6 +857,86 @@ impl ProviderRouter {
     /// 下轮规则评估取 max(体÷4, 该值)。
     pub fn note_turn_input(&self, conv_key: &str, input_tokens: u64) {
         self.turn_rules.note_input(conv_key, input_tokens);
+    }
+
+    /// 回退槽：当前供应商（Lane 一格；若它本身是分组则展开为 Pool 格）。
+    /// 跳过熔断器检查——未接管/暂停/队列空时用户选的就是它。
+    #[allow(clippy::too_many_arguments)]
+    async fn push_current_slot(
+        &self,
+        app_type: &str,
+        current: Option<&Provider>,
+        all_providers: &indexmap::IndexMap<String, Provider>,
+        req: &RouteRequest<'_>,
+        slots: &mut Vec<RouteSlot>,
+        total_providers: &mut usize,
+        circuit_open_count: &mut usize,
+        route_why: &mut Option<String>,
+        excluded: &mut Vec<String>,
+    ) {
+        let Some(current) = current else {
+            return;
+        };
+        if current.is_route_pool() {
+            let mut ids = std::collections::HashSet::new();
+            let members = self
+                .expand_pool(
+                    app_type,
+                    current,
+                    all_providers,
+                    req.request_model,
+                    &mut ids,
+                    total_providers,
+                    circuit_open_count,
+                    req,
+                    route_why,
+                    excluded,
+                )
+                .await;
+            if !members.is_empty() {
+                slots.push(RouteSlot::Pool(members));
+            }
+        } else {
+            *total_providers = 1;
+            slots.push(RouteSlot::Lane(current.clone()));
+        }
+    }
+
+    /// R2（对齐 magpie GroupFor）：裸模型 → 命中的用户分组。
+    /// 命中条件：分组模型模式（poolModels glob）放行 + 至少一个成员提供
+    /// 该模型——成员指定模型归一后相等，或未指定且该线路目录提供它。
+    /// 多个分组命中时按分组名序取靠前（与列表展示同序）；自动组
+    ///（poolAuto 标记）不参与——它已派生化。
+    fn find_pool_for_model<'a>(
+        app_type: &str,
+        model: &str,
+        all_providers: &'a indexmap::IndexMap<String, Provider>,
+        relay_map: &std::collections::HashMap<String, &crate::relay::RelayGroupModels>,
+    ) -> Option<&'a Provider> {
+        let norm = crate::services::model_norm::normalize_model(model);
+        let same = |id: &str| crate::services::model_norm::normalize_model(id) == norm;
+        let mut pools: Vec<&Provider> = all_providers
+            .values()
+            .filter(|p| p.is_route_pool() && !crate::services::route_templates::is_auto_pool(p))
+            .collect();
+        pools.sort_by(|a, b| a.name.cmp(&b.name));
+        pools.into_iter().find(|pool| {
+            if !crate::services::route_pool::pool_matches_model(pool, Some(model)) {
+                return false;
+            }
+            crate::services::route_pool::pool_members(pool)
+                .iter()
+                .any(|m| match &m.model {
+                    Some(fixed) => crate::services::model_norm::same_model(fixed, model),
+                    None => all_providers.get(&m.lane).is_some_and(|lane| {
+                        crate::services::route_templates::offered_model_ids(
+                            app_type, lane, relay_map,
+                        )
+                        .iter()
+                        .any(|id| same(id))
+                    }),
+                })
+        })
     }
 
     /// §3.6 T5：把规则决策转成一句可读说明（最近请求回放
@@ -4389,6 +4554,176 @@ mod tests {
         assert!(
             why.contains("Provider b") && why.contains("休息至"),
             "被剔除的休息线路及截止时间应出现: {why}"
+        );
+    }
+
+    // ---------- R2：裸模型自动匹配分组 / 派生自动组 ----------
+
+    /// 线路目录提供 astra 的夹具：a(modelCatalog 原样)、b(不含)、
+    /// c（厂商前缀+点写法——归一后同为 astra）。
+    async fn astra_lanes() -> Arc<Database> {
+        let db = failover_app(&["a", "b", "c"]).await;
+        for (id, cat) in [
+            (
+                "a",
+                json!({"modelCatalog": {"models": [{"model": "gpt-6-astra"}]}}),
+            ),
+            (
+                "b",
+                json!({"modelCatalog": {"models": [{"model": "gpt-6-mini"}]}}),
+            ),
+            (
+                "c",
+                json!({"modelCatalog": {"models": [{"model": "openai/gpt-6.astra"}]}}),
+            ),
+        ] {
+            let mut p = db
+                .get_provider_by_id(id, "claude")
+                .unwrap()
+                .expect("fixture lane");
+            p.settings_config = cat;
+            db.save_provider("claude", &p).unwrap();
+        }
+        db
+    }
+
+    fn model_req<'a>(model: &'a str) -> RouteRequest<'a> {
+        RouteRequest {
+            app_type: "claude",
+            session_key: None,
+            request_model: Some(model),
+            conv_key: None,
+            within_turn: false,
+            body: None,
+        }
+    }
+
+    /// R2 req1：裸模型名 → 无用户分组命中 → 派生自动组 =
+    /// 所有提供该模型的启用线路（按队列序），不提供的线路不候选。
+    #[tokio::test]
+    #[serial]
+    async fn bare_model_routes_through_lanes_offering_it() {
+        let _home = TempHome::new();
+        let db = astra_lanes().await;
+        let router = ProviderRouter::new(db);
+
+        let plan = router.plan(&model_req("gpt-6-astra")).await.unwrap();
+        let ids: Vec<&str> = plan.candidates.iter().map(|(p, _)| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"], "候选应恰为提供 astra 的线路");
+        let why = plan.route_why.expect("派生组应写决策说明");
+        assert!(why.contains("gpt-6-astra"), "{why}");
+    }
+
+    /// R2 req1：用户分组成员提供该模型 → 整组接管（优先于派生组），
+    /// 命中组名写进 route_why。
+    #[tokio::test]
+    #[serial]
+    async fn bare_model_prefers_user_group_member() {
+        let _home = TempHome::new();
+        let db = astra_lanes().await;
+        let mut pool = pool_provider("pool-u", &[], "order");
+        pool.name = "难题给强模型".to_string();
+        pool.settings_config["poolMembers"] = json!([
+            {"lane": "a", "model": "gpt-6-astra"},
+            {"lane": "b", "model": "gpt-6-mini"}
+        ]);
+        db.save_provider("claude", &pool).unwrap();
+        let router = ProviderRouter::new(db);
+
+        let plan = router.plan(&model_req("gpt-6-astra")).await.unwrap();
+        let ids: Vec<&str> = plan.candidates.iter().map(|(p, _)| p.id.as_str()).collect();
+        // 整组成员（含 mini 成员——规则可在组内改写模型），c 不候选
+        assert_eq!(ids, vec!["a", "b"]);
+        assert_eq!(
+            crate::services::route_pool::member_model_override(&plan.candidates[0].0).as_deref(),
+            Some("gpt-6-astra")
+        );
+        let why = plan.route_why.expect("分组命中应写决策说明");
+        assert!(
+            why.contains("难题给强模型"),
+            "命中的分组名应写进 route_why: {why}"
+        );
+    }
+
+    /// R2 req5：rd/auto/<model> 旧别名 ≡ 裸模型 <model>，
+    /// 候选与裸名完全一致；别名永久可用。
+    #[tokio::test]
+    #[serial]
+    async fn legacy_rd_auto_alias_still_routes() {
+        let _home = TempHome::new();
+        let db = astra_lanes().await;
+        let router = ProviderRouter::new(db);
+
+        let bare = router.plan(&model_req("gpt-6-astra")).await.unwrap();
+        let alias = router
+            .plan(&model_req("rd/auto/gpt-6-astra"))
+            .await
+            .unwrap();
+        let bare_ids: Vec<&str> = bare.candidates.iter().map(|(p, _)| p.id.as_str()).collect();
+        let alias_ids: Vec<&str> = alias
+            .candidates
+            .iter()
+            .map(|(p, _)| p.id.as_str())
+            .collect();
+        assert_eq!(alias_ids, bare_ids);
+        assert_eq!(alias_ids, vec!["a", "c"]);
+    }
+
+    /// R2 req3/req5 反面：选路只读目录现算，绝不落库——plan 之后库里
+    /// 没有任何 poolAuto 分组行、没有 auto/ 命名的分组。
+    #[tokio::test]
+    #[serial]
+    async fn auto_groups_not_stored() {
+        let _home = TempHome::new();
+        let db = astra_lanes().await;
+        let providers_before = db.get_all_providers("claude").unwrap().len();
+        let router = ProviderRouter::new(db.clone());
+        router.plan(&model_req("gpt-6-astra")).await.unwrap();
+
+        let all = db.get_all_providers("claude").unwrap();
+        assert_eq!(all.len(), providers_before, "选路不得新增 provider 行");
+        assert!(all.values().all(|p| {
+            !p.is_route_pool()
+                || p.settings_config
+                    .get(crate::services::route_templates::POOL_AUTO_KEY)
+                    .is_none()
+        }));
+        assert!(all.values().all(|p| !p.name.starts_with("auto/")));
+    }
+
+    /// R2 req3：目录拉取失败时用最近一次成功的目录缓存——
+    /// plan 只读 relay_models_cache，不做实时拉取。
+    #[tokio::test]
+    #[serial]
+    async fn catalog_fetch_failure_uses_last_good() {
+        let _home = TempHome::new();
+        let db = failover_app(&["universal-claude-relay-g1", "b"]).await;
+        // last-good 缓存：g1 分组提供 astra
+        crate::services::route_templates::cache_relay_groups(
+            &db,
+            &[crate::relay::RelayGroupModels {
+                group: "g1".to_string(),
+                ratio: Some(1.0),
+                models: vec![crate::relay::RelayModelInfo {
+                    id: "gpt-6-astra".to_string(),
+                    description: None,
+                    tags: vec![],
+                    model_ratio: None,
+                    group_ratio: None,
+                    model_price: None,
+                    quota_type: None,
+                    completion_ratio: None,
+                }],
+            }],
+        );
+        let router = ProviderRouter::new(db);
+
+        let plan = router.plan(&model_req("gpt-6-astra")).await.unwrap();
+        let ids: Vec<&str> = plan.candidates.iter().map(|(p, _)| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["universal-claude-relay-g1"],
+            "缓存目录应驱动提供判定"
         );
     }
 }
