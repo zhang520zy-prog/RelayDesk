@@ -242,6 +242,18 @@ pub(crate) const DATA_DIR_NAME: &str = match option_env!("RELAYDESK_DATA_DIR_NAM
     None => ".relaydesk",
 };
 
+/// 开发构建的默认数据目录：未显式指定目录时，debug 二进制一律落到独立的
+/// `~/.relaydesk-dev`，与已安装应用（正式版 `.relaydesk` / Beta `.relaydesk-beta`）
+/// 的数据目录完全隔离——防止开发版带着新 schema 迁移共享数据库后，旧安装包
+/// 因 "db_version_too_new" 无法打开（已发生 v20/v21/v23 三次同类事故）。
+fn default_data_dir_name() -> &'static str {
+    if cfg!(debug_assertions) && !cfg!(test) {
+        ".relaydesk-dev"
+    } else {
+        DATA_DIR_NAME
+    }
+}
+
 /// 获取应用配置目录路径（默认 `~/.relaydesk`；Beta 构建 `~/.relaydesk-beta`）
 ///
 /// 优先级：`RELAYDESK_CONFIG_DIR` 环境变量（dev/测试期显式隔离） >
@@ -257,7 +269,7 @@ pub fn get_app_config_dir() -> PathBuf {
         return custom;
     }
 
-    let default_dir = get_home_dir().join(DATA_DIR_NAME);
+    let default_dir = get_home_dir().join(default_data_dir_name());
 
     // 兼容 v3.10.3：当用户环境存在 `HOME` 且与真实用户目录不同，
     // v3.10.3 可能在 `HOME/.relaydesk/` 下创建/使用了数据库。
