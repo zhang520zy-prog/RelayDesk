@@ -2399,6 +2399,7 @@ mod tests {
                 error_summary: None,
                 first_token_ms: Some(ms),
                 latency_ms: ms,
+                reasoning_effort: None,
             }
         };
         // a 在 m1 上 200s、b 在同模型 10s → a 的样本计一次慢启动

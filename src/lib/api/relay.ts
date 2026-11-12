@@ -1022,6 +1022,17 @@ export interface RecentRequest {
   createdAt: number;
   /** §3.6 T5：命中的分组规则/同轮沿用说明（"为什么用这个模型"） */
   routeWhy?: string;
+  /** U10：实际发出的推理强度 */
+  reasoningEffort?: string;
+}
+
+/** U10：最近一次实发尝试（路由页「当前」行；失败也算） */
+export interface LatestAttempt {
+  providerId: string;
+  /** 实际发往上游的模型名 */
+  model: string;
+  /** 实际发出的推理强度 */
+  reasoningEffort?: string;
 }
 
 export interface RoutingView {
@@ -1033,6 +1044,8 @@ export interface RoutingView {
   autoProxyBypassUntil?: number;
   /** 最近几条代理请求回放（倒序） */
   recentRequests?: RecentRequest[];
+  /** U10：最近一次实发尝试（含失败）；无尝试记录为 undefined */
+  latestAttempt?: LatestAttempt;
 }
 
 export interface UniversalProvider {

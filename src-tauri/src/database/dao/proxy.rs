@@ -40,6 +40,8 @@ pub struct RecentRequestLog {
     pub created_at: i64,
     /// §3.6 T5：命中的分组规则/同轮沿用说明（历史行 None）
     pub route_why: Option<String>,
+    /// U10：实际发出的推理强度（历史行 None）
+    pub reasoning_effort: Option<String>,
 }
 
 pub(crate) fn validate_cost_multiplier(value: &str) -> Result<Decimal, AppError> {
@@ -306,7 +308,8 @@ impl Database {
         let mut stmt = conn
             .prepare(
                 "SELECT request_id, provider_id, request_model, model, status_code,
-                        error_message, duration_ms, created_at, route_why
+                        error_message, duration_ms, created_at, route_why,
+                        reasoning_effort
                  FROM proxy_request_logs
                  WHERE app_type = ?1 AND data_source = 'proxy'
                  ORDER BY created_at DESC, rowid DESC LIMIT ?2",
@@ -324,6 +327,7 @@ impl Database {
                     duration_ms: row.get(6)?,
                     created_at: row.get(7)?,
                     route_why: row.get(8)?,
+                    reasoning_effort: row.get(9)?,
                 })
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -1044,6 +1048,23 @@ impl Database {
         .ok()
     }
 
+    /// U10：路由页「当前」行口径——最近一次实际发出的尝试
+    /// (provider_id, model, reasoning_effort)，失败尝试同样算数。
+    pub fn latest_attempt_status(
+        &self,
+        app_type: &str,
+    ) -> Option<(String, String, Option<String>)> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT provider_id, model, reasoning_effort FROM proxy_attempt_logs
+             WHERE app_type = ?
+             ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            rusqlite::params![app_type],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok()
+    }
+
     /// §5.1 r2 休息表重建：最近 N 秒的尝试记录
     /// (provider_id, model, outcome, error_class, started_at) 升序。
     #[allow(clippy::type_complexity)]
@@ -1156,8 +1177,8 @@ impl Database {
                 "INSERT OR REPLACE INTO proxy_attempt_logs (
                     request_id, attempt_no, app_type, provider_id, model,
                     started_at, outcome, status_code, error_class, error_summary,
-                    first_token_ms, latency_ms
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    first_token_ms, latency_ms, reasoning_effort
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 rusqlite::params![
                     request_id,
                     record.attempt_no,
@@ -1171,6 +1192,7 @@ impl Database {
                     record.error_summary,
                     record.first_token_ms.map(|v| v as i64),
                     record.latency_ms as i64,
+                    record.reasoning_effort,
                 ],
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -1289,6 +1311,7 @@ mod tests {
                 error_summary: Some("流式响应首包超时".into()),
                 first_token_ms: None,
                 latency_ms: 240_000,
+                reasoning_effort: None,
             },
             AttemptRecord {
                 attempt_no: 2,
@@ -1301,6 +1324,7 @@ mod tests {
                 error_summary: Some("流式响应首包超时".into()),
                 first_token_ms: None,
                 latency_ms: 240_000,
+                reasoning_effort: None,
             },
             AttemptRecord {
                 attempt_no: 3,
@@ -1313,6 +1337,7 @@ mod tests {
                 error_summary: None,
                 first_token_ms: Some(3_200),
                 latency_ms: 15_000,
+                reasoning_effort: None,
             },
         ];
         db.insert_attempt_logs("req-x", "codex", &records)?;
@@ -1350,6 +1375,7 @@ mod tests {
                 error_summary: None,
                 first_token_ms: None,
                 latency_ms: 1000,
+                reasoning_effort: None,
             }],
         )?;
         // 偏差修复①：流式请求 first_token_ms 恒 NULL——重建信号必须
@@ -1368,6 +1394,7 @@ mod tests {
                 error_summary: None,
                 first_token_ms: None,
                 latency_ms: 1_500,
+                reasoning_effort: None,
             }],
         )?;
         let samples = db.attempt_first_byte_samples("codex", now - 3600)?;
@@ -1394,6 +1421,57 @@ mod tests {
             |r| r.get(0),
         )?;
         assert_eq!(remain, 3, "7 天内记录不清理");
+        Ok(())
+    }
+
+    /// U10：路由页「当前」行取最近一次实发尝试——失败的尝试同样算数，
+    /// 且 reasoning_effort 一并返回。
+    #[tokio::test]
+    async fn latest_attempt_status_returns_failure_attempt_with_effort() -> Result<(), AppError> {
+        use crate::proxy::handler_context::AttemptRecord;
+        let db = Database::memory()?;
+        let now = chrono::Utc::now().timestamp();
+        db.insert_attempt_logs(
+            "req-ok",
+            "codex",
+            &[AttemptRecord {
+                attempt_no: 1,
+                provider_id: "lane-a".into(),
+                model: "gpt-5.6-luna".into(),
+                started_at: now - 60,
+                outcome: "success",
+                status_code: Some(200),
+                error_class: None,
+                error_summary: None,
+                first_token_ms: Some(800),
+                latency_ms: 1_000,
+                reasoning_effort: Some("high".into()),
+            }],
+        )?;
+        db.insert_attempt_logs(
+            "req-fail",
+            "codex",
+            &[AttemptRecord {
+                attempt_no: 1,
+                provider_id: "lane-b".into(),
+                model: "gpt-6-astra".into(),
+                started_at: now - 10,
+                outcome: "failure",
+                status_code: Some(504),
+                error_class: Some("first_byte_timeout".into()),
+                error_summary: Some("首包超时".into()),
+                first_token_ms: None,
+                latency_ms: 240_000,
+                reasoning_effort: Some("xhigh".into()),
+            }],
+        )?;
+
+        let (provider_id, model, effort) = db
+            .latest_attempt_status("codex")
+            .expect("latest attempt exists");
+        assert_eq!(provider_id, "lane-b");
+        assert_eq!(model, "gpt-6-astra");
+        assert_eq!(effort.as_deref(), Some("xhigh"));
         Ok(())
     }
 

@@ -497,6 +497,7 @@ pub(crate) fn create_usage_collector(
     let attempts = ctx.attempt_count();
     let conv_key = ctx.conv_key.clone();
     let route_why = ctx.route_why.clone();
+    let reasoning_effort = ctx.emitted_reasoning_effort();
 
     Some(SseUsageCollector::new(
         start_time,
@@ -513,6 +514,7 @@ pub(crate) fn create_usage_collector(
                 let outbound_model = fallback_model.clone();
                 let conv_key = conv_key.clone();
                 let route_why = route_why.clone();
+                let reasoning_effort = reasoning_effort.clone();
 
                 tokio::spawn(async move {
                     log_usage_internal(
@@ -531,6 +533,7 @@ pub(crate) fn create_usage_collector(
                         attempts,
                         conv_key,
                         route_why,
+                        reasoning_effort,
                     )
                     .await;
                 });
@@ -544,6 +547,7 @@ pub(crate) fn create_usage_collector(
                 let outbound_model = fallback_model.clone();
                 let conv_key = conv_key.clone();
                 let route_why = route_why.clone();
+                let reasoning_effort = reasoning_effort.clone();
 
                 tokio::spawn(async move {
                     log_usage_internal(
@@ -562,6 +566,7 @@ pub(crate) fn create_usage_collector(
                         attempts,
                         conv_key,
                         route_why,
+                        reasoning_effort,
                     )
                     .await;
                 });
@@ -603,6 +608,7 @@ fn spawn_log_usage(
     let attempts = ctx.attempt_count();
     let conv_key = ctx.conv_key.clone();
     let route_why = ctx.route_why.clone();
+    let reasoning_effort = ctx.emitted_reasoning_effort();
 
     tokio::spawn(async move {
         log_usage_internal(
@@ -621,6 +627,7 @@ fn spawn_log_usage(
             attempts,
             conv_key,
             route_why,
+            reasoning_effort,
         )
         .await;
     });
@@ -657,6 +664,7 @@ async fn log_usage_internal(
     attempts: u32,
     conv_key: Option<String>,
     route_why: Option<String>,
+    reasoning_effort: Option<String>,
 ) {
     use super::usage::logger::UsageLogger;
 
@@ -710,6 +718,7 @@ async fn log_usage_internal(
         is_streaming,
         attempts,
         route_why,
+        reasoning_effort,
     ) {
         log::warn!("[USG-001] 记录使用量失败: {e}");
     }
@@ -1146,6 +1155,7 @@ mod tests {
             1,
             None,
             None,
+            None,
         )
         .await;
 
@@ -1217,6 +1227,7 @@ mod tests {
             200,
             None,
             1,
+            None,
             None,
             None,
         )
@@ -1300,6 +1311,7 @@ mod tests {
             200,
             None,
             1,
+            None,
             None,
             None,
         )

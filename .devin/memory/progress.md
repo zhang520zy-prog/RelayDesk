@@ -256,6 +256,20 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   - schema/DAO 默认 streaming_first_byte_timeout 60→300（含两处 ALTER 迁移）；beta+正式库四行已 UPDATE
   - 自动检测代理降级阈值 3→2（每次 strike 代价可达 ~180s）
   - 降级持久化：settings.auto_proxy_bypass_until=now+3600s；启动检测前查冷却期直接直连（lib.rs）；显式配置代理永不降级
+
+## 2026-11-12 — U10 完成：model/effort 原值保留 + 实发推理强度可观测
+- 目标：接管/切线/恢复不覆盖用户选的 model 与 model_reasoning_effort；请求/尝试日志记"实际发出"的推理强度；路由页「当前」行显示最近一次实发的 模型·推理强度（失败也算）
+- 已确认事实：
+  - preserve_foreign_toml_fields_from_existing_config 同时服务 codex 与 grokbuild——grok 的 [model] 是整条线路的模型表，不能按用户选择保留（回归实证：hot_switch_grokbuild 测试抓到 a.example.com 残留）
+  - 解法：model/effort 留在 CODEX_MANAGED_TOML_KEYS；preserve 加 preserve_user_model_keys 参数，仅 codex 两处（live sync 745 / 备份 2879）传 true 显式拷回，grok 两处传 false
+  - apply_codex_proxy_toml_config_for_provider 的 model stamp 加守卫：doc 已有 model 不覆盖，live 无 model 时线路模板兜底
+  - 实发 effort 数据流：forwarder 在 mapped_body 定稿点（成员档拟合之后）捕获 → emitted_effort 槽 → timed_forward take 进 AttemptRecord → ctx.emitted_reasoning_effort() 读最新尝试记录、回退客户端声明值 → 请求级日志/最新尝试视图
+  - schema v23：proxy_request_logs + proxy_attempt_logs 各加 reasoning_effort TEXT（add_column_if_missing，幂等）
+  - 路由页：RoutingView.latest_attempt（DAO latest_attempt_status，含失败行）独立于 recentRequests；当前行优先取它，lane 不跨请求借值
+- 回归处置：hot_switch_codex_chat_provider 旧断言（切线用线路默认覆盖 model）更新为 U10 语义（live "responses-model" 保留）；takeover_preserves_foreign_toml_tables 断言同步更新
+- 验证：lib 3173/3173 + schema 迁移测试 11/11（含新 v22→v23 旧表补列）、integration 全绿、vitest 243/243、tsc、prettier、fmt、clippy 13（=基线）
+- 提交：U10 本次；同批次前置 bbbce481（requires_openai_auth 跟随登录态——项目区恢复实证）、46fba531（U12）、61ccb1f3（U1）
+- 待办：beta 重打包跑真实验收（rd/ 路由、强弱模型+推理档、切线、重启、接管、Codex 项目/会话留存）；上游"首包 60s 超时"复发时看 FWD- 日志区分传输 vs 上游
   - 撤销了半成品 model_sunk 字段（根因不是模型能力）
 - 已排除：上游整站故障（magpie 同刻流畅）、key 失效（直连 200）、并发限流（6 并发 200）、请求头/store/include/reasoning 字段（小探针全 200）、500KB body（200/13s）
 - 验证：provider_router 31/31、http_client 12/12；端到端自愈测试进行中（预期 1082×2 失败→降级→直连 ~228s→200）
@@ -754,3 +768,31 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   模型过滤/熔断/休息剔除原因并入 route_why；>8MB 请求体记大小+图片数。
 - 决策：reserve=fb×later_attempts 配 fair_share=remaining/(later+1) 兜底——旧 time_budget 测试语义更新为「预算内每家最多试一次」。
 - 验证：lib 3167 全过（新增 5 测试），clippy --lib 13 = 基线。
+
+## 2026-11-10 — Codex 桌面端"模型提供商不匹配"修复 + config 丢段疑点
+- 根因(一手验证)：官方 Codex 组件(ChatGPT.app app.asar) ThreadProviderBlock——后端比对线程 session_meta 的 model_provider(key) 与 config.toml 当前 model_provider；不匹配即 block，匹配按 key 非 name
+- 证据：app.asar 内 zod 结构 {type:"modelProviderMismatch",modelProvider,currentModelProvider}；rollout session_meta 记录 key；本地 sqlite 无 provider 列
+- 修复已执行：~/.codex/config.toml model_provider→"magpie"，[model_providers.magpie] 重指向 127.0.0.1:15721(Beta)+PROXY_MANAGED；原 magpie 远端保留为 magpie-remote；19 个本地 rollout 的 model_provider relaydesk→magpie(sed)；备份 config.toml.bak-provider-unify + /tmp/rollouts-backup-provider-unify.tgz
+- ⚠️ 疑点待查：当前 config.toml 仅 21 行，Nov3 备份 bak-rd 含 notify/5个plugins/mcp_servers.node_repl(browser+computer-use 驱动段)全部丢失——疑似 RelayDesk 写 config 时丢未知段(write_codex_provider_live_with_catalog 重建路径)，未定论谁删的
+- 产物洞察：provider key 是线程粘性的载体——RelayDesk 接管应"继承旧 key"而非新增 key，可消除此问题类
+
+## 2026-11-10 — 「本机数据暂时无法打开」第三次同构事故：已根治 + 新装规则
+- 根因（与 v20/v21 同型）：dev/debug 与安装版共享 ~/.relaydesk-beta；今天 17:47 构建的 target/debug/relaydesk（含未提交 v23 schema）18:19 迁库到 v23 → 11/8 01:00 打包的安装版（schema=21）被挡（beta 日志 20:37-40 四次 WARN）
+- 处置：pnpm build:beta 从当前树重打（schema=23 含未提交 reasoning_effort 工作树，cargo check 净）→ rm 旧 ~/Applications/RelayDesk Beta.app + 新包覆盖安装；杀掉挡在恢复屏的旧进程 23603；全盘 mdfind 仅剩 2 份（~/Applications 新装 + target 构建产物豁免）
+- 根治（结构性）：①config.rs 新增 default_data_dir_name()——debug_assertions && !test 的二进制默认落 ~/.relaydesk-dev，防裸 debug 二进制再污染任一正式数据目录（覆盖 Nov6 落错 .relaydesk 事故型）；②package.json dev:beta 改 RELAYDESK_CONFIG_DIR=$HOME/.relaydesk-dev；③已 cp -R .relaydesk-beta → .relaydesk-dev 为在跑的 dev 会话保留数据集
+- 新立规则（已写 AGENTS.md "RelayDesk Beta build/install rules"）：每次 Beta 新构建安装后必须删除旧版本，本机不留不可用的旧 .app（~/Applications、/Applications、Desktop、Downloads 全扫；target/ 构建产物豁免）；dev 二进制永不指向 .relaydesk-beta/.relaydesk
+- ⚠️ 注意：本修复的 config.rs/package.json 改动与另一会话未提交的 v23+reasoning_effort WIP 混在同一工作树——提交时注意归属
+- 待办：用户重开 Beta 验证 v23 库正常打开、数据完整
+
+## 2026-11-10 — Launchpad 双图标清理 + 规则修正
+- 用户控制台显示两个 RelayDesk Beta + 两个 RelayDesk：target/release/bundle/macos 下的两份构建产物被 Launchpad 索引成可启动项（上次事故肇事路径即此）
+- 已删：target/.../RelayDesk Beta.app（新构建副本，与安装版同源）、target/.../RelayDesk.app（10-29 陈旧 schema19 构建）、对应 dmg；全盘仅剩 ~/Applications 两份（Beta 新构建 + 正式版）
+- 规则修正（AGENTS.md）：target/bundle 不豁免——Launchpad 会索引并被启动；安装后须删 bundle .app+dmg
+
+## 2026-11-11 13:55 — Claude opus-5.5 上游 503：瞬时故障已自愈，不换渠道
+- 现象：NetProbe 报 Claude 中转站日志尾部 80 处错误（HTTP 503 server_error)，用户桌面端持续重连
+- 已确认事实(一手):cli-diagnostics.jsonl 显示 `claude-opus-5-5` 请求 04:34-04:39 连续 503(nginx,api_error server_error);04:39 后 16 分钟零新增
+- 探活(同模型 max_tokens=1,顺序单次):opus5.5-Kiro(当前)→200 已恢复;claude-pro→200 健康可作备胎;claude-test→429 日配额耗尽今日不可用
+- 结论：中转站上游渠道瞬时故障（~15 分钟），非本地网络/代理问题，已自愈不切换
+- 验证:POST /v1/messages claude-opus-5-5 三 token 各一次(非登录请求,间隔 2s)
+- 待办:若 503 复现→切 `universal-claude-relay-claude-pro`(写 ~/.claude/settings.json env + DB is_current,或 UI 一键切换)

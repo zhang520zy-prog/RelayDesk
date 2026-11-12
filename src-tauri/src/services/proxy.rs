@@ -745,6 +745,7 @@ impl ProxyService {
             Self::preserve_foreign_toml_fields_from_existing_config(
                 &mut effective_settings,
                 existing_live,
+                true,
             )?;
         }
         let (_, proxy_codex_base_url) = self.build_proxy_urls().await?;
@@ -780,6 +781,7 @@ impl ProxyService {
             Self::preserve_foreign_toml_fields_from_existing_config(
                 &mut effective_settings,
                 existing_live,
+                false,
             )?;
         }
         let (proxy_url, _) = self.build_proxy_urls().await?;
@@ -2877,6 +2879,7 @@ impl ProxyService {
                 Self::preserve_foreign_toml_fields_from_existing_config(
                     &mut effective_settings,
                     existing_value,
+                    true,
                 )?;
                 if let Some(account_id) = clear_codex_auth_for_account {
                     Self::clear_codex_auth_in_backup(
@@ -2936,6 +2939,7 @@ impl ProxyService {
                 Self::preserve_foreign_toml_fields_from_existing_config(
                     &mut effective_settings,
                     existing_value,
+                    false,
                 )?;
             }
         }
@@ -3266,6 +3270,10 @@ impl ProxyService {
     /// experimental_bearer_token、base_url（顶层遗留改址）、mcp（历史错误
     /// MCP 容器）、model_catalog_json（RelayDesk 目录指针）、web_search
     /// （RelayDesk 工具哨兵）由规范化主动移除或重写，复制会复活废弃形态。
+    /// U10：model 与 model_reasoning_effort 对 Codex 是用户当前选择，
+    /// 由 preserve_user_model_keys 显式按 live 原值保留（仅 codex 路径
+    /// 传 true；grokbuild 的 [model] 是整条线路的模型表，必须保持
+    /// managed——否则旧备份的表会覆盖新线路）。
     const CODEX_MANAGED_TOML_KEYS: &[&str] = &[
         "model_provider",
         "model",
@@ -3287,9 +3295,13 @@ impl ProxyService {
     /// marketplaces、skills、notify 等不再被整份覆盖抹掉）。
     /// mcp_servers 与 model_providers 是多条目表：按条目并集合并，
     /// 目标已有的条目（含 RelayDesk 刚重写的线路表）以目标为准。
+    /// `preserve_user_model_keys`（U10，仅 codex 路径传 true）：live/备份
+    /// 里的 model/model_reasoning_effort 也按原值拷回——它们是用户在
+    /// 客户端里的当前选择，接管/切换/恢复不得用线路默认覆盖。
     fn preserve_foreign_toml_fields_from_existing_config(
         target_settings: &mut Value,
         existing_config: &Value,
+        preserve_user_model_keys: bool,
     ) -> Result<(), String> {
         let target_obj = target_settings
             .as_object_mut()
@@ -3358,6 +3370,16 @@ impl ProxyService {
                 continue;
             }
             target_doc[key] = item.clone();
+        }
+
+        // U10：用户在客户端里的当前模型/推理强度按原值拷回（仅 codex；
+        // grokbuild 的 [model] 表是线路所有，已在 managed 清单中被跳过）
+        if preserve_user_model_keys {
+            for key in ["model", "model_reasoning_effort"] {
+                if let Some(item) = existing_doc.get(key) {
+                    target_doc[key] = item.clone();
+                }
+            }
         }
 
         target_obj.insert("config".to_string(), json!(target_doc.to_string()));
@@ -3626,12 +3648,27 @@ impl ProxyService {
             crate::codex_config::update_codex_toml_field(&updated, "wire_api", "responses")
                 .map_err(|e| format!("更新 Codex wire_api 失败: {e}"))?;
 
-        if let Some(upstream_model) =
-            provider.and_then(crate::proxy::providers::codex_provider_upstream_model)
-        {
-            updated =
-                crate::codex_config::update_codex_toml_field(&updated, "model", &upstream_model)
-                    .map_err(|e| format!("更新 Codex 上游模型失败: {e}"))?;
+        // U10：top-level model 只在原文缺失时填线路默认——preserve 合并已把
+        // live 的用户选择带进 toml_str，此处不能再用线路上游模型覆盖它。
+        let doc_has_model = toml::from_str::<toml::Value>(&updated)
+            .ok()
+            .and_then(|doc| {
+                doc.get("model")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .is_some_and(|model| !model.trim().is_empty());
+        if !doc_has_model {
+            if let Some(upstream_model) =
+                provider.and_then(crate::proxy::providers::codex_provider_upstream_model)
+            {
+                updated = crate::codex_config::update_codex_toml_field(
+                    &updated,
+                    "model",
+                    &upstream_model,
+                )
+                .map_err(|e| format!("更新 Codex 上游模型失败: {e}"))?;
+            }
         }
 
         Ok(updated)
@@ -6821,6 +6858,141 @@ wire_api = "responses"
         );
     }
 
+    /// U10 测试卡：不同默认模型/档位的第三方线路
+    fn u10_lane(id: &str, name: &str, model: &str, effort: &str) -> Provider {
+        let mut provider = Provider::with_id(
+            id.to_string(),
+            name.to_string(),
+            json!({
+                "auth": { "OPENAI_API_KEY": format!("{id}-key") },
+                "config": format!(
+                    "model_provider = \"{id}\"\nmodel = \"{model}\"\nmodel_reasoning_effort = \"{effort}\"\n\n[model_providers.{id}]\nname = \"{name}\"\nbase_url = \"https://{id}.example/v1\"\nwire_api = \"responses\"\n"
+                )
+            }),
+            None,
+        );
+        provider.category = Some("custom".to_string());
+        provider
+    }
+
+    /// U10：接管时 live 里的 model/model_reasoning_effort 按原值保留，
+    /// 线路默认不覆盖——用户上次在客户端选的是 Astra xhigh，
+    /// 接管后 config.toml 仍须是 Astra xhigh（luna 事故的反向验证）。
+    #[tokio::test]
+    #[serial]
+    async fn takeover_keeps_user_model_and_effort() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db);
+
+        crate::codex_config::write_codex_live_atomic(
+            &json!({}),
+            Some("model_provider = \"openai\"\nmodel = \"gpt-6-astra\"\nmodel_reasoning_effort = \"xhigh\"\n"),
+        )
+        .expect("seed live");
+
+        let lane = u10_lane("lanea", "Lane A", "kimi-k2", "low");
+        service
+            .sync_codex_live_from_provider_while_proxy_active(&lane)
+            .await
+            .expect("sync takeover");
+
+        let live = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
+            .expect("read live config");
+        let doc: toml::Value = toml::from_str(&live).expect("live TOML");
+        assert_eq!(
+            doc.get("model").and_then(|v| v.as_str()),
+            Some("gpt-6-astra"),
+            "live:\n{live}"
+        );
+        assert_eq!(
+            doc.get("model_reasoning_effort").and_then(|v| v.as_str()),
+            Some("xhigh"),
+            "live:\n{live}"
+        );
+    }
+
+    /// U10：切换线路同样不改写用户选择——第二条线路的默认模型/档位
+    /// 不得落进 live。
+    #[tokio::test]
+    #[serial]
+    async fn lane_switch_keeps_user_model_and_effort() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db);
+
+        crate::codex_config::write_codex_live_atomic(
+            &json!({}),
+            Some("model_provider = \"openai\"\nmodel = \"gpt-6-astra\"\nmodel_reasoning_effort = \"xhigh\"\n"),
+        )
+        .expect("seed live");
+
+        let lane_a = u10_lane("lanea", "Lane A", "kimi-k2", "low");
+        service
+            .sync_codex_live_from_provider_while_proxy_active(&lane_a)
+            .await
+            .expect("takeover lane A");
+
+        let lane_b = u10_lane("laneb", "Lane B", "gpt-6.1-sol", "minimal");
+        service
+            .sync_codex_live_from_provider_while_proxy_active(&lane_b)
+            .await
+            .expect("switch to lane B");
+
+        let live = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
+            .expect("read live config");
+        let doc: toml::Value = toml::from_str(&live).expect("live TOML");
+        assert_eq!(
+            doc.get("model").and_then(|v| v.as_str()),
+            Some("gpt-6-astra"),
+            "lane switch must keep user model; live:\n{live}"
+        );
+        assert_eq!(
+            doc.get("model_reasoning_effort").and_then(|v| v.as_str()),
+            Some("xhigh"),
+            "lane switch must keep user effort; live:\n{live}"
+        );
+    }
+
+    /// U10：live 没写 model/effort 时才落到线路默认——新装/被用户清空
+    /// 的场景仍需给客户端一个可用模型。
+    #[tokio::test]
+    #[serial]
+    async fn takeover_fills_model_only_when_absent() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        let service = ProxyService::new(db);
+
+        crate::codex_config::write_codex_live_atomic(
+            &json!({}),
+            Some("model_provider = \"openai\"\n"),
+        )
+        .expect("seed live without model");
+
+        let lane = u10_lane("lanea", "Lane A", "kimi-k2", "low");
+        service
+            .sync_codex_live_from_provider_while_proxy_active(&lane)
+            .await
+            .expect("sync takeover");
+
+        let live = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
+            .expect("read live config");
+        let doc: toml::Value = toml::from_str(&live).expect("live TOML");
+        assert_eq!(
+            doc.get("model").and_then(|v| v.as_str()),
+            Some("kimi-k2"),
+            "absent model fills from lane default; live:\n{live}"
+        );
+        assert_eq!(
+            doc.get("model_reasoning_effort").and_then(|v| v.as_str()),
+            Some("low"),
+            "absent effort fills from lane default; live:\n{live}"
+        );
+    }
+
     #[test]
     #[serial]
     fn codex_takeover_does_not_stamp_true_over_bedrock_only_auth_json() {
@@ -7592,8 +7764,10 @@ wire_api = "responses"
         );
     }
 
+    /// U10：投影 doc 已带 model（用户当前选择）时不得用线路上游模型覆盖——
+    /// 这正是 11-07 luna 事故里"用户选 Sol、接管写成 luna"的反向保护。
     #[test]
-    fn apply_codex_proxy_toml_config_restores_upstream_model_for_responses_provider() {
+    fn apply_codex_proxy_toml_config_preserves_existing_model_for_responses_provider() {
         let input = r#"
 model_provider = "responses"
 model = "gpt-5.4"
@@ -7628,13 +7802,13 @@ wire_api = "responses"
             "http://127.0.0.1:5000/v1",
             Some(&provider),
         )
-        .expect("restore responses model");
+        .expect("preserve doc model");
         let parsed: toml::Value =
             toml::from_str(&output).expect("updated config should be valid TOML");
 
         assert_eq!(
             parsed.get("model").and_then(|v| v.as_str()),
-            Some("upstream-responses-model")
+            Some("gpt-5.4")
         );
     }
 
@@ -9210,9 +9384,10 @@ requires_openai_auth = true
                 .and_then(|v| v.as_str()),
             Some(format!("http://127.0.0.1:{proxy_port}/v1")).as_deref()
         );
+        // U10：model 是用户当前选择，热切换保留 live 原值而非线路默认
         assert_eq!(
             parsed_live.get("model").and_then(|v| v.as_str()),
-            Some("deepseek-v4-flash")
+            Some("responses-model")
         );
         assert_eq!(
             live.get("auth")
@@ -11359,14 +11534,20 @@ base_url = "http://127.0.0.1:15721/codex/v1"
 wire_api = "responses"
 "#
         });
-        ProxyService::preserve_foreign_toml_fields_from_existing_config(&mut target, &existing)
-            .expect("merge foreign fields");
+        ProxyService::preserve_foreign_toml_fields_from_existing_config(
+            &mut target,
+            &existing,
+            true,
+        )
+        .expect("merge foreign fields");
         let config = target["config"].as_str().expect("config text");
         let doc: toml::Value = toml::from_str(config).expect("parse merged");
 
         // RelayDesk 负责的键以投影为准
-        assert_eq!(doc["model"].as_str(), Some("gpt-6.1"));
         assert_eq!(doc["model_provider"].as_str(), Some("relaydesk"));
+        // U10：model 是用户当前选择，live 原值保留；model_reasoning_effort
+        // live 未写时才落到投影默认
+        assert_eq!(doc["model"].as_str(), Some("gpt-5.5"));
         assert_eq!(doc["model_reasoning_effort"].as_str(), Some("xhigh"));
         assert_eq!(
             doc["model_providers"]["relaydesk"]["base_url"].as_str(),
@@ -11431,7 +11612,7 @@ model = "gpt-6.1"
 base_url = "http://127.0.0.1:15721/codex/v1"
 "#
         });
-        ProxyService::preserve_foreign_toml_fields_from_existing_config(&mut target, &backup)
+        ProxyService::preserve_foreign_toml_fields_from_existing_config(&mut target, &backup, true)
             .expect("merge foreign fields");
         let config = target["config"].as_str().expect("config text");
         let doc: toml::Value = toml::from_str(config).expect("parse merged");

@@ -242,6 +242,10 @@ pub struct RequestForwarder {
     request_id: String,
     /// 逐次尝试记录缓冲（与 RequestContext 共享，ctx 侧读取计数）
     attempt_records: std::sync::Arc<std::sync::Mutex<Vec<AttemptRecord>>>,
+    /// U10：最近一次 forward 在 mapped_body 定稿时捕获的实发推理强度
+    /// （reasoning.effort 经成员指定档拟合后的值）；timed_forward 取走写入
+    /// 尝试记录，未到达转换点（早期失败）则该次为 None。
+    emitted_effort: std::sync::Mutex<Option<String>>,
     /// 落库用（spawn 后台写，失败仅 warn）
     db: Arc<crate::database::Database>,
 }
@@ -346,6 +350,7 @@ impl RequestForwarder {
             pii_map: std::sync::RwLock::new(pii_mask::PiiMap::default()),
             request_id,
             attempt_records,
+            emitted_effort: std::sync::Mutex::new(None),
             db,
         }
     }
@@ -388,6 +393,13 @@ impl RequestForwarder {
             )
             .await;
         let latency_ms = timer.elapsed().as_millis() as u64;
+        // U10：取走本次尝试的实发推理强度（forward 早期失败未到达转换点时
+        // 为 None，且 take 保证不串到下一次尝试）。
+        let reasoning_effort = self
+            .emitted_effort
+            .lock()
+            .map(|mut slot| slot.take())
+            .unwrap_or_default();
         // 第 4 轮 D3：尝试记录记"这条线路实际会发出的模型"——成功路径
         // 随后用返回的 outbound_model 覆盖（改写真值），失败路径用静态
         // 解析（rd/ 别名 → 上游模型），与休息键/信号查询同口径。
@@ -412,6 +424,7 @@ impl RequestForwarder {
             error_summary: None,
             first_token_ms: None,
             latency_ms,
+            reasoning_effort,
         };
         match &result {
             Ok((response, _, outbound_model)) => {
@@ -2004,6 +2017,23 @@ impl RequestForwarder {
             .and_then(|m| m.as_str())
             .filter(|m| !m.is_empty())
             .map(str::to_string);
+
+        // U10：同一时点捕获实发推理强度——成员指定档拟合（上方注入）与客户端
+        // 原值都已汇进 mapped_body.reasoning.effort，下游 chat/anthropic 转换
+        // 各自把它映射到本通道参数，这里记的是拟合后的规范真值。
+        if let Ok(mut slot) = self.emitted_effort.lock() {
+            *slot = mapped_body
+                .get("reasoning")
+                .and_then(|r| r.get("effort"))
+                .and_then(|e| e.as_str())
+                .map(str::to_string)
+                .or_else(|| {
+                    mapped_body
+                        .get("reasoning_effort")
+                        .and_then(|e| e.as_str())
+                        .map(str::to_string)
+                });
+        }
 
         // Codex→Anthropic: when the model name carries the [1m] marker, strip the
         // suffix and add the context-1m beta header.
@@ -4620,6 +4650,7 @@ mod tests {
             pii_map: std::sync::RwLock::new(pii_mask::PiiMap::default()),
             request_id: "test-request".to_string(),
             attempt_records: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            emitted_effort: std::sync::Mutex::new(None),
             db,
         }
     }

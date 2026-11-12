@@ -74,6 +74,9 @@ pub struct RequestContext {
     pub copilot_optimizer_config: CopilotOptimizerConfig,
     /// §3.6 T5：路由组的规则决策说明（落进 proxy_request_logs.route_why）
     pub route_why: Option<String>,
+    /// U10：客户端请求体声明的推理强度（reasoning.effort / reasoning_effort），
+    /// 无任何尝试实发值时的兜底显示口径。
+    pub reasoning_effort: Option<String>,
     /// 本请求唯一 ID（生成于 ctx 创建时），用于 proxy_attempt_logs 关联
     pub request_id: String,
     /// 转发循环逐次尝试记录（设计稿 4.3），请求结束时批量落库。
@@ -95,6 +98,9 @@ pub struct AttemptRecord {
     pub error_summary: Option<String>,
     pub first_token_ms: Option<u64>,
     pub latency_ms: u64,
+    /// U10：该次尝试实际发出的推理强度（请求体 reasoning.effort 经成员
+    /// 指定档拟合后的真值）；未携带/未到达转换点为 None。
+    pub reasoning_effort: Option<String>,
 }
 
 impl RequestContext {
@@ -206,6 +212,15 @@ impl RequestContext {
             session_id
         );
 
+        // U10：客户端声明的推理强度兜底值；实发值以尝试记录为准
+        // （成员指定档会在转发时把 reasoning.effort 拟合改写）。
+        let reasoning_effort = body
+            .get("reasoning")
+            .and_then(|r| r.get("effort"))
+            .and_then(|e| e.as_str())
+            .or_else(|| body.get("reasoning_effort").and_then(|e| e.as_str()))
+            .map(str::to_string);
+
         Ok(Self {
             start_time,
             app_config,
@@ -221,6 +236,7 @@ impl RequestContext {
             session_client_provided: session_result.client_provided,
             conv_key: conv_key.clone(),
             route_why,
+            reasoning_effort,
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
@@ -235,6 +251,21 @@ impl RequestContext {
             .lock()
             .map(|records| records.len() as u32)
             .unwrap_or(0)
+    }
+
+    /// U10：最近一次尝试实际发出的推理强度；无尝试实发值时回退到客户端
+    /// 请求体声明的 reasoning.effort（失败请求同样算数——尝试记录含失败行）。
+    pub fn emitted_reasoning_effort(&self) -> Option<String> {
+        self.attempt_records
+            .lock()
+            .ok()
+            .and_then(|records| {
+                records
+                    .iter()
+                    .rev()
+                    .find_map(|r| r.reasoning_effort.clone())
+            })
+            .or_else(|| self.reasoning_effort.clone())
     }
 
     /// 创建 RequestForwarder

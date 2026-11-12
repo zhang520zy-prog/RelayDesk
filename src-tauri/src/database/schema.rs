@@ -212,6 +212,7 @@ impl Database {
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
             attempts INTEGER NOT NULL DEFAULT 1,
             route_why TEXT,
+            reasoning_effort TEXT,
             data_source TEXT NOT NULL DEFAULT 'proxy'
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -245,6 +246,7 @@ impl Database {
                 started_at INTEGER NOT NULL, outcome TEXT NOT NULL,
                 status_code INTEGER, error_class TEXT, error_summary TEXT,
                 first_token_ms INTEGER, latency_ms INTEGER NOT NULL,
+                reasoning_effort TEXT,
                 PRIMARY KEY (request_id, attempt_no)
             )",
             [],
@@ -603,6 +605,11 @@ impl Database {
                         Self::migrate_v21_to_v22(conn)?;
                         Self::set_user_version(conn, 22)?;
                     }
+                    22 => {
+                        log::debug!("迁移数据库从 v22 到 v23（请求/尝试日志加推理强度列）");
+                        Self::migrate_v22_to_v23(conn)?;
+                        Self::set_user_version(conn, 23)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -807,6 +814,7 @@ impl Database {
             "INTEGER NOT NULL DEFAULT 1",
         )?;
         Self::add_column_if_missing(conn, "proxy_request_logs", "route_why", "TEXT")?;
+        Self::add_column_if_missing(conn, "proxy_request_logs", "reasoning_effort", "TEXT")?;
         // 尝试级记录表（设计稿 4.3）
         conn.execute(
             "CREATE TABLE IF NOT EXISTS proxy_attempt_logs (
@@ -815,11 +823,13 @@ impl Database {
                 started_at INTEGER NOT NULL, outcome TEXT NOT NULL,
                 status_code INTEGER, error_class TEXT, error_summary TEXT,
                 first_token_ms INTEGER, latency_ms INTEGER NOT NULL,
+                reasoning_effort TEXT,
                 PRIMARY KEY (request_id, attempt_no)
             )",
             [],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        Self::add_column_if_missing(conn, "proxy_attempt_logs", "reasoning_effort", "TEXT")?;
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_attempt_provider_time
              ON proxy_attempt_logs(app_type, provider_id, started_at)",
@@ -1756,6 +1766,18 @@ impl Database {
                 [],
             )
             .map_err(|e| AppError::Database(format!("v22 迁移（自动组出队）失败: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// U10：请求日志与尝试记录补"实际发出的推理强度"列（请求体
+    /// reasoning.effort，含成员指定档拟合后的真值；历史行 NULL）。
+    fn migrate_v22_to_v23(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(conn, "proxy_request_logs", "reasoning_effort", "TEXT")?;
+        }
+        if Self::table_exists(conn, "proxy_attempt_logs")? {
+            Self::add_column_if_missing(conn, "proxy_attempt_logs", "reasoning_effort", "TEXT")?;
         }
         Ok(())
     }
@@ -4108,6 +4130,71 @@ mod tests {
             .query_map([], |row| row.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(queued, ["lane-a", "user-pool"]);
+        Ok(())
+    }
+
+    /// U10：v22→v23 给 request/attempt 日志补 reasoning_effort 列，存量行保留。
+    #[test]
+    fn migrate_v22_to_v23_adds_reasoning_effort_to_existing_log_tables() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        // 模拟 v22 形状：两张日志表都没有 reasoning_effort
+        conn.execute(
+            "CREATE TABLE proxy_request_logs (
+                request_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL,
+                app_type TEXT NOT NULL, model TEXT NOT NULL,
+                status_code INTEGER NOT NULL, created_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE TABLE proxy_attempt_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL,
+                attempt_index INTEGER NOT NULL, provider_id TEXT NOT NULL,
+                model TEXT, status_code INTEGER, created_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO proxy_request_logs
+             (request_id, provider_id, app_type, model, status_code, created_at)
+             VALUES ('r1','p','codex','m',200,1)",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO proxy_attempt_logs
+             (request_id, attempt_index, provider_id, model, status_code, created_at)
+             VALUES ('r1',0,'p','m',200,1)",
+            [],
+        )?;
+        Database::set_user_version(&conn, 22)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        assert!(Database::has_column(
+            &conn,
+            "proxy_request_logs",
+            "reasoning_effort"
+        )?);
+        assert!(Database::has_column(
+            &conn,
+            "proxy_attempt_logs",
+            "reasoning_effort"
+        )?);
+        // 存量行不受影响，新列可写
+        let request_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))?;
+        assert_eq!(request_count, 1);
+        conn.execute(
+            "UPDATE proxy_attempt_logs SET reasoning_effort = 'high' WHERE request_id = 'r1'",
+            [],
+        )?;
+        let effort: Option<String> = conn.query_row(
+            "SELECT reasoning_effort FROM proxy_attempt_logs WHERE request_id = 'r1'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(effort.as_deref(), Some("high"));
         Ok(())
     }
 }

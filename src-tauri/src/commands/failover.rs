@@ -551,6 +551,21 @@ pub struct RecentRequestView {
     pub created_at: i64,
     /// §3.6 T5：命中的分组规则/同轮沿用说明（"为什么用这个模型"）
     pub route_why: Option<String>,
+    /// U10：实际发出的推理强度（历史行 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
+/// U10：路由页「当前」行的最近一次实发尝试（失败也算）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LatestAttemptView {
+    pub provider_id: String,
+    /// 实际发往上游的模型名
+    pub model: String,
+    /// 实际发出的推理强度（未携带为 None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -563,6 +578,9 @@ pub struct RoutingView {
     pub candidates: Vec<RoutingViewRow>,
     /// 最近几条代理请求回放（倒序）
     pub recent_requests: Vec<RecentRequestView>,
+    /// U10：最近一次实发尝试（含失败）；无尝试记录为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_attempt: Option<LatestAttemptView>,
     /// 自动检测代理被降级绕过的冷却截止 epoch 秒（未降级为 None）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_proxy_bypass_until: Option<i64>,
@@ -909,9 +927,21 @@ pub async fn get_routing_view(
                 duration_ms: log.duration_ms,
                 created_at: log.created_at,
                 route_why: log.route_why,
+                reasoning_effort: log.reasoning_effort,
             }
         })
         .collect();
+
+    // U10：「当前」行取最近一次实发尝试（proxy_attempt_logs，失败也算）
+    let latest_attempt =
+        state
+            .db
+            .latest_attempt_status(&app_type)
+            .map(|(provider_id, model, reasoning_effort)| LatestAttemptView {
+                provider_id,
+                model,
+                reasoning_effort,
+            });
 
     let auto_proxy_bypass_until = state
         .db
@@ -933,6 +963,7 @@ pub async fn get_routing_view(
         strategy_active: failover_enabled && effective_lanes >= 2,
         candidates,
         recent_requests,
+        latest_attempt,
         auto_proxy_bypass_until,
     })
 }

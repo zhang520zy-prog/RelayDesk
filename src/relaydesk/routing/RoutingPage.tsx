@@ -213,10 +213,12 @@ function AppRoutingCard({
     ).padStart(2, "0")}`;
   };
 
-  // §3.7.2 顶部状态条：最近一次请求落在哪条线路哪个模型
+  // §3.7.2/U10 顶部状态条：最近一次实发尝试（失败也算）落在哪条线路、
+  // 什么模型 · 推理强度；route_why 仍取最近一条请求日志
   const latestReq = view?.recentRequests?.[0];
-  const latestLane = latestReq
-    ? view?.candidates.find((c) => c.providerId === latestReq.providerId)
+  const latestAttempt = view?.latestAttempt;
+  const latestLane = latestAttempt
+    ? view?.candidates.find((c) => c.providerId === latestAttempt.providerId)
     : undefined;
 
   // §3.7.4/3.7.6 规则一句话化：条件 AND 连接 + 目标成员
@@ -307,13 +309,22 @@ function AppRoutingCard({
       )}
       {view && (
         <>
-          {view.failoverEnabled && latestReq && (
+          {view.failoverEnabled && (latestAttempt || latestReq) && (
             <div className="rd-route-now">
               <p className="rd-route-now__line">
                 {t("currentRoute", {
-                  lane: latestReq.providerName,
-                  model:
-                    latestReq.upstreamModel ?? latestReq.requestModel ?? "—",
+                  lane: latestAttempt
+                    ? (latestLane?.providerName ?? latestAttempt.providerId)
+                    : (latestReq?.providerName ?? "—"),
+                  model: latestAttempt
+                    ? `${latestAttempt.model}${
+                        latestAttempt.reasoningEffort
+                          ? ` · ${latestAttempt.reasoningEffort}`
+                          : ""
+                      }`
+                    : (latestReq?.upstreamModel ??
+                      latestReq?.requestModel ??
+                      "—"),
                   fb:
                     latestLane?.firstByteMs != null
                       ? `${(latestLane.firstByteMs / 1000).toFixed(1)}s`
@@ -327,7 +338,7 @@ function AppRoutingCard({
               </p>
               <p className="rd-route-now__why">
                 {t("routeWhyLabel", {
-                  why: latestReq.routeWhy ?? t("routeWhyDefault"),
+                  why: latestReq?.routeWhy ?? t("routeWhyDefault"),
                 })}
               </p>
             </div>

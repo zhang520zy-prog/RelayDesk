@@ -89,6 +89,9 @@ pub struct RequestLog {
     pub attempts: u32,
     /// §3.6 T5：分组规则的决策说明（"为什么用这个模型"），无规则命中为 None
     pub route_why: Option<String>,
+    /// U10：实际发出的推理强度（reasoning.effort，成员指定档拟合后的真值；
+    /// 未携带为 None）
+    pub reasoning_effort: Option<String>,
 }
 
 /// 使用量记录器
@@ -177,8 +180,9 @@ impl<'a> UsageLogger<'a> {
                 input_token_semantics,
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, first_token_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, attempts, route_why, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)"
+                provider_type, is_streaming, cost_multiplier, attempts, route_why,
+                reasoning_effort, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)"
         );
         let affected_rows = conn
             .execute(
@@ -210,6 +214,7 @@ impl<'a> UsageLogger<'a> {
                     log.cost_multiplier,
                     log.attempts as i64,
                     log.route_why,
+                    log.reasoning_effort,
                     created_at,
                 ],
             )
@@ -273,6 +278,7 @@ impl<'a> UsageLogger<'a> {
         error_message: String,
         latency_ms: u64,
         attempts: u32,
+        reasoning_effort: Option<String>,
     ) -> Result<(), AppError> {
         let request_model = model.clone();
         let log = RequestLog {
@@ -295,6 +301,7 @@ impl<'a> UsageLogger<'a> {
             cost_multiplier: "1.0".to_string(),
             attempts,
             route_why: None,
+            reasoning_effort,
         };
 
         self.log_request(&log)
@@ -317,6 +324,7 @@ impl<'a> UsageLogger<'a> {
         session_id: Option<String>,
         provider_type: Option<String>,
         attempts: u32,
+        reasoning_effort: Option<String>,
     ) -> Result<(), AppError> {
         let request_model = model.clone();
         let log = RequestLog {
@@ -339,6 +347,7 @@ impl<'a> UsageLogger<'a> {
             cost_multiplier: "1.0".to_string(),
             attempts,
             route_why: None,
+            reasoning_effort,
         };
 
         self.log_request(&log)
@@ -473,6 +482,7 @@ impl<'a> UsageLogger<'a> {
         is_streaming: bool,
         attempts: u32,
         route_why: Option<String>,
+        reasoning_effort: Option<String>,
     ) -> Result<(), AppError> {
         let pricing = self.get_model_pricing(&pricing_model)?;
 
@@ -511,6 +521,7 @@ impl<'a> UsageLogger<'a> {
             cost_multiplier: cost_multiplier.to_string(),
             attempts,
             route_why,
+            reasoning_effort,
         };
 
         self.log_request(&log)
@@ -548,6 +559,7 @@ mod tests {
             cost_multiplier: "1".to_string(),
             attempts: 1,
             route_why: None,
+            reasoning_effort: None,
         }
     }
 
@@ -594,6 +606,7 @@ mod tests {
             false,
             2,
             Some("组「测试」规则:压缩→lane·model".to_string()),
+            None,
         )?;
 
         // 验证记录已插入
@@ -772,6 +785,7 @@ mod tests {
             "Internal Server Error".to_string(),
             50,
             1,
+            None,
         )?;
 
         // 验证错误记录已插入
@@ -811,6 +825,7 @@ mod tests {
             cost_multiplier: "1".to_string(),
             attempts: 1,
             route_why: None,
+            reasoning_effort: None,
         };
 
         logger.log_request(&log)?;

@@ -544,4 +544,59 @@ describe("RoutingPage queue management", () => {
     expect(screen.queryByText(/50%/)).not.toBeInTheDocument();
     expect(screen.queryByText("较慢")).not.toBeInTheDocument();
   });
+
+  // U10：「当前」行显示最近一次实发尝试的 模型 · 推理强度——
+  // 即使该请求失败（request log 记的是请求别名/错误），
+  // attempt 行仍带真值；该线路没有该模型首字节数据时显"暂无数据"
+  // 而不借用其他模型的读数。
+  it("status_bar_shows_latest_attempt_model_even_on_failure", async () => {
+    const attemptView: RoutingView = {
+      ...claudeView,
+      candidates: [
+        {
+          providerId: "p1",
+          providerName: "P-One",
+          circuit: "closed",
+          todayRequests: 1,
+          avgLatencyMs: 120,
+          successRate: 0.5,
+          weight: 1,
+          isCurrent: true,
+          // 该线路对 gpt-6-astra 没有首字节读数 → 必须显"暂无数据"
+        },
+      ],
+      latestAttempt: {
+        providerId: "p1",
+        model: "gpt-6-astra",
+        reasoningEffort: "xhigh",
+      },
+      recentRequests: [
+        {
+          providerId: "p1",
+          providerName: "P-One",
+          requestModel: "rd/auto/gpt-6-astra",
+          statusCode: 504,
+          errorMessage: "流式响应首包超时",
+          durationMs: 240000,
+          createdAt: 1_763_700_000,
+        },
+      ],
+    };
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(appType === "claude" ? attemptView : emptyView);
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    expect(
+      await screen.findByText(/gpt-6-astra · xhigh/),
+    ).toBeInTheDocument();
+    // 没有该模型首字节读数 → "首字节 暂无数据"，不借用其他模型数值
+    expect(
+      screen.getByText(/当前：.*首字节 暂无数据/),
+    ).toBeInTheDocument();
+    // 失败请求的 requestModel（rd/auto 别名）不得顶替实发模型显示
+    expect(screen.queryByText(/当前：.*rd\/auto/)).not.toBeInTheDocument();
+  });
 });

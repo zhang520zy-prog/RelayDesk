@@ -384,6 +384,7 @@ struct ClaudeUsageLog {
     status_code: u16,
     is_streaming: bool,
     attempts: u32,
+    reasoning_effort: Option<String>,
 }
 
 fn prepare_claude_usage_log(
@@ -418,6 +419,7 @@ fn prepare_claude_usage_log(
         status_code,
         is_streaming,
         attempts: ctx.attempt_count(),
+        reasoning_effort: ctx.emitted_reasoning_effort(),
     })
 }
 
@@ -436,6 +438,7 @@ async fn write_claude_usage_log(state: &ProxyState, log: ClaudeUsageLog) {
         log.status_code,
         Some(log.session_id),
         log.attempts,
+        log.reasoning_effort,
     )
     .await;
 }
@@ -543,6 +546,7 @@ async fn handle_claude_transform(
             let start_time = ctx.start_time;
             let session_id = ctx.session_id.clone();
             let attempts = ctx.attempt_count();
+            let reasoning_effort = ctx.emitted_reasoning_effort();
             // 用 ctx 的 app_type：Claude Desktop 网关也走此转换路径，硬编码
             // "claude" 会把 claude-desktop 的行错记到 claude 名下
             let app_type_str = ctx.app_type_str;
@@ -563,6 +567,7 @@ async fn handle_claude_transform(
                         let session_id = session_id.clone();
                         let request_model = request_model.clone();
                         let outbound_model = fallback_model.clone();
+                        let reasoning_effort = reasoning_effort.clone();
 
                         tokio::spawn(async move {
                             log_usage(
@@ -579,6 +584,7 @@ async fn handle_claude_transform(
                                 status_code,
                                 Some(session_id),
                                 attempts,
+                                reasoning_effort,
                             )
                             .await;
                         });
@@ -1390,6 +1396,7 @@ async fn handle_codex_xai_native_responses_rewrite(
                     let provider_id = ctx.provider.id.clone();
                     let session_id = ctx.session_id.clone();
                     let attempts = ctx.attempt_count();
+                    let reasoning_effort = ctx.emitted_reasoning_effort();
                     let latency_ms = ctx.latency_ms();
                     async move {
                         log_usage(
@@ -1406,6 +1413,7 @@ async fn handle_codex_xai_native_responses_rewrite(
                             status.as_u16(),
                             Some(session_id),
                             attempts,
+                            reasoning_effort.clone(),
                         )
                         .await;
                     }
@@ -1476,6 +1484,7 @@ async fn handle_codex_chat_to_responses_transform(
             let start_time = ctx.start_time;
             let session_id = ctx.session_id.clone();
             let attempts = ctx.attempt_count();
+            let reasoning_effort = ctx.emitted_reasoning_effort();
 
             Some(SseUsageCollector::new(
                 start_time,
@@ -1504,6 +1513,7 @@ async fn handle_codex_chat_to_responses_transform(
                     let request_model = request_model.clone();
                     let outbound_model = fallback_model.clone();
                     let session_id = session_id.clone();
+                    let reasoning_effort = reasoning_effort.clone();
 
                     tokio::spawn(async move {
                         log_usage(
@@ -1520,6 +1530,7 @@ async fn handle_codex_chat_to_responses_transform(
                             status.as_u16(),
                             Some(session_id),
                             attempts,
+                            reasoning_effort.clone(),
                         )
                         .await;
                     });
@@ -1627,6 +1638,7 @@ async fn handle_codex_chat_to_responses_transform(
             let provider_id = ctx.provider.id.clone();
             let session_id = ctx.session_id.clone();
             let attempts = ctx.attempt_count();
+            let reasoning_effort = ctx.emitted_reasoning_effort();
             let latency_ms = ctx.latency_ms();
             async move {
                 log_usage(
@@ -1643,6 +1655,7 @@ async fn handle_codex_chat_to_responses_transform(
                     status.as_u16(),
                     Some(session_id),
                     attempts,
+                    reasoning_effort.clone(),
                 )
                 .await;
             }
@@ -1794,6 +1807,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             let provider_id = ctx.provider.id.clone();
             let session_id = ctx.session_id.clone();
             let attempts = ctx.attempt_count();
+            let reasoning_effort = ctx.emitted_reasoning_effort();
             let latency_ms = ctx.latency_ms();
             async move {
                 log_usage(
@@ -1810,6 +1824,7 @@ async fn handle_codex_anthropic_to_responses_transform(
                     status.as_u16(),
                     Some(session_id),
                     attempts,
+                    reasoning_effort.clone(),
                 )
                 .await;
             }
@@ -1861,6 +1876,7 @@ fn build_codex_anthropic_sse_response(
         let start_time = ctx.start_time;
         let session_id = ctx.session_id.clone();
         let attempts = ctx.attempt_count();
+        let reasoning_effort = ctx.emitted_reasoning_effort();
 
         Some(SseUsageCollector::new(
             start_time,
@@ -1883,6 +1899,7 @@ fn build_codex_anthropic_sse_response(
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
                 let session_id = session_id.clone();
+                let reasoning_effort = reasoning_effort.clone();
 
                 tokio::spawn(async move {
                     log_usage(
@@ -1899,6 +1916,7 @@ fn build_codex_anthropic_sse_response(
                         status.as_u16(),
                         Some(session_id),
                         attempts,
+                        reasoning_effort,
                     )
                     .await;
                 });
@@ -2920,6 +2938,7 @@ fn log_forward_error(
         Some(ctx.session_id.clone()),
         None,
         ctx.attempt_count(),
+        ctx.emitted_reasoning_effort(),
     ) {
         log::warn!("记录失败请求日志失败: {e}");
     }
@@ -2944,6 +2963,7 @@ async fn log_usage(
     status_code: u16,
     session_id: Option<String>,
     attempts: u32,
+    reasoning_effort: Option<String>,
 ) {
     use super::usage::logger::UsageLogger;
 
@@ -2981,6 +3001,7 @@ async fn log_usage(
         is_streaming,
         attempts,
         None, // route_why
+        reasoning_effort,
     ) {
         log::warn!("[USG-001] 记录使用量失败: {e}");
     }
