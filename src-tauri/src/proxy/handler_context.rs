@@ -130,11 +130,15 @@ impl RequestContext {
         let start_time = Instant::now();
 
         // 从数据库读取应用级代理配置（per-app）
-        let app_config = state
+        let mut app_config = state
             .db
             .get_proxy_config_for_app(app_type_str)
             .await
             .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
+
+        // R1：auto_failover_enabled 列已废弃，装载时覆写为派生值
+        // （接管 && 未暂停 && 队列真实线路 ≥2），下游所有消费点零改动
+        app_config.auto_failover_enabled = state.db.failover_active(app_type_str);
 
         // 从数据库读取整流器配置
         let rectifier_config = state.db.get_rectifier_config().unwrap_or_default();

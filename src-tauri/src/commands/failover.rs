@@ -572,7 +572,18 @@ pub struct LatestAttemptView {
 #[serde(rename_all = "camelCase")]
 pub struct RoutingView {
     pub strategy: String,
+    /// R1：自动切换是否生效（派生：接管 && 未暂停 && 队列真实线路 ≥2）
     pub failover_enabled: bool,
+    /// R1：该应用是否已被 RelayDesk 接管（未接管时前端只显示一行说明）
+    #[serde(default)]
+    pub taken_over: bool,
+    /// R1：「高级 → 暂停自动切换」用户开关状态
+    #[serde(default)]
+    pub failover_paused: bool,
+    /// R1：队列里启用的真实线路数（分组/不支持转移的不计）——
+    /// 「自动切换中 · N 条线路」「只有一条线路」的统一口径
+    #[serde(default)]
+    pub enabled_lanes: usize,
     /// 路由策略实际生效：故障转移开启且有效线路 ≥2 条
     pub strategy_active: bool,
     pub candidates: Vec<RoutingViewRow>,
@@ -596,15 +607,20 @@ pub async fn get_routing_view(
 ) -> Result<RoutingView, String> {
     require_failover_app(&app_type)?;
 
-    let failover_enabled = state
+    let taken_over = state
         .db
         .get_proxy_config_for_app(&app_type)
         .await
-        .map(|c| c.auto_failover_enabled)
+        .map(|c| c.enabled)
         .unwrap_or(false);
+    // R1：路由开关派生——接管 && 未暂停 && 队列真实线路 ≥2
+    let failover_enabled = state.db.failover_active(&app_type);
+    let failover_paused = state.db.failover_paused(&app_type);
+    let enabled_lanes = state.db.enabled_lanes(&app_type).len();
 
-    // codex：读视图时补物化新登录账号的线路，新账号自动出现在候选里
-    if failover_enabled && app_type == "codex" {
+    // codex：读视图时补物化新登录账号的线路，新账号自动出现在候选里；
+    // R1 门槛=已接管（物化是凑线路机制，与当前切换是否激活无关）
+    if taken_over && app_type == "codex" {
         let codex_state = app.state::<crate::commands::codex_oauth::CodexOAuthState>();
         if let Err(e) = sync_codex_account_lanes(&state.db, &codex_state.0, true).await {
             log::warn!("[RoutingView] codex account lane sync failed: {e}");
@@ -626,8 +642,9 @@ pub async fn get_routing_view(
         })
         .or_else(|| state.db.get_current_provider(&app_type).ok().flatten());
 
-    // 候选：故障转移开=队列顺序；关=仅当前 provider
-    let rows: Vec<(String, String)> = if failover_enabled {
+    // R1 候选：已接管=队列顺序（队列管理就是启用机制，暂停/单线路时
+    // 也必须可见可管）；未接管=仅当前 provider
+    let rows: Vec<(String, String)> = if taken_over {
         state
             .db
             .get_failover_queue(&app_type)
@@ -960,6 +977,9 @@ pub async fn get_routing_view(
     Ok(RoutingView {
         strategy,
         failover_enabled,
+        taken_over,
+        failover_paused,
+        enabled_lanes,
         strategy_active: failover_enabled && effective_lanes >= 2,
         candidates,
         recent_requests,
@@ -994,24 +1014,20 @@ pub async fn restore_auto_proxy(state: tauri::State<'_, AppState>) -> Result<(),
     Ok(())
 }
 
-/// 获取指定应用的自动故障转移开关状态（从 proxy_config 表读取）
+/// 获取指定应用的自动切换状态——R1 起返回派生值
+/// （接管 && 未暂停 && 队列真实线路 ≥2），不再回读废弃列
 #[tauri::command]
 pub async fn get_auto_failover_enabled(
     state: tauri::State<'_, AppState>,
     app_type: String,
 ) -> Result<bool, String> {
     require_failover_app(&app_type)?;
-    state
-        .db
-        .get_proxy_config_for_app(&app_type)
-        .await
-        .map(|config| config.auto_failover_enabled)
-        .map_err(|e| e.to_string())
+    Ok(state.db.failover_active(&app_type))
 }
 
-/// 设置指定应用的自动故障转移开关状态（写入 proxy_config 表）
-///
-/// 注意：关闭故障转移时不会清除队列，队列内容会保留供下次开启时使用
+/// R1：兼容旧调用的薄壳——
+/// `enabled=true` 等价「接管入口」：一键接管 + 队列播种 + 切 P1 + 解除暂停；
+/// `enabled=false` 等价「暂停自动切换」：暂停标志置位（不动接管、不清队列）。
 #[tauri::command]
 pub async fn set_auto_failover_enabled(
     app: tauri::AppHandle,
@@ -1021,7 +1037,7 @@ pub async fn set_auto_failover_enabled(
 ) -> Result<(), String> {
     require_failover_app(&app_type)?;
     log::info!(
-        "[Failover] Setting auto_failover_enabled: app_type='{app_type}', enabled={enabled}"
+        "[Failover] set_auto_failover_enabled(R1语义): app_type='{app_type}', enabled={enabled}"
     );
 
     // codex：先把托管 ChatGPT 账号物化为线路 provider，让随后的
@@ -1033,9 +1049,6 @@ pub async fn set_auto_failover_enabled(
         }
     }
 
-    // 开启：队列播种 → 未接管时自动接管 → 切 P1 → 置位开关，全在
-    // ProxyService::enable_failover_for_app 内完成；任一步失败都不会留下
-    // “开关开了但流量未走代理”的脏状态。
     let p1_provider_id = if enabled {
         state
             .proxy_service
@@ -1052,6 +1065,10 @@ pub async fn set_auto_failover_enabled(
             .db
             .update_proxy_config_for_app(config)
             .await
+            .map_err(|e| e.to_string())?;
+        state
+            .db
+            .set_failover_paused(&app_type, true)
             .map_err(|e| e.to_string())?;
         String::new()
     };
@@ -1073,6 +1090,26 @@ pub async fn set_auto_failover_enabled(
         }
     }
 
+    Ok(())
+}
+
+/// 「高级 → 暂停自动切换」：仅置暂停标志，不动接管、不清队列、不改写应用配置。
+#[tauri::command]
+pub async fn set_failover_paused(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    paused: bool,
+) -> Result<(), String> {
+    require_failover_app(&app_type)?;
+    state
+        .db
+        .set_failover_paused(&app_type, paused)
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "proxy-flags-changed",
+        serde_json::json!({ "appType": app_type, "failoverPaused": paused }),
+    );
     Ok(())
 }
 

@@ -1351,9 +1351,9 @@ fn apply_model_blocking(
             if current.as_deref() != Some(child_id.as_str()) {
                 ProviderService::switch(state, app_type, &child_id)?;
             }
-            // 故障转移已开时把本次 apply 的分组 provider 置顶入队——
+            // R1：应用已接管时把本次 apply 的分组 provider 置顶入队——
             // 队列非空时代理请求只走队首，不入队的切组对接管流量不生效。
-            if state.db.get_proxy_flags_sync(&app_str).1 {
+            if state.db.proxy_takeover_enabled(&app_str) {
                 if let Err(e) = state.db.promote_failover_queue_front(&app_str, &child_id) {
                     log::warn!("[Relay] apply enqueue {child_id} to failover front failed: {e}");
                 }

@@ -552,6 +552,11 @@ export const relayApi = {
     return await invoke("set_auto_failover_enabled", { appType, enabled });
   },
 
+  /** R1：「高级 → 暂停自动切换」——仅置暂停标志，不动接管/队列/应用配置 */
+  async setFailoverPaused(appType: string, paused: boolean): Promise<void> {
+    return await invoke("set_failover_paused", { appType, paused });
+  },
+
   async getAvailableProvidersForFailover(
     appType: string,
   ): Promise<{ id: string; name: string }[]> {
@@ -1037,7 +1042,14 @@ export interface LatestAttempt {
 
 export interface RoutingView {
   strategy: string;
+  /** R1：自动切换是否生效（派生：接管 && 未暂停 && 线路 ≥2） */
   failoverEnabled: boolean;
+  /** R1：该应用是否已被 RelayDesk 接管（未接管时卡片只显示一行说明） */
+  takenOver?: boolean;
+  /** R1：「高级 → 暂停自动切换」开关状态 */
+  failoverPaused?: boolean;
+  /** R1：队列里启用的真实线路数（分组不计） */
+  enabledLanes?: number;
   strategyActive: boolean;
   candidates: RoutingViewRow[];
   /** 自动检测代理被降级绕过的冷却截止 epoch 秒 */

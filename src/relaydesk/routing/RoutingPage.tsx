@@ -57,13 +57,7 @@ type RuleDraft = {
   member: string;
 };
 
-function AppRoutingCard({
-  app,
-  onDisabled,
-}: {
-  app: string;
-  onDisabled: (app: string) => void;
-}) {
+function AppRoutingCard({ app }: { app: string }) {
   const { t } = useTranslation("relaydesk");
   const [view, setView] = useState<RoutingView | null>(null);
   const [error, setError] = useState(false);
@@ -89,20 +83,16 @@ function AppRoutingCard({
   const [ruleDrafts, setRuleDrafts] = useState<Record<string, RuleDraft>>({});
   // §3.7.2 高级区：最多尝试线路数 / 首包超时（应用级代理配置）
   const [appCfg, setAppCfg] = useState<AppProxyConfig | null>(null);
-  const refresh = () => {
+  // R1：未接管的应用只拉轻量视图（一行说明 + 接管入口），不加载线路/分组
+  const loadDetails = (v: RoutingView) => {
+    if (v.takenOver === false) {
+      setAvailable([]);
+      return;
+    }
     relayApi
-      .getRoutingView(app)
-      .then((v) => {
-        setView(v);
-        setError(false);
-        if (!v.failoverEnabled) {
-          onDisabled(app);
-          return [];
-        }
-        return relayApi.getAvailableProvidersForFailover(app);
-      })
+      .getAvailableProvidersForFailover(app)
       .then(setAvailable)
-      .catch(() => setError(true));
+      .catch(() => {});
     // §3.5 M2：路由页加载即对账自动组，再拉分组列表拿到最新状态
     relayApi
       .syncAutoGroups(app)
@@ -138,6 +128,16 @@ function AppRoutingCard({
       .then(setAppCfg)
       .catch(() => setAppCfg(null));
   };
+  const refresh = () => {
+    relayApi
+      .getRoutingView(app)
+      .then((v) => {
+        setView(v);
+        setError(false);
+        loadDetails(v);
+      })
+      .catch(() => setError(true));
+  };
   useEffect(() => {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -151,12 +151,11 @@ function AppRoutingCard({
         .then((v) => {
           setView(v);
           setError(false);
-          if (!v.failoverEnabled) onDisabled(app);
         })
         .catch(() => {});
     }, 5000);
     return () => clearInterval(id);
-  }, [app, onDisabled]);
+  }, [app]);
 
   const write = async (fn: () => Promise<unknown>) => {
     try {
@@ -192,10 +191,10 @@ function AppRoutingCard({
   // 标"无近期数据"，"较慢"徽标也不显示
   const laneDataStale = (c: { lastUsedAt?: number }) =>
     c.lastUsedAt != null && nowSec - c.lastUsedAt > 24 * 3600;
-  // U1：线路数只数真实线路，分组（含其成员）不计入
-  const laneCount = (view?.candidates ?? []).filter(
-    (c) => c.poolStrategy == null,
-  ).length;
+  // U1/R1：线路数只数队列里启用的真实线路（后端统一口径），分组不计入
+  const laneCount =
+    view?.enabledLanes ??
+    (view?.candidates ?? []).filter((c) => c.poolStrategy == null).length;
   const todayTotal = (view?.candidates ?? []).reduce(
     (n, c) => n + c.todayRequests,
     0,
@@ -307,9 +306,28 @@ function AppRoutingCard({
           </button>
         </p>
       )}
-      {view && (
+      {view?.takenOver === false && (
+        <p className="rd-routing-state">
+          {t("routingUntaken", { app: appDisplayName(app) })}{" "}
+          <button
+            type="button"
+            className="rd-sunk-badge"
+            onClick={() =>
+              void write(() => relayApi.setAutoFailoverEnabled(app, true))
+            }
+          >
+            {t("routingTakeover")}
+          </button>
+        </p>
+      )}
+      {actionError && (
+        <p className="rd-routing-error" role="alert">
+          {actionError}
+        </p>
+      )}
+      {view && view.takenOver !== false && (
         <>
-          {view.failoverEnabled && (latestAttempt || latestReq) && (
+          {(latestAttempt || latestReq) && (
             <div className="rd-route-now">
               <p className="rd-route-now__line">
                 {t("currentRoute", {
@@ -343,11 +361,11 @@ function AppRoutingCard({
               </p>
             </div>
           )}
-          {view.failoverEnabled && (
-            <p
-              className={`rd-route-live__status${todayTotal > 0 ? " rd-route-live__status--on" : ""}`}
-            >
-              {todayTotal > 0
+          <p
+            className={`rd-route-live__status${view.failoverEnabled && todayTotal > 0 ? " rd-route-live__status--on" : ""}`}
+          >
+            {view.failoverEnabled
+              ? todayTotal > 0
                 ? `${t("routingStatusActive", {
                     lanes: laneCount,
                     count: todayTotal,
@@ -356,14 +374,11 @@ function AppRoutingCard({
                       ? ` · ${t("routingStatusLastAt", { time: fmtTime(newestUsedAt) })}`
                       : ""
                   }`
-                : t("routingStatusWaiting", { lanes: laneCount })}
-            </p>
-          )}
-          {actionError && (
-            <p className="rd-routing-error" role="alert">
-              {actionError}
-            </p>
-          )}
+                : t("routingStatusWaiting", { lanes: laneCount })
+              : view.failoverPaused
+                ? t("routingPaused")
+                : t("routingAutoOff", { lanes: laneCount })}
+          </p>
           {view.failoverEnabled &&
             (view.candidates.length === 0 ? (
               <p className="rd-routing-state">{t("routeLiveEmpty")}</p>
@@ -383,7 +398,7 @@ function AppRoutingCard({
                 ))}
               </div>
             ))}
-          {view.failoverEnabled && (view.recentRequests?.length ?? 0) > 0 && (
+          {(view.recentRequests?.length ?? 0) > 0 && (
             <div className="rd-route-recent" aria-label={t("recentRequests")}>
               <span className="rd-route-recent__title">
                 {t("recentRequests")}
@@ -1274,46 +1289,41 @@ function AppRoutingCard({
                         }
                       />
                     )}
-                    {view.failoverEnabled && (
-                      <span className="rd-route-live__row-mgmt">
-                        <button
-                          type="button"
-                          aria-label={`${c.providerName} ${t("moveUp")}`}
-                          disabled={i === 0}
-                          onClick={() => move(i, -1)}
-                        >
-                          <ChevronUp size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`${c.providerName} ${t("moveDown")}`}
-                          disabled={i === view.candidates.length - 1}
-                          onClick={() => move(i, 1)}
-                        >
-                          <ChevronDown size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`${c.providerName} ${t("queueRemove")}`}
-                          title={t("queueRemoveHint")}
-                          onClick={() =>
-                            void write(() =>
-                              relayApi.removeFromFailoverQueue(
-                                app,
-                                c.providerId,
-                              ),
-                            )
-                          }
-                        >
-                          <X size={13} />
-                        </button>
-                      </span>
-                    )}
+                    <span className="rd-route-live__row-mgmt">
+                      <button
+                        type="button"
+                        aria-label={`${c.providerName} ${t("moveUp")}`}
+                        disabled={i === 0}
+                        onClick={() => move(i, -1)}
+                      >
+                        <ChevronUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${c.providerName} ${t("moveDown")}`}
+                        disabled={i === view.candidates.length - 1}
+                        onClick={() => move(i, 1)}
+                      >
+                        <ChevronDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${c.providerName} ${t("queueRemove")}`}
+                        title={t("queueRemoveHint")}
+                        onClick={() =>
+                          void write(() =>
+                            relayApi.removeFromFailoverQueue(app, c.providerId),
+                          )
+                        }
+                      >
+                        <X size={13} />
+                      </button>
+                    </span>
                   </div>
                 ))}
               </div>
             )}
-            {view.failoverEnabled && available.length > 0 && (
+            {available.length > 0 && (
               <select
                 className="rd-select rd-route-live__add"
                 value=""
@@ -1429,6 +1439,23 @@ function AppRoutingCard({
               <div className="rd-setting-row">
                 <label
                   className="rd-sink-toggle"
+                  title={t("pauseAutoSwitchHint")}
+                >
+                  <input
+                    type="checkbox"
+                    checked={!!view.failoverPaused}
+                    onChange={(e) =>
+                      void write(() =>
+                        relayApi.setFailoverPaused(app, e.target.checked),
+                      )
+                    }
+                  />
+                  {t("pauseAutoSwitch")}
+                </label>
+              </div>
+              <div className="rd-setting-row">
+                <label
+                  className="rd-sink-toggle"
                   title={t("autoGroupsToggleHint")}
                 >
                   <input
@@ -1465,68 +1492,13 @@ function appDisplayName(app: string): string {
 
 export function RoutingPage() {
   const { t } = useTranslation("relaydesk");
-  // 只显示正在使用路由的 agent；未启用的不渲染卡片（死命令：不堆信息）
-  const [enabled, setEnabled] = useState<Record<string, boolean>>({});
-  const [loaded, setLoaded] = useState(false);
-  const [toggleErr, setToggleErr] = useState<string | null>(null);
-  useEffect(() => {
-    void Promise.all(
-      ROUTED_APPS.map((app) =>
-        relayApi
-          .getAutoFailoverEnabled(app)
-          .then((v) => [app, v] as const)
-          .catch(() => [app, false] as const),
-      ),
-    ).then((rows) => {
-      setEnabled(Object.fromEntries(rows));
-      setLoaded(true);
-    });
-  }, []);
-  const markDisabled = (app: string) =>
-    setEnabled((m) => (m[app] ? { ...m, [app]: false } : m));
-  const toggle = (app: string, on: boolean) => {
-    setToggleErr(null);
-    void relayApi
-      .setAutoFailoverEnabled(app, on)
-      .then(() => setEnabled((m) => ({ ...m, [app]: on })))
-      .catch((e) => setToggleErr(typeof e === "string" ? e : String(e)));
-  };
-  const active = ROUTED_APPS.filter((a) => enabled[a]);
+  // R1：没有路由开关——按应用固定顺序渲染；每张卡片自己按接管态
+  // 决定显示完整区块还是一行说明 + 接管入口
   return (
     <div className="rd-settings">
       <p className="rd-routing-page-hint">{t("routingPageHint")}</p>
-      <div
-        className="rd-enable-strip"
-        role="group"
-        aria-label={t("enableRouting")}
-      >
-        <span className="rd-enable-strip__label">{t("enableRouting")}</span>
-        {ROUTED_APPS.map((app) => (
-          <label
-            key={app}
-            className="rd-sink-toggle"
-            title={t("failoverToggleHint")}
-          >
-            <input
-              type="checkbox"
-              checked={!!enabled[app]}
-              disabled={!loaded}
-              onChange={(e) => toggle(app, e.target.checked)}
-            />
-            {appDisplayName(app)}
-          </label>
-        ))}
-        {toggleErr && (
-          <span className="rd-routing-error" role="alert">
-            {toggleErr}
-          </span>
-        )}
-      </div>
-      {loaded && active.length === 0 && (
-        <p className="rd-routing-state">{t("routingNoActive")}</p>
-      )}
-      {active.map((app) => (
-        <AppRoutingCard key={app} app={app} onDisabled={markDisabled} />
+      {ROUTED_APPS.map((app) => (
+        <AppRoutingCard key={app} app={app} />
       ))}
     </div>
   );

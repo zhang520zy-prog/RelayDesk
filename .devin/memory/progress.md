@@ -812,3 +812,10 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 结论：中转站上游渠道瞬时故障（~15 分钟），非本地网络/代理问题，已自愈不切换
 - 验证:POST /v1/messages claude-opus-5-5 三 token 各一次(非登录请求,间隔 2s)
 - 待办:若 503 复现→切 `universal-claude-relay-claude-pro`(写 ~/.claude/settings.json env + DB is_current,或 UI 一键切换)
+
+## 2026-11-13 — R1 自动启用路由（简报 20261113，三项第 1 项）
+- 目标：删路由勾选条；接管+≥2 启用线路自动切换；≤1 自动关+说明行；绝不顺带接管；高级区加「暂停自动切换」
+- 已确认事实：`Provider` 无独立 enabled 字段，队列成员=启用线路；`auto_failover_enabled` 列消费面广（router/handlers/response/tray/relay-service），选择保留列但读路径统一改派生
+- 决策与理由：`db.failover_active(app)` = `proxy_takeover_enabled && !failover_paused && enabled_lanes≥2`；`enabled_lanes` 把队列里分组格展开为成员数（与 effective_lanes 同口径）。plan() 三分支：不可转移 current→无条件单路由；active→队列展开；单线路→走队列那一条（尊重分组模型过滤）；其余→current。「新线路自动入队」门槛=proxy_takeover_enabled（入队是凑数机制本身，不能依赖派生计数）。暂停走 settings 键 `failover_paused:{app}`（新键默认 false，不复用旧列防反转语义）
+- 验证：provider_router 65/65 + 新 4 测试（auto_on_2lanes/auto_off_1lane/never_takes_over/pause_freezes）；lib 3179/3179；vitest 246/246（routingPage 23 个按 R1 重写：no_enable_strip/untaken_one_liner/takeover_entry/pause_checkbox/paused_status/auto_off_notice）；tsc+prettier 净；clippy lib 12=基线
+- 待办：commit R1（单独提交）→ R2 模型自动匹配（裸模型→用户分组→派生自动组；sameModel 归一；自动组不入库+v24 迁移删 poolAuto；rd/auto/旧别名兼容；模型列表去重）→ R3 路由页四折叠分区重做

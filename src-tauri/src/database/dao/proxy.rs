@@ -954,19 +954,12 @@ impl Database {
     /// 同步获取应用的 proxy 启用状态和自动故障转移状态
     ///
     /// 用于托盘菜单构建等同步场景
-    /// 返回 (enabled, auto_failover_enabled)
+    /// 返回 (enabled, failover_active)——R1 后第二元是派生值
+    /// （接管 && 未暂停 && 队列真实线路 ≥2），不再回读已废弃的
+    /// auto_failover_enabled 列
     pub fn get_proxy_flags_sync(&self, app_type: &str) -> (bool, bool) {
-        let conn = match self.conn.lock() {
-            Ok(c) => c,
-            Err(_) => return (false, false),
-        };
-
-        conn.query_row(
-            "SELECT enabled, auto_failover_enabled FROM proxy_config WHERE app_type = ?1",
-            [app_type],
-            |row| Ok((row.get::<_, i32>(0)? != 0, row.get::<_, i32>(1)? != 0)),
-        )
-        .unwrap_or((false, false))
+        let enabled = self.proxy_takeover_enabled(app_type);
+        (enabled, self.failover_active(app_type))
     }
 
     /// 同步设置应用的 proxy 启用状态和自动故障转移状态

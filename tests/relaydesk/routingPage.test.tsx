@@ -105,6 +105,10 @@ beforeEach(async () => {
       });
       return HttpResponse.json(null);
     }),
+    post("set_failover_paused", async ({ request }) => {
+      calls.push({ cmd: "set_failover_paused", body: await request.json() });
+      return HttpResponse.json(null);
+    }),
     post("add_to_failover_queue", async ({ request }) => {
       calls.push({ cmd: "add_to_failover_queue", body: await request.json() });
       return HttpResponse.json(true);
@@ -127,17 +131,47 @@ beforeEach(async () => {
 });
 
 describe("RoutingPage queue management", () => {
-  it("toggles failover via set_auto_failover_enabled", async () => {
+  // R1：页面没有路由勾选条——接管 + ≥2 条启用线路自动生效
+  it("routing_page_has_no_enable_strip", async () => {
+    render(<RoutingPage />, { wrapper });
+    await screen.findByText(/自动切换中/);
+    expect(
+      screen.queryByRole("checkbox", { name: "Claude" }),
+    ).not.toBeInTheDocument();
+    expect(document.querySelector(".rd-enable-strip")).toBeNull();
+    expect(screen.queryByText("启用路由")).not.toBeInTheDocument();
+  });
+
+  // R1：未接管应用显示一行说明 + 接管入口；点击走一键接管命令
+  it("untaken app shows one-line notice with takeover entry", async () => {
+    const untaken: RoutingView = {
+      strategy: "order",
+      failoverEnabled: false,
+      takenOver: false,
+      strategyActive: false,
+      candidates: [],
+    };
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(appType === "codex" ? untaken : claudeView);
+      }),
+    );
     const user = userEvent.setup();
     render(<RoutingPage />, { wrapper });
-    // 启用条上按应用名勾选；claude 已开，点击即关
-    const toggle = await screen.findByRole("checkbox", { name: "Claude" });
-    await user.click(toggle);
-    await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0].body).toMatchObject({
-      appType: "claude",
-      enabled: false,
-    });
+    expect(
+      await screen.findByText(/ChatGPT 未经 RelayDesk 转发/),
+    ).toBeInTheDocument();
+    const btn = screen.getByRole("button", { name: "启用 RelayDesk 转发" });
+    await user.click(btn);
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.cmd === "set_auto_failover_enabled"),
+      ).toBe(true),
+    );
+    expect(
+      calls.find((c) => c.cmd === "set_auto_failover_enabled")!.body,
+    ).toMatchObject({ appType: "codex", enabled: true });
   });
 
   it("adds an available provider to the queue", async () => {
@@ -174,8 +208,19 @@ describe("RoutingPage queue management", () => {
     ]);
   });
 
-  it("shows the backend error when failover toggle is rejected", async () => {
+  it("shows the backend error when takeover is rejected", async () => {
+    const untaken: RoutingView = {
+      strategy: "order",
+      failoverEnabled: false,
+      takenOver: false,
+      strategyActive: false,
+      candidates: [],
+    };
     server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(appType === "claude" ? untaken : claudeView);
+      }),
       post("set_auto_failover_enabled", () =>
         HttpResponse.json("Claude 配置文件不存在，无法接管", {
           status: 500,
@@ -184,18 +229,58 @@ describe("RoutingPage queue management", () => {
     );
     const user = userEvent.setup();
     render(<RoutingPage />, { wrapper });
-    const toggle = await screen.findByRole("checkbox", { name: "Claude" });
-    await user.click(toggle);
+    await user.click(
+      await screen.findByRole("button", { name: "启用 RelayDesk 转发" }),
+    );
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Claude 配置文件不存在",
     );
+  });
+
+  // R1：高级区「暂停自动切换」是唯一保留的手动开关
+  it("pauses auto-switching from the advanced checkbox", async () => {
+    const user = userEvent.setup();
+    render(<RoutingPage />, { wrapper });
+    await screen.findByText(/自动切换中/);
+    const boxes = screen.getAllByRole("checkbox", {
+      name: "暂停自动切换",
+    });
+    await user.click(boxes[0]);
+    await waitFor(() =>
+      expect(calls.some((c) => c.cmd === "set_failover_paused")).toBe(true),
+    );
+    expect(
+      calls.find((c) => c.cmd === "set_failover_paused")!.body,
+    ).toMatchObject({ appType: "claude", paused: true });
+  });
+
+  it("shows paused status when failoverPaused is set", async () => {
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(
+          appType === "claude"
+            ? {
+                ...claudeView,
+                failoverEnabled: false,
+                failoverPaused: true,
+                enabledLanes: 2,
+              }
+            : emptyView,
+        );
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    expect(
+      await screen.findByText(/已暂停 · 固定走当前线路/),
+    ).toBeInTheDocument();
   });
 
   it("shows an activation status line when failover is on", async () => {
     render(<RoutingPage />, { wrapper });
     // claudeView：failover 开、p1 今日 3 次 → 激活态 + 展开线路数 2
     expect(
-      await screen.findByText(/已激活 · 线路 2 条 · 今日 3 次/),
+      await screen.findByText(/自动切换中 · 2 条线路 · 今日 3 次/),
     ).toBeInTheDocument();
   });
 
@@ -207,7 +292,7 @@ describe("RoutingPage queue management", () => {
     );
     render(<RoutingPage />, { wrapper });
     // mock 对所有应用卡生效，多张卡渲染同一状态行
-    const rows = await screen.findAllByText(/已开启 · 线路 0 条/);
+    const rows = await screen.findAllByText(/自动切换中 · 0 条线路/);
     expect(rows.length).toBeGreaterThan(0);
   });
 
@@ -243,45 +328,49 @@ describe("RoutingPage queue management", () => {
     expect(screen.queryByText("分组·p2")).not.toBeInTheDocument();
   });
 
-  it("hides queue management when failover is off", async () => {
-    server.use(
-      post("get_auto_failover_enabled", () => HttpResponse.json(false)),
-      post("get_routing_view", () => HttpResponse.json(emptyView)),
-    );
-    render(<RoutingPage />, { wrapper });
-    // 全部未启用：不渲染任何应用卡，只留启用条与空态提示
-    expect(await screen.findByText(/暂无启用路由的应用/)).toBeInTheDocument();
-    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("combobox", { name: "＋ 加入队列" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /移出队列/ }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("renders no card for failover-off apps", async () => {
+  // R1：自动切换关闭（仅剩 1 条启用线路）时显示说明行，卡片照常渲染
+  it("shows auto-off notice when only one lane is enabled", async () => {
     server.use(
       post("get_routing_view", async ({ request }) => {
         const { appType } = (await request.json()) as { appType: string };
         return HttpResponse.json(
-          appType === "codex"
+          appType === "claude"
             ? {
-                strategy: "order",
+                ...claudeView,
                 failoverEnabled: false,
-                strategyActive: false,
+                enabledLanes: 1,
                 candidates: [{ ...claudeView.candidates[0], isCurrent: true }],
+                recentRequests: [],
+                latestAttempt: undefined,
               }
-            : claudeView,
+            : { ...emptyView, takenOver: false },
         );
       }),
     );
     render(<RoutingPage />, { wrapper });
-    // 只有 claude 启用路由 → 页面只有 Claude 一张卡；codex 的线路信息不出现
+    expect(
+      await screen.findByText(/只有 1 条线路，自动切换已关闭/),
+    ).toBeInTheDocument();
+  });
+
+  // R1：卡片按应用固定顺序全部渲染——未接管的是一行说明，接管的是完整卡
+  it("renders a card for every routed app", async () => {
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(
+          appType === "claude"
+            ? claudeView
+            : { ...emptyView, takenOver: false },
+        );
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
     const headings = await screen.findAllByRole("heading");
-    expect(headings).toHaveLength(1);
-    expect(headings[0]).toHaveTextContent("Claude");
-    expect(screen.queryByText("当前：P-One")).not.toBeInTheDocument();
+    expect(headings.length).toBe(4);
+    // 未接管应用的一行说明 + 接管入口
+    const notices = await screen.findAllByText(/未经 RelayDesk 转发/);
+    expect(notices.length).toBe(3);
   });
 
   it("renders management inside a collapsed 路由管理 section", async () => {
@@ -296,7 +385,7 @@ describe("RoutingPage queue management", () => {
 
   it("shows lane state chips for the enabled card", async () => {
     render(<RoutingPage />, { wrapper });
-    await screen.findByText(/已激活 · 线路 2 条/);
+    await screen.findByText(/自动切换中 · 2 条线路/);
     const strips = document.querySelectorAll(".rd-lane-chips");
     expect(strips.length).toBeGreaterThan(0);
     expect(strips[0].querySelectorAll(".rd-lane-chip").length).toBeGreaterThan(
@@ -341,7 +430,7 @@ describe("RoutingPage queue management", () => {
       }),
     );
     render(<RoutingPage />, { wrapper });
-    expect(await screen.findByText(/线路 3 条/)).toBeInTheDocument();
+    expect(await screen.findByText(/自动切换中 · 3 条线路/)).toBeInTheDocument();
   });
 
   it("edits a pool's model filter and sends sanitized patterns", async () => {

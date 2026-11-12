@@ -3624,6 +3624,8 @@ impl ProxyService {
             .update_proxy_config_for_app(config)
             .await
             .map_err(|e| e.to_string())?;
+        // R1：接管入口同时解除「暂停自动切换」，让派生开关可以生效
+        let _ = self.db.set_failover_paused(app_type, false);
 
         Ok(p1_provider_id)
     }

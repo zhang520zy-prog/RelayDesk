@@ -5421,9 +5421,10 @@ impl ProviderService {
         // Save to database
         state.db.save_provider(app_type.as_str(), &provider)?;
 
-        // 该应用已开启故障转移时新供应商自动入队——避免"加了供应商路由页看不到"。
-        // 失败仅告警不阻塞添加（用户仍可在路由页手动入队）。
-        if state.db.get_proxy_flags_sync(app_type.as_str()).1
+        // R1：应用已接管时新供应商自动入队（入队即"启用线路"，是凑到
+        // 自动切换门槛的机制本身，不能反向依赖派生开关；暂停只影响切换
+        // 不影响队列成员）。失败仅告警不阻塞添加。
+        if state.db.proxy_takeover_enabled(app_type.as_str())
             && crate::proxy::provider_router::provider_supports_failover(
                 app_type.as_str(),
                 &provider,
@@ -7960,8 +7961,8 @@ impl ProviderService {
                 live::sync_live_for_provider_respecting_takeover(state, &app_type, &child)?;
             }
 
-            // 故障转移已开时把缺失的 key 线路补入队尾（幂等，已在队列的跳过）。
-            if state.db.get_proxy_flags_sync(app_type.as_str()).1 {
+            // R1：应用已接管时把缺失的 key 线路补入队尾（幂等，已在队列的跳过）。
+            if state.db.proxy_takeover_enabled(app_type.as_str()) {
                 if let Err(e) = state.db.add_to_failover_queue(app_type.as_str(), &child.id) {
                     log::warn!("[Universal] key lane {} enqueue failed: {e}", child.id);
                 }

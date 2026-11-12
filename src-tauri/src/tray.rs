@@ -642,7 +642,8 @@ fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), A
             return Err(AppError::Message(format!("执行接管失败: {e}")));
         }
 
-        // 3) 设置 auto_failover_enabled = true
+        // 3) 解除暂停（R1 派生开关生效的前提）+ 兼容写入旧标志列
+        app_state.db.set_failover_paused(app_type_str, false)?;
         app_state
             .db
             .set_proxy_flags_sync(app_type_str, true, true)?;
@@ -691,8 +692,10 @@ fn handle_provider_click(
     if let Some(app_state) = app.try_state::<AppState>() {
         let app_type_str = app_type.as_str();
 
-        // 获取当前 proxy 状态，保持 enabled 不变，只关闭 auto_failover
+        // 点选具体线路 = 暂停自动切换并钉到该线路（R1 派生语义）；
+        // 保持 enabled 不变，兼容写入旧标志列
         let (proxy_enabled, _) = app_state.db.get_proxy_flags_sync(app_type_str);
+        app_state.db.set_failover_paused(app_type_str, true)?;
         app_state
             .db
             .set_proxy_flags_sync(app_type_str, proxy_enabled, false)?;

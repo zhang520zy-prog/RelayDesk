@@ -19,6 +19,80 @@ pub struct FailoverQueueItem {
 }
 
 impl Database {
+    /// R1：路由开关按 magpie 方式派生、不入库——
+    /// 已接管（proxy_config.enabled）且未暂停（failover_paused:{app}）且
+    /// 队列里 ≥2 条真实线路（非分组 + 支持故障转移）时自动切换生效。
+    /// 所有读路径（router/handlers/tray/view）统一走这一个口径。
+    pub fn failover_active(&self, app_type: &str) -> bool {
+        self.proxy_takeover_enabled(app_type)
+            && !self.failover_paused(app_type)
+            && self.enabled_lanes(app_type).len() >= 2
+    }
+
+    /// 该应用是否被 RelayDesk 接管（proxy_config.enabled）。
+    pub fn proxy_takeover_enabled(&self, app_type: &str) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        conn.query_row(
+            "SELECT enabled FROM proxy_config WHERE app_type = ?1",
+            [app_type],
+            |row| row.get::<_, i32>(0).map(|v| v != 0),
+        )
+        .unwrap_or(false)
+    }
+
+    /// 「高级 → 暂停自动切换」用户开关（settings 键，默认 false）。
+    pub fn failover_paused(&self, app_type: &str) -> bool {
+        self.get_setting(&format!("failover_paused:{app_type}"))
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "1")
+    }
+
+    pub fn set_failover_paused(&self, app_type: &str, paused: bool) -> Result<(), AppError> {
+        self.set_setting(
+            &format!("failover_paused:{app_type}"),
+            if paused { "1" } else { "0" },
+        )
+    }
+
+    /// 队列里启用的真实线路（按队列顺序去重）——R1 的"启用的线路"
+    /// 唯一口径：真实线路格算 1 条；分组格展开为它的成员线路
+    /// （一个分组格贡献的是成员数，不是 1）。
+    pub fn enabled_lanes(&self, app_type: &str) -> Vec<Provider> {
+        let Ok(all) = self.get_all_providers(app_type) else {
+            return Vec::new();
+        };
+        let Ok(queue) = self.get_failover_queue(app_type) else {
+            return Vec::new();
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut lanes = Vec::new();
+        let mut push = |p: &Provider, lanes: &mut Vec<Provider>| {
+            if crate::proxy::provider_router::provider_supports_failover(app_type, p)
+                && seen.insert(p.id.clone())
+            {
+                lanes.push(p.clone());
+            }
+        };
+        for item in &queue {
+            let Some(p) = all.get(&item.provider_id) else {
+                continue;
+            };
+            if p.is_route_pool() {
+                for id in crate::services::route_pool::pool_member_ids(p) {
+                    if let Some(m) = all.get(&id) {
+                        push(m, &mut lanes);
+                    }
+                }
+            } else {
+                push(p, &mut lanes);
+            }
+        }
+        lanes
+    }
+
     /// 获取故障转移队列（按 sort_index 排序）
     pub fn get_failover_queue(&self, app_type: &str) -> Result<Vec<FailoverQueueItem>, AppError> {
         let conn = lock_conn!(self.conn);

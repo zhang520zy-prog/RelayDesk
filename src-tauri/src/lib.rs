@@ -1659,6 +1659,7 @@ pub fn run() {
             commands::remove_from_failover_queue,
             commands::get_auto_failover_enabled,
             commands::set_auto_failover_enabled,
+            commands::set_failover_paused,
             commands::get_routing_strategy,
             commands::set_routing_strategy,
             commands::get_routing_weight,

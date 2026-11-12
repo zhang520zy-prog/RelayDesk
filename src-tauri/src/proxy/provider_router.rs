@@ -365,23 +365,21 @@ impl ProviderRouter {
             .transpose()?
             .flatten();
 
-        // 检查该应用的自动故障转移开关是否开启（从 proxy_config 表读取）
-        let auto_failover_enabled = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(config) => config.auto_failover_enabled,
-            Err(e) => {
-                log::error!("[{app_type}] 读取 proxy_config 失败: {e}，默认禁用故障转移");
-                false
-            }
-        };
+        // R1：路由状态派生——已接管 && 未暂停 && 队列真实线路 ≥2 才自动切换；
+        // 不再读已废弃的 auto_failover_enabled 列
+        let taken_over = self.db.proxy_takeover_enabled(app_type);
+        let failover_paused = self.db.failover_paused(app_type);
+        let enabled_lanes = self.db.enabled_lanes(app_type);
+        let auto_failover_enabled = taken_over && !failover_paused && enabled_lanes.len() >= 2;
 
-        if auto_failover_enabled
-            && current_provider
-                .as_ref()
-                .is_some_and(|provider| !provider_supports_failover(app_type, provider))
+        if current_provider
+            .as_ref()
+            .is_some_and(|provider| !provider_supports_failover(app_type, provider))
         {
             // A selected Codex Official account is an explicit account choice.
-            // Keep it as a single route even if an old failover setting remains
-            // enabled; retrying would reuse its inbound token for another card.
+            // Keep it as a single route unconditionally — regardless of the
+            // derived failover state; retrying would reuse its inbound token
+            // for another card.
             total_providers = 1;
             slots.push(RouteSlot::Lane(current_provider.expect("checked above")));
         } else if auto_failover_enabled {
@@ -475,31 +473,75 @@ impl ProviderRouter {
                 }
             }
         } else {
-            // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
-            if let Some(current) = current_provider {
-                if current.is_route_pool() {
-                    let all_providers = self.db.get_all_providers(app_type)?;
-                    let mut selected_ids = std::collections::HashSet::new();
-                    let members = self
-                        .expand_pool(
-                            app_type,
-                            &current,
-                            &all_providers,
-                            request_model,
-                            &mut selected_ids,
-                            &mut total_providers,
-                            &mut circuit_open_count,
-                            req,
-                            &mut route_why,
-                            &mut excluded,
-                        )
-                        .await;
-                    if !members.is_empty() {
-                        slots.push(RouteSlot::Pool(members));
+            // 自动切换未生效。已接管+未暂停+恰好 1 条启用线路 → 固定走那一条
+            // （magpie 单 key 语义）；队列格仍按自身语义展开——分组格尊重其
+            // 模型过滤，全被滤掉时回退当前供应商。未接管（不顺带启用任何
+            // 东西）或已暂停（冻结在用户所选线路）→ 仅当前供应商。
+            let single_lane_mode = taken_over && !failover_paused && enabled_lanes.len() == 1;
+            let mut single_routed = false;
+            if single_lane_mode {
+                let all_providers = self.db.get_all_providers(app_type)?;
+                for item in self.db.get_failover_queue(app_type)? {
+                    let Some(provider) = all_providers.get(&item.provider_id).cloned() else {
+                        continue;
+                    };
+                    if provider.is_route_pool() {
+                        let mut ids = std::collections::HashSet::new();
+                        let members = self
+                            .expand_pool(
+                                app_type,
+                                &provider,
+                                &all_providers,
+                                request_model,
+                                &mut ids,
+                                &mut total_providers,
+                                &mut circuit_open_count,
+                                req,
+                                &mut route_why,
+                                &mut excluded,
+                            )
+                            .await;
+                        if !members.is_empty() {
+                            slots.push(RouteSlot::Pool(members));
+                            single_routed = true;
+                        }
+                    } else if provider_supports_failover(app_type, &provider) {
+                        total_providers += 1;
+                        slots.push(RouteSlot::Lane(provider));
+                        single_routed = true;
                     }
-                } else {
-                    total_providers = 1;
-                    slots.push(RouteSlot::Lane(current));
+                }
+                if single_routed && route_why.is_none() {
+                    route_why = Some("仅 1 条启用线路，自动切换关闭".to_string());
+                }
+            }
+            if !single_routed {
+                // 未接管/已暂停/单线路被过滤尽：仅使用当前供应商，跳过熔断器检查
+                if let Some(current) = current_provider {
+                    if current.is_route_pool() {
+                        let all_providers = self.db.get_all_providers(app_type)?;
+                        let mut selected_ids = std::collections::HashSet::new();
+                        let members = self
+                            .expand_pool(
+                                app_type,
+                                &current,
+                                &all_providers,
+                                request_model,
+                                &mut selected_ids,
+                                &mut total_providers,
+                                &mut circuit_open_count,
+                                req,
+                                &mut route_why,
+                                &mut excluded,
+                            )
+                            .await;
+                        if !members.is_empty() {
+                            slots.push(RouteSlot::Pool(members));
+                        }
+                    } else {
+                        total_providers = 1;
+                        slots.push(RouteSlot::Lane(current));
+                    }
                 }
             }
         }
@@ -1835,6 +1877,7 @@ mod tests {
 
         // 启用自动故障转移（使用新的 proxy_config API）
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
@@ -1867,6 +1910,7 @@ mod tests {
         db.add_to_failover_queue("claude", "b").unwrap();
 
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
@@ -1895,6 +1939,7 @@ mod tests {
         db.add_to_failover_queue("codex", &fallback.id).unwrap();
 
         let mut config = db.get_proxy_config_for_app("codex").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
@@ -1932,6 +1977,7 @@ mod tests {
         db.add_to_failover_queue("codex", &fallback.id).unwrap();
 
         let mut config = db.get_proxy_config_for_app("codex").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
@@ -1975,6 +2021,7 @@ mod tests {
 
         // 启用自动故障转移（使用新的 proxy_config API）
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
@@ -2013,6 +2060,7 @@ mod tests {
 
         // 启用自动故障转移
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
 
@@ -2061,6 +2109,7 @@ mod tests {
         db.add_to_failover_queue("claude", "a").unwrap();
         db.add_to_failover_queue("claude", "b").unwrap();
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
         db.set_setting("routing_strategy:claude", "rotate").unwrap();
@@ -2438,6 +2487,7 @@ mod tests {
         db.add_to_failover_queue("claude", "a").unwrap();
         db.add_to_failover_queue("claude", "b").unwrap();
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
         db.set_setting("routing_strategy:claude", "usage").unwrap();
@@ -2472,6 +2522,7 @@ mod tests {
             db.add_to_failover_queue("claude", id).unwrap();
         }
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
         db
@@ -2892,6 +2943,7 @@ mod tests {
             db.add_to_failover_queue("codex", &p.id).unwrap();
         }
         let mut config = db.get_proxy_config_for_app("codex").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
         db.set_setting("routing_strategy:codex", "smart").unwrap();
@@ -3004,6 +3056,7 @@ mod tests {
                 .unwrap();
         }
         let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
         db.set_setting("routing_strategy:claude", "smart").unwrap();
@@ -3278,8 +3331,122 @@ mod tests {
 
     async fn enable_failover(db: &Database, app: &str) {
         let mut config = db.get_proxy_config_for_app(app).await.unwrap();
+        config.enabled = true; // R1：派生开关要求接管态
         config.auto_failover_enabled = true;
         db.update_proxy_config_for_app(config).await.unwrap();
+    }
+
+    // ---------- R1：自动启用路由（派生开关，无手动勾选） ----------
+
+    fn lane(db: &Database, app: &str, id: &str, name: &str) {
+        db.save_provider(
+            app,
+            &Provider::with_id(id.to_string(), name.to_string(), json!({}), None),
+        )
+        .unwrap();
+    }
+
+    /// R1：已接管 + 队列 2 条启用线路 → 自动切换生效，候选=队列全序
+    #[tokio::test]
+    #[serial]
+    async fn failover_auto_on_with_two_lanes() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for (id, name) in [("a", "Lane A"), ("b", "Lane B")] {
+            lane(&db, "claude", id, name);
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        db.set_current_provider("claude", "a").unwrap();
+        enable_failover(&db, "claude").await;
+
+        assert!(db.failover_active("claude"));
+        let providers = ProviderRouter::new(db)
+            .select_providers("claude", None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+    }
+
+    /// R1：已接管 + 仅 1 条启用线路 → 派生关闭，固定走队列那一条
+    /// （启用线路优先于 current 供应商残留）
+    #[tokio::test]
+    #[serial]
+    async fn failover_auto_off_with_one_lane() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        lane(&db, "claude", "a", "Lane A");
+        lane(&db, "claude", "x", "Lane X");
+        db.add_to_failover_queue("claude", "a").unwrap();
+        db.set_current_provider("claude", "x").unwrap();
+        enable_failover(&db, "claude").await;
+
+        assert!(!db.failover_active("claude"));
+        let providers = ProviderRouter::new(db)
+            .select_providers("claude", None, None)
+            .await
+            .unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, "a");
+    }
+
+    /// R1：未接管 + 队列 3 条 → 派生关闭且路由仅走当前供应商；
+    /// proxy_config.enabled 保持 false——自动逻辑绝不顺带接管
+    #[tokio::test]
+    #[serial]
+    async fn auto_enable_never_takes_over() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for (id, name) in [("a", "Lane A"), ("b", "Lane B"), ("c", "Lane C")] {
+            lane(&db, "claude", id, name);
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        db.set_current_provider("claude", "a").unwrap();
+        // 不写 proxy_config——默认 enabled=false（未接管）
+
+        assert!(!db.failover_active("claude"));
+        let providers = ProviderRouter::new(db.clone())
+            .select_providers("claude", None, None)
+            .await
+            .unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, "a");
+        let config = db.get_proxy_config_for_app("claude").await.unwrap();
+        assert!(!config.enabled, "自动逻辑绝不顺带接管");
+    }
+
+    /// R1：接管 + 2 条 + 暂停 → 派生关闭、路由冻结在当前供应商；
+    /// 取消暂停即恢复自动切换
+    #[tokio::test]
+    #[serial]
+    async fn failover_pause_freezes_current_lane() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for (id, name) in [("a", "Lane A"), ("b", "Lane B")] {
+            lane(&db, "claude", id, name);
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        db.set_current_provider("claude", "b").unwrap();
+        enable_failover(&db, "claude").await;
+        db.set_failover_paused("claude", true).unwrap();
+
+        assert!(!db.failover_active("claude"));
+        let providers = ProviderRouter::new(db.clone())
+            .select_providers("claude", None, None)
+            .await
+            .unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, "b");
+
+        db.set_failover_paused("claude", false).unwrap();
+        assert!(db.failover_active("claude"));
+        let providers = ProviderRouter::new(db)
+            .select_providers("claude", None, None)
+            .await
+            .unwrap();
+        assert_eq!(providers.len(), 2);
     }
 
     /// §3.3 T2：带规则的分组 fixture（poolRules + 可选模型成员）
