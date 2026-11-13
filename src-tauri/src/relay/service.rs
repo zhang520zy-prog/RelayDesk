@@ -1108,24 +1108,32 @@ impl RelayService {
         })?;
         let targets = resolve_apply_targets(&account.apply_apps, target_apps)?;
 
-        // 拉全组模型给 Claude Desktop profile（Desktop 模型菜单一次给全，同
-        // cc-switch 行为）；拉取失败降级为只写选中模型，不阻断 apply。
-        let group_models = match client.models_by_group().await {
-            Ok(mut by_group) => {
-                let mut ids: Vec<String> = by_group
-                    .remove(group)
-                    .map(|items| items.into_iter().map(|m| m.id).collect())
-                    .unwrap_or_default();
-                if !ids.iter().any(|id| id == model) {
-                    ids.push(model.to_string());
-                }
-                ids
-            }
+        // 拉全组模型给会话端选择器（Desktop 菜单 / Codex model_catalog_json 一次
+        // 给全）；拉取失败时按「目录最后可用缓存 → 上次已存清单 → 单模型」回退，
+        // 绝不用一个模型覆盖掉已有清单——应用端不替用户收窄可选项。
+        let previous_models: Vec<String> = state
+            .db
+            .get_universal_provider(&format!("{UNIVERSAL_ID_PREFIX}{group}"))
+            .ok()
+            .flatten()
+            .and_then(|u| u.models.codex)
+            .and_then(|c| c.model_list)
+            .unwrap_or_default();
+        let fetched = match client.models_by_group().await {
+            Ok(mut by_group) => by_group
+                .remove(group)
+                .map(|items| items.into_iter().map(|m| m.id).collect::<Vec<_>>()),
             Err(e) => {
-                log::warn!("[Relay] group model list fetch failed, desktop profile gets applied model only: {e}");
-                vec![model.to_string()]
+                log::warn!("[Relay] group model list fetch failed, keeping last known model list: {e}");
+                None
             }
         };
+        let cached: Vec<String> = crate::services::route_templates::cached_relay_groups(&state.db)
+            .into_iter()
+            .find(|g| g.group == group)
+            .map(|g| g.models.into_iter().map(|m| m.id).collect())
+            .unwrap_or_default();
+        let group_models = resolve_group_models(fetched, cached, previous_models, model);
 
         // 2-4. DB 与 live 文件写入放到阻塞线程（switch 内含 fs IO 与代理锁）
         let state2 = state.clone();
@@ -1260,6 +1268,28 @@ async fn ensure_group_token(
         },
     );
     Ok(key)
+}
+
+/// 会话端可选清单：实时拉取 → 目录最后可用缓存 → 上次已存清单 → 单模型。
+/// 任一级非空即用（并补上本次应用模型）；绝不把已有清单缩成一个模型——
+/// 应用端只负责默认值，可选项交给用户在会话端自己挑。
+fn resolve_group_models(
+    fetched: Option<Vec<String>>,
+    cached: Vec<String>,
+    previous: Vec<String>,
+    model: &str,
+) -> Vec<String> {
+    let mut ids = fetched
+        .filter(|ids| !ids.is_empty())
+        .or_else(|| (!cached.is_empty()).then_some(cached))
+        .or_else(|| (!previous.is_empty()).then_some(previous))
+        .unwrap_or_default();
+    if !ids.iter().any(|id| id == model) {
+        ids.push(model.to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
+    ids
 }
 
 /// 阻塞段：upsert 统一供应商 → 同步 → 逐应用 switch
@@ -2263,6 +2293,58 @@ mod tests {
         let json = serde_json::to_string(&account).unwrap();
         assert!(!json.contains("test-access-token"));
         assert!(!json.contains("access_token"));
+    }
+
+    #[test]
+    fn resolve_group_models_prefers_fetched() {
+        let result = resolve_group_models(
+            Some(vec!["a".into(), "b".into()]),
+            vec!["c".into()],
+            vec!["d".into()],
+            "e",
+        );
+        assert_eq!(result, vec!["a", "b", "e"]);
+    }
+
+    #[test]
+    fn resolve_group_models_falls_back_to_cached_when_fetch_empty() {
+        let result = resolve_group_models(Some(vec![]), vec!["c".into()], vec!["d".into()], "e");
+        assert_eq!(result, vec!["c", "e"]);
+    }
+
+    #[test]
+    fn resolve_group_models_falls_back_to_cached_when_fetch_none() {
+        let result = resolve_group_models(None, vec!["c".into()], vec!["d".into()], "e");
+        assert_eq!(result, vec!["c", "e"]);
+    }
+
+    #[test]
+    fn resolve_group_models_falls_back_to_previous_when_cached_empty() {
+        let result = resolve_group_models(None, vec![], vec!["d".into()], "e");
+        assert_eq!(result, vec!["d", "e"]);
+    }
+
+    #[test]
+    fn resolve_group_models_returns_model_only_when_all_empty() {
+        let result = resolve_group_models(None, vec![], vec![], "e");
+        assert_eq!(result, vec!["e"]);
+    }
+
+    #[test]
+    fn resolve_group_models_does_not_duplicate_model() {
+        let result = resolve_group_models(Some(vec!["a".into(), "e".into()]), vec![], vec![], "e");
+        assert_eq!(result, vec!["a", "e"]);
+    }
+
+    #[test]
+    fn resolve_group_models_deduplicates_and_strips_empty() {
+        let result = resolve_group_models(
+            Some(vec!["a".into(), "".into(), "a".into(), "  ".into(), "b".into()]),
+            vec![],
+            vec![],
+            "c",
+        );
+        assert_eq!(result, vec!["a", "b", "c"]);
     }
 
     #[test]

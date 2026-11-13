@@ -90,6 +90,18 @@
   --rd-success: #16704e;
   --rd-warning: #8b571b;
   --rd-danger: #ba3449;
+  /* 兼容别名：旧组件 CSS 仍引用这些名字，统一指到当前语义令牌。
+     未定义时它们会回退到硬编码的错误色相（#b45309/#dc2626/#22c55e），
+     既绕过语义色规则，也破坏暗色主题。 */
+  --rd-text-dim: color-mix(in srgb, var(--rd-muted) 80%, transparent);
+  --rd-text-faint: color-mix(in srgb, var(--rd-muted) 62%, transparent);
+  --rd-ok: var(--rd-success);
+  --rd-warn: var(--rd-warning);
+  --rd-bad: var(--rd-danger);
+  --rd-accent: var(--rd-success);
+  --rd-primary: var(--rd-action);
+  --rd-primary-soft: var(--rd-soft);
+  --rd-border: var(--rd-line);
   --rd-chart-lightness: 36%;
   --rd-chart-1: #2463ce;
   --rd-chart-2: #bd560d;

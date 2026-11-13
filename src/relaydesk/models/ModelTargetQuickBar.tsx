@@ -92,7 +92,11 @@ export function ModelTargetQuickBar({
 
   return (
     <section className="rd-target-quick-bar" aria-label={t("applyTargets")}>
-      <div className="rd-target-quick-bar__icons" role="tablist">
+      <div
+        className="rd-target-quick-bar__icons"
+        role="group"
+        aria-label={t("applyTargets")}
+      >
         {targetIds.map((app) => {
           const vendor = TOOL_VENDORS[app];
           const enabled = apps?.[app];
@@ -116,8 +120,7 @@ export function ModelTargetQuickBar({
             <button
               key={app}
               type="button"
-              role="tab"
-              aria-selected={active}
+              aria-pressed={active}
               className={`rd-target-quick-bar__chip rd-target-quick-bar__chip--${state}${active ? " rd-target-quick-bar__chip--active" : ""}`}
               onClick={() => onProgram(active ? null : app)}
               disabled={busy}
@@ -138,8 +141,7 @@ export function ModelTargetQuickBar({
             <button
               key={id}
               type="button"
-              role="tab"
-              aria-selected={active}
+              aria-pressed={active}
               className={`rd-target-quick-bar__chip rd-target-quick-bar__chip--deploy${active ? " rd-target-quick-bar__chip--active" : ""}`}
               onClick={() => onProgram(active ? null : id)}
               aria-label={name}
@@ -172,6 +174,8 @@ export function ModelTargetQuickBar({
               </span>
               <span
                 className={`rd-route-live__row-dot rd-route-live__row-dot--${c.circuit}`}
+                role="img"
+                aria-label={t(`circuit_${c.circuit}`)}
                 title={t(`circuit_${c.circuit}`)}
               />
               <span className="rd-route-live__row-stat">

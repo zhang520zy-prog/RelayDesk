@@ -29,6 +29,7 @@ import {
 } from "@/lib/api/relaydesk-sessions";
 import { relayApi } from "@/lib/api/relay";
 import { targetLabels } from "../state/useRelayApply";
+import { useConfirm } from "../ConfirmDialog";
 
 const providerIcons: Record<string, typeof Bot> = {
   claude: Bot,
@@ -119,6 +120,7 @@ export function SessionsPage() {
   const [resumeBusy, setResumeBusy] = useState(false);
   const [migrateBusy, setMigrateBusy] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const confirm = useConfirm();
 
   // 各目标桌面端安装状态——决定"在桌面端打开"是否可用
   const installations = useQuery({
@@ -178,14 +180,14 @@ export function SessionsPage() {
   ) => {
     e.stopPropagation();
     if (!session.sourcePath) return;
-    if (
-      !window.confirm(
-        t("confirmDeleteSession", {
-          title: session.title ?? session.sessionId,
-        }),
-      )
-    )
-      return;
+    const ok = await confirm.ask({
+      title: t("deleteSession"),
+      body: t("confirmDeleteSession", {
+        title: session.title ?? session.sessionId,
+      }),
+      confirmLabel: t("deleteSession"),
+    });
+    if (!ok) return;
     try {
       await relaydeskSessionApi.delete(
         session.providerId,
@@ -202,12 +204,14 @@ export function SessionsPage() {
 
   const handleMigrate = async (providerId: string) => {
     if (migrateBusy) return;
-    if (
-      !window.confirm(
-        t("confirmMigrateSessions", { provider: providerLabel(providerId) }),
-      )
-    )
-      return;
+    const ok = await confirm.ask({
+      title: t("migrateSessions"),
+      body: t("confirmMigrateSessions", {
+        provider: providerLabel(providerId),
+      }),
+      confirmLabel: t("migrateSessions"),
+    });
+    if (!ok) return;
     setMigrateBusy(true);
     try {
       const report = await relaydeskSessionApi.migrate(providerId);
@@ -279,6 +283,7 @@ export function SessionsPage() {
 
   return (
     <div className="rd-sessions-page">
+      {confirm.node}
       <div className={`rd-sessions-layout ${collapsed ? "is-collapsed" : ""}`}>
         <section className="rd-sessions-list" aria-label={t("sessions")}>
           <div className="rd-session-search">

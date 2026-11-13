@@ -97,7 +97,6 @@ code {
   background: var(--rd-gradient);
   color: var(--rd-teal);
   box-shadow: var(--rd-inset-highlight);
-  outline: 1px solid var(--rd-line);
 }
 .rd-sidebar-bottom {
   padding-top: var(--rd-space-4);
@@ -1083,17 +1082,17 @@ code {
 /* 配置位置来源徽标：自动检测=中性，自定义=主题色提示 */
 .rd-path-source {
   flex-shrink: 0;
-  font-size: var(--rd-font-caption, 0.75rem);
+  font-size: var(--rd-font-caption);
   padding: 1px 7px;
   border-radius: 999px;
-  border: 1px solid var(--rd-border, #e2e8f0);
+  border: 1px solid var(--rd-border);
   color: var(--rd-muted);
   background: transparent;
   white-space: nowrap;
 }
 .rd-path-source[data-source="custom"] {
-  color: var(--rd-primary, #0f766e);
-  border-color: var(--rd-primary-soft, #99d5ce);
+  color: var(--rd-primary);
+  border-color: var(--rd-primary-soft);
   background: var(--rd-primary-faint, #f0fdfa);
 }
 
@@ -1125,7 +1124,7 @@ code {
   margin: 0 0 14px;
 }
 .rd-legal-body h2 {
-  font-size: var(--rd-font-body, 0.95rem);
+  font-size: var(--rd-font-body);
   font-weight: 700;
   margin: 18px 0 8px;
 }
@@ -1160,7 +1159,7 @@ code {
   flex-shrink: 0;
   width: 15px;
   height: 15px;
-  accent-color: var(--rd-primary, #0f766e);
+  accent-color: var(--rd-primary);
 }
 .rd-legal-foot .rd-button {
   align-self: stretch;
@@ -1179,7 +1178,7 @@ code {
 .rd-legal-scroll-hint {
   margin: 0;
   font-size: var(--rd-font-caption);
-  color: var(--rd-warning, #b45309);
+  color: var(--rd-warning);
 }
 .rd-legal-confirm.is-disabled {
   opacity: 0.55;

@@ -16,6 +16,7 @@ import {
 import { targetLabels } from "../state/useRelayApply";
 import { TOOL_VENDORS } from "../environment/toolIcons";
 import { Action } from "../ui";
+import { ConfirmDialog } from "../ConfirmDialog";
 
 const ROUTED_APPS = ["claude", "codex", "gemini", "grokbuild"] as const;
 
@@ -61,7 +62,13 @@ type RuleDraft = {
   member: string;
 };
 
-function AppRoutingCard({ app }: { app: string }) {
+function AppRoutingCard({
+  app,
+  refreshToken,
+}: {
+  app: string;
+  refreshToken: number;
+}) {
   const { t } = useTranslation("relaydesk");
   const [view, setView] = useState<RoutingView | null>(null);
   const [error, setError] = useState(false);
@@ -79,6 +86,7 @@ function AppRoutingCard({ app }: { app: string }) {
   const [tplOpen, setTplOpen] = useState(false);
   // 分组卡两态：editingPools[id]=true 时显示改名/策略/成员编辑控件，否则纯展示
   const [editingPools, setEditingPools] = useState<Record<string, boolean>>({});
+  const [deletingPool, setDeletingPool] = useState<RoutePoolView | null>(null);
   // §3.7.6 最近请求行点开看"这次请求是怎么路由的"
   const [expandedReqs, setExpandedReqs] = useState<Record<string, boolean>>({});
   // §3.7.4 成员编辑器的每线路模型目录 + 规则草稿
@@ -166,7 +174,7 @@ function AppRoutingCard({ app }: { app: string }) {
   useEffect(() => {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [app]);
+  }, [app, refreshToken]);
 
   // 路由实况每 5s 轻量自刷：让"最近使用"徽标跟上实际流量
   useEffect(() => {
@@ -455,16 +463,13 @@ function AppRoutingCard({ app }: { app: string }) {
 
   return (
     <section className="rd-setting-section">
-      <div className="rd-routing-card-head">
-        <h2>{appDisplayName(app)}</h2>
-        <Action
-          aria-label={t("refresh")}
-          disabled={!view && !error}
-          onClick={refresh}
-        >
-          <RefreshCw size={14} />
-        </Action>
-      </div>
+      {!view && !error && (
+        <div className="rd-route-skeleton" role="status" aria-label={t("loading")}>
+          <i />
+          <i />
+          <i />
+        </div>
+      )}
       {error && (
         <p className="rd-routing-state">{t("groupRoutingLoadFailed")}</p>
       )}
@@ -726,11 +731,12 @@ function AppRoutingCard({ app }: { app: string }) {
           >
             <summary>
               <span>{t("poolsSection", { n: pools.length })}</span>
+            </summary>
+            <div className="rd-sec-toolbar">
               <button
                 type="button"
                 className="rd-sec-action"
-                onClick={(e) => {
-                  e.preventDefault();
+                onClick={() => {
                   void write(async () => {
                     const p = await relayApi.createRoutePool(
                       app,
@@ -748,15 +754,12 @@ function AppRoutingCard({ app }: { app: string }) {
                   type="button"
                   className="rd-sec-action"
                   aria-expanded={tplOpen}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setTplOpen((o) => !o);
-                  }}
+                  onClick={() => setTplOpen((o) => !o)}
                 >
                   {t("tplStart")}
                 </button>
               )}
-            </summary>
+            </div>
             {view?.intentFailure && (
               <p
                 className="rd-pool-ruleline rd-pool-ruleline--dim"
@@ -908,17 +911,7 @@ function AppRoutingCard({ app }: { app: string }) {
                           className="rd-pool-del"
                           aria-label={t("deletePool")}
                           title={t("deletePool")}
-                          onClick={() => {
-                            if (
-                              !window.confirm(
-                                t("confirmDeletePool", { name: pool.name }),
-                              )
-                            )
-                              return;
-                            void write(() =>
-                              relayApi.deleteRoutePool(app, pool.id),
-                            );
-                          }}
+                          onClick={() => setDeletingPool(pool)}
                         >
                           <X size={13} />
                         </button>
@@ -1361,6 +1354,21 @@ function AppRoutingCard({ app }: { app: string }) {
               })}
             </div>
           </details>
+          <ConfirmDialog
+            open={deletingPool != null}
+            onOpenChange={(open) => {
+              if (!open) setDeletingPool(null);
+            }}
+            title={t("deletePool")}
+            body={t("confirmDeletePool", { name: deletingPool?.name ?? "" })}
+            confirmLabel={t("deletePool")}
+            onConfirm={() => {
+              const pool = deletingPool;
+              setDeletingPool(null);
+              if (pool)
+                void write(() => relayApi.deleteRoutePool(app, pool.id));
+            }}
+          />
           <details
             className="rd-sec"
             open={!folded("advanced")}
@@ -1579,14 +1587,140 @@ function appDisplayName(app: string): string {
 
 export function RoutingPage() {
   const { t } = useTranslation("relaydesk");
-  // R1：没有路由开关——按应用固定顺序渲染；每张卡片自己按接管态
-  // 决定显示完整区块还是一行说明 + 接管入口
+  // R3：一次只显示一个应用的卡；四应用状态压成一行可切换的状态条
+  // （critique P0：原实现四卡 × 四分区同时展开，默认视图 30+ 交互元素）
+  const [selected, setSelected] = useState<string>(
+    () => localStorage.getItem("relaydesk.routingApp") ?? ROUTED_APPS[0],
+  );
+  const [summaries, setSummaries] = useState<
+    Record<string, RoutingView | null | undefined>
+  >({});
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadSummaries = () => {
+    setRefreshing(true);
+    void Promise.all(
+      ROUTED_APPS.map(async (app) => {
+        try {
+          return [app, await relayApi.getRoutingView(app)] as const;
+        } catch {
+          return [app, null] as const;
+        }
+      }),
+    ).then((rows) => {
+      setSummaries(Object.fromEntries(rows));
+      setRefreshing(false);
+    });
+  };
+  useEffect(() => {
+    loadSummaries();
+    const id = setInterval(loadSummaries, 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  // 首次打开默认选有流量的应用；用户选过的记在本地
+  useEffect(() => {
+    if (localStorage.getItem("relaydesk.routingApp")) return;
+    const ranked = ROUTED_APPS.map((app) => {
+      const v = summaries[app];
+      const today = (v?.candidates ?? []).reduce(
+        (n, c) => n + c.todayRequests,
+        0,
+      );
+      return { app, score: v?.takenOver === false ? -1 : today };
+    }).sort((a, b) => b.score - a.score);
+    if (ranked[0]?.score > 0) setSelected(ranked[0].app);
+  }, [summaries]);
+
+  const select = (app: string) => {
+    setSelected(app);
+    try {
+      localStorage.setItem("relaydesk.routingApp", app);
+    } catch {
+      /* noop */
+    }
+  };
+  const onTabKey = (e: React.KeyboardEvent, i: number) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const next =
+      (i + (e.key === "ArrowRight" ? 1 : -1) + ROUTED_APPS.length) %
+      ROUTED_APPS.length;
+    select(ROUTED_APPS[next]);
+    document.getElementById(`rd-route-tab-${ROUTED_APPS[next]}`)?.focus();
+  };
+
+  const refresh = () => {
+    setRefreshToken((n) => n + 1);
+    loadSummaries();
+  };
+
   return (
     <div className="rd-settings">
       <p className="rd-routing-page-hint">{t("routingPageHint")}</p>
-      {ROUTED_APPS.map((app) => (
-        <AppRoutingCard key={app} app={app} />
-      ))}
+      <div className="rd-route-strip">
+        <div
+          className="rd-route-strip__tabs"
+          role="tablist"
+          aria-label={t("routingPageHint")}
+        >
+          {ROUTED_APPS.map((app, i) => {
+            const v = summaries[app];
+            const lanes = v?.enabledLanes ?? 0;
+            const offline = v?.takenOver === false;
+            const on = v != null && !offline && v.failoverEnabled;
+            return (
+              <button
+                key={app}
+                id={`rd-route-tab-${app}`}
+                type="button"
+                role="tab"
+                aria-selected={selected === app}
+                aria-controls="rd-route-panel"
+                tabIndex={selected === app ? 0 : -1}
+                className={`rd-route-strip__tab${selected === app ? " is-active" : ""}`}
+                onClick={() => select(app)}
+                onKeyDown={(e) => onTabKey(e, i)}
+              >
+                <span className="rd-route-strip__name">
+                  {appDisplayName(app)}
+                </span>
+                <span
+                  className={`rd-route-strip__state${on ? " is-on" : ""}${offline ? " is-off" : ""}`}
+                >
+                  {v === undefined
+                    ? t("loading")
+                    : offline
+                      ? t("routingUntakenShort")
+                      : on
+                        ? t("routingStatusLanes", { lanes })
+                        : t("routingAutoOffShort")}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <Action
+          aria-label={t("refresh")}
+          title={t("refresh")}
+          disabled={refreshing}
+          onClick={refresh}
+        >
+          <RefreshCw size={14} className={refreshing ? "rd-spin" : undefined} />
+        </Action>
+      </div>
+      <div
+        id="rd-route-panel"
+        role="tabpanel"
+        aria-labelledby={`rd-route-tab-${selected}`}
+      >
+        <AppRoutingCard
+          key={selected}
+          app={selected}
+          refreshToken={refreshToken}
+        />
+      </div>
     </div>
   );
 }

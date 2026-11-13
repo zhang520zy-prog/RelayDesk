@@ -20,6 +20,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { copyText } from "@/lib/clipboard";
 import { Action, Field } from "../ui";
+import { ConfirmDialog } from "../ConfirmDialog";
 import "./api-keys.css";
 
 function formatCreated(ts: number): string {
@@ -234,6 +235,7 @@ export function ApiKeysSection({
     },
     onError: () => toast.error(t("apiKeyCreateFailed")),
   });
+  const [revoking, setRevoking] = useState<RelayToken | null>(null);
   const revoke = useMutation({
     mutationFn: (id: number) => relayApi.deleteApiToken(id),
     onSuccess: () => void invalidate(),
@@ -309,7 +311,7 @@ export function ApiKeysSection({
                 title={t("apiKeyRevoke")}
                 aria-label={t("apiKeyRevoke")}
                 disabled={revoke.isPending}
-                onClick={() => revoke.mutate(token.id)}
+                onClick={() => setRevoking(token)}
               >
                 <Trash2 size={14} />
               </button>
@@ -320,6 +322,27 @@ export function ApiKeysSection({
           <li className="rd-muted">{t("apiKeysEmpty")}</li>
         )}
       </ul>
+
+      <ConfirmDialog
+        open={revoking != null}
+        onOpenChange={(open) => {
+          if (!open) setRevoking(null);
+        }}
+        title={t("apiKeyRevoke")}
+        body={
+          <>
+            <span className="rd-mono">{revoking?.name ?? ""}</span>
+            <span>{t("apiKeyRevokeWarning")}</span>
+          </>
+        }
+        confirmLabel={t("apiKeyRevoke")}
+        busy={revoke.isPending}
+        onConfirm={() => {
+          const token = revoking;
+          setRevoking(null);
+          if (token) revoke.mutate(token.id);
+        }}
+      />
 
       {formOpen ? (
         <form

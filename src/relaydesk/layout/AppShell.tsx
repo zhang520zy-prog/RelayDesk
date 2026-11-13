@@ -7,6 +7,21 @@ import { Sidebar, type Page } from "./Sidebar";
 import { Titlebar } from "./Titlebar";
 import { useViewPreference } from "../state/useViewPreference";
 import { Action } from "../ui";
+
+// 每个页面必须有副标题：缺一个键 TypeScript 就报错，不再静默回落到设置页文案
+const PAGE_SUBTITLE: Record<Page, string> = {
+  models: "modelSubtitle",
+  deployment: "deploymentSubtitle",
+  routing: "routingSubtitle",
+  targets: "targetsSubtitle",
+  credentials: "credentialsSubtitle",
+  sessions: "sessionsSubtitle",
+  wallet: "walletSubtitle",
+  usage: "usageSubtitle",
+  settings: "settingsSubtitle",
+  about: "aboutSubtitle",
+};
+
 export function AppShell({
   page,
   navigate,
@@ -44,20 +59,7 @@ export function AppShell({
       previousPage.current = page;
     }
   }, [page]);
-  const subtitle =
-    page === "models"
-      ? "modelSubtitle"
-      : page === "deployment"
-        ? "deploymentSubtitle"
-        : page === "targets"
-          ? "targetsSubtitle"
-          : page === "wallet"
-            ? "walletSubtitle"
-            : page === "usage"
-              ? "usageSubtitle"
-              : page === "about"
-                ? "aboutSubtitle"
-                : "settingsSubtitle";
+  const subtitle = PAGE_SUBTITLE[page];
   return (
     <div className="rd-app">
       <Titlebar />

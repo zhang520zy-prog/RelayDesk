@@ -130,7 +130,7 @@ export default function RelayDeskApp() {
     toast.success(
       t("appliedToApps", {
         model: report.model,
-        apps: apps.join("、"),
+        apps: apps.join(", "),
       }),
     );
   }, [operation.report, t]);
@@ -200,8 +200,6 @@ export default function RelayDeskApp() {
         </div>
       </div>
     );
-  if (session.accountQuery.isError && !session.expired) {
-  }
   if (session.accountQuery.isError && !session.expired) {
     const restoreError = relayErrorKey(session.accountQuery.error);
     if (restoreError) {

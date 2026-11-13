@@ -47,9 +47,13 @@
 }
 .rd-nav-item.is-active {
   background: color-mix(in srgb, var(--rd-teal) 9%, transparent);
-  outline: none;
   box-shadow: none;
   font-weight: 600;
+}
+/* 激活态不能吃掉全局 2px 焦点环（DESIGN.md：所有可交互元素可见焦点） */
+.rd-nav-item:focus-visible {
+  outline: 2px solid var(--rd-focus);
+  outline-offset: 3px;
 }
 .rd-nav-item.is-active::after {
   content: "";
@@ -1086,7 +1090,7 @@
   background: linear-gradient(160deg, var(--rd-surface), var(--rd-raised));
   box-shadow: var(--rd-shadow-sm), var(--rd-inset-highlight);
   padding: 18px 20px 14px;
-  animation: rd-onboarding-in 420ms var(--rd-motion-panel, 220ms) ease-out both;
+  animation: rd-onboarding-in 420ms var(--rd-motion-panel) ease-out both;
   overflow: hidden;
 }
 @keyframes rd-onboarding-in {
@@ -1660,4 +1664,114 @@
 }
 .rd-resume-menu__text small {
   font-size: 11px;
+}
+
+/* ── 路由页分段条（critique P0：四卡改为一行状态条 + 一次一张卡） ── */
+.rd-route-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--rd-space-2);
+  margin: var(--rd-space-2) 0 var(--rd-space-4);
+}
+.rd-route-strip__tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-control-radius);
+  background: var(--rd-raised);
+}
+.rd-route-strip__tab {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rd-muted);
+  text-align: left;
+  transition: none;
+}
+.rd-route-strip__tab:hover {
+  background: var(--rd-hover);
+  color: var(--rd-text);
+}
+.rd-route-strip__tab.is-active {
+  background: var(--rd-surface);
+  color: var(--rd-text);
+  box-shadow: var(--rd-shadow-sm);
+}
+.rd-route-strip__name {
+  font-size: var(--rd-font-control);
+  font-weight: var(--rd-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.rd-route-strip__state {
+  font-size: var(--rd-font-caption);
+  color: var(--rd-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.rd-route-strip__state.is-on {
+  color: var(--rd-success);
+}
+.rd-route-strip__state.is-off {
+  color: var(--rd-warning);
+}
+
+/* 首个数据帧的骨架：与 rd-list-skeleton 共用 shimmer 动画 */
+.rd-route-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rd-space-3);
+  padding: var(--rd-space-4) 0;
+}
+.rd-route-skeleton i {
+  display: block;
+  height: 14px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--rd-raised) 25%,
+    var(--rd-hover) 45%,
+    var(--rd-raised) 65%
+  );
+  background-size: 200% 100%;
+  animation: rd-skeleton-shift 1.4s ease-in-out infinite;
+}
+.rd-route-skeleton i:nth-child(1) {
+  width: 55%;
+}
+.rd-route-skeleton i:nth-child(2) {
+  width: 80%;
+}
+.rd-route-skeleton i:nth-child(3) {
+  width: 65%;
+}
+
+/* 分区操作行：从 <summary> 里移出的按钮，避免 summary 内嵌可交互元素 */
+.rd-sec-toolbar {
+  display: flex;
+  gap: var(--rd-space-2);
+  padding: var(--rd-space-2) 0;
+}
+.rd-sec-toolbar .rd-sec-action {
+  margin-left: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rd-route-skeleton i {
+    animation: none;
+  }
 }

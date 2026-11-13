@@ -193,7 +193,7 @@
   gap: 10px;
   padding: 10px 0;
   border-bottom: 1px solid var(--rd-line);
-  font-size: var(--rd-font-caption, 12px);
+  font-size: var(--rd-font-caption);
 }
 
 .rd-tool-group:last-child {
@@ -201,7 +201,7 @@
 }
 
 .rd-tool-group.is-off .rd-tool-group__name {
-  color: var(--rd-text-faint, #8a93a3);
+  color: var(--rd-text-faint);
 }
 
 .rd-tool-group__name {
@@ -276,7 +276,7 @@
 }
 
 .rd-group-chip.is-disabled {
-  border-color: var(--rd-warn, #b45309);
+  border-color: var(--rd-warn);
 }
 
 .rd-group-chip.is-pool {
@@ -293,7 +293,7 @@
 }
 
 .rd-group-chip__warn {
-  color: var(--rd-warn, #b45309);
+  color: var(--rd-warn);
 }
 
 .rd-group-chip__x {
@@ -307,5 +307,5 @@
 }
 
 .rd-group-chip__x:hover {
-  color: var(--rd-bad, #dc2626);
+  color: var(--rd-bad);
 }

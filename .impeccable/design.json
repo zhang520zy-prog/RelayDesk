@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-13T00:00:00+09:00",
+  "title": "Design System: RelayDesk",
+  "extensions": {
+    "colorMeta": {
+      "relay-teal": {
+        "role": "primary",
+        "displayName": "Relay Teal",
+        "canonical": "#126555",
+        "tonalRamp": ["#102a25", "#173a33", "#184c42", "#126555", "#107866", "#138b78", "#53bea5", "#b8e5d9", "#f0faf7"]
+      },
+      "signal-teal": {
+        "role": "primary",
+        "displayName": "Signal Teal",
+        "canonical": "#138b78",
+        "tonalRamp": ["#102a25", "#173a33", "#126555", "#138b78", "#53bea5", "#82d2bd", "#b8e5d9", "#ddf3ec", "#f0faf7"]
+      },
+      "mist-teal": {
+        "role": "primary",
+        "displayName": "Mist Teal",
+        "canonical": "#ddf3ec",
+        "tonalRamp": ["#102a25", "#173a33", "#126555", "#53bea5", "#82d2bd", "#b8e5d9", "#ddf3ec", "#f0faf7", "#ffffff"]
+      },
+      "morning-bg": { "role": "neutral", "displayName": "Morning Background", "canonical": "#f4f8f7", "tonalRamp": ["#213730", "#536b62", "#80978c", "#b6c9c0", "#d5e3dc", "#e8f2ee", "#f2f7f5", "#f4f8f7", "#ffffff"] },
+      "paper-surface": { "role": "neutral", "displayName": "Paper Surface", "canonical": "#ffffff" },
+      "ink": { "role": "neutral", "displayName": "Ink", "canonical": "#213730" },
+      "slate-muted": { "role": "neutral", "displayName": "Slate Muted", "canonical": "#536b62" },
+      "hairline": { "role": "neutral", "displayName": "Hairline", "canonical": "#d5e3dc" },
+      "settled-green": { "role": "tertiary", "displayName": "Settled Green", "canonical": "#16704e" },
+      "amber-pending": { "role": "tertiary", "displayName": "Pending Amber", "canonical": "#8b571b" },
+      "alert-red": { "role": "tertiary", "displayName": "Alert Red", "canonical": "#ba3449" },
+      "night-bg": { "role": "neutral", "displayName": "Night Background", "canonical": "#101b18" },
+      "night-surface": { "role": "neutral", "displayName": "Night Surface", "canonical": "#192a23" },
+      "night-teal": { "role": "primary", "displayName": "Night Relay Teal", "canonical": "#80d7bb" }
+    },
+    "typographyMeta": {
+      "title": { "displayName": "Title", "purpose": "Page header h1, one per page." },
+      "section": { "displayName": "Section", "purpose": "Card headings and settings section titles." },
+      "body": { "displayName": "Body", "purpose": "Dialog body, session content, list model names." },
+      "control": { "displayName": "Control", "purpose": "Buttons, inputs, selects, sidebar labels; the global body size." },
+      "caption": { "displayName": "Caption", "purpose": "Statuses, metadata, helper text." },
+      "stat": { "displayName": "Stat", "purpose": "Metric figures in the summary strip; tabular-nums." }
+    },
+    "shadows": [
+      { "name": "card-edge", "value": "0 0 0 1px rgb(25 62 47 / 5%), 0 1px 2px rgb(25 62 47 / 5%)", "purpose": "All resting cards." },
+      { "name": "shadow-sm", "value": "0 2px 5px rgb(25 62 47 / 4%)", "purpose": "Primary buttons and lightweight lift." },
+      { "name": "shadow-md", "value": "0 8px 28px rgb(25 62 47 / 6%)", "purpose": "Raised panels." },
+      { "name": "menu", "value": "0 10px 30px #0002", "purpose": "Popovers and menus only." },
+      { "name": "shadow-lg", "value": "0 24px 64px rgb(12 42 31 / 16%)", "purpose": "Full-height overlays." },
+      { "name": "pressed", "value": "inset 0 2px 4px rgb(0 0 0 / 12%)", "purpose": "Momentary button press." }
+    ],
+    "motion": [
+      { "name": "ease", "value": "cubic-bezier(0.2, 0.8, 0.2, 1)", "purpose": "Signature curve: fast attack, gentle settle. All transitions." },
+      { "name": "ease-morph", "value": "cubic-bezier(0.42, 0, 0.58, 1)", "purpose": "Symmetric morph between two stable states." },
+      { "name": "micro", "value": "120ms", "purpose": "Tiny state acknowledgements." },
+      { "name": "fast", "value": "140ms", "purpose": "Button and control transitions." },
+      { "name": "panel", "value": "220ms", "purpose": "Popovers, menus, dialogs." },
+      { "name": "view", "value": "300ms", "purpose": "Page transition (5px rise + fade)." }
+    ],
+    "breakpoints": [
+      { "name": "app-compact", "value": "760px", "note": "Quick-bar stacks vertically; sidebar collapses to 64px." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one action a screen is for; Relay Teal ground, 44px tall.",
+      "html": "<button class=\"ds-btn-primary\">应用目标</button>",
+      "css": ".ds-btn-primary { font-family: var(--rd-font-ui, 'Inter', sans-serif); min-height: 44px; padding: 8px 14px; border: 1px solid transparent; border-radius: var(--rd-control-radius, 10px); background: var(--rd-action, #126555); color: var(--rd-on-action, #fff); font-size: var(--rd-font-control, 13px); font-weight: 600; line-height: 1.4; box-shadow: var(--rd-shadow-sm, 0 2px 5px rgb(25 62 47 / 4%)); cursor: pointer; transition: background 140ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1), color 140ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 140ms cubic-bezier(0.2, 0.8, 0.2, 1); } .ds-btn-primary:hover { background: var(--rd-action-hover, #184c42); } .ds-btn-primary:active { box-shadow: var(--rd-pressed-shadow, inset 0 2px 4px rgb(0 0 0 / 12%)); } .ds-btn-primary:focus-visible { outline: 2px solid var(--rd-focus, #107866); outline-offset: 3px; } .ds-btn-primary:disabled { opacity: 0.55; box-shadow: none; cursor: not-allowed; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "All other actions: raised fill, hairline border, 40px tall.",
+      "html": "<button class=\"ds-btn-secondary\">重新检测</button>",
+      "css": ".ds-btn-secondary { font-family: var(--rd-font-ui, 'Inter', sans-serif); min-height: 40px; padding: 8px 14px; border: 1px solid var(--rd-line, #d5e3dc); border-radius: var(--rd-control-radius, 10px); background: var(--rd-raised, #f2f7f5); color: var(--rd-text, #213730); font-size: var(--rd-font-control, 13px); font-weight: 500; line-height: 1.4; cursor: pointer; transition: background 140ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1), color 140ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 140ms cubic-bezier(0.2, 0.8, 0.2, 1); } .ds-btn-secondary:hover { background: var(--rd-hover, #e8f2ee); border-color: var(--rd-control-line, #80978c); } .ds-btn-secondary:active { box-shadow: var(--rd-pressed-shadow, inset 0 2px 4px rgb(0 0 0 / 12%)); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--rd-focus, #107866); outline-offset: 3px; } .ds-btn-secondary:disabled { opacity: 0.55; box-shadow: none; cursor: not-allowed; }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Search and form fields; 40px, paper ground, teal focus border plus ring.",
+      "html": "<input class=\"ds-input\" placeholder=\"搜索模型或分组\" />",
+      "css": ".ds-input { font-family: var(--rd-font-ui, 'Inter', sans-serif); box-sizing: border-box; width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid var(--rd-control-line, #80978c); border-radius: var(--rd-control-radius, 10px); background: var(--rd-surface, #fff); color: var(--rd-text, #213730); font-size: var(--rd-font-control, 13px); } .ds-input::placeholder { color: var(--rd-muted, #536b62); opacity: 1; } .ds-input:focus { outline: none; border-color: var(--rd-focus, #107866); box-shadow: 0 0 0 2px color-mix(in srgb, var(--rd-brand, #138b78) 15%, transparent); }"
+    },
+    {
+      "name": "Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Compact metadata tag (group, currency, tag); never used for status.",
+      "html": "<span class=\"ds-chip\">claude-分组</span>",
+      "css": ".ds-chip { font-family: var(--rd-font-ui, 'Inter', sans-serif); display: inline-flex; max-width: 130px; padding: 1px 6px; border: 1px solid var(--rd-line, #d5e3dc); border-radius: 5px; background: var(--rd-raised, #f2f7f5); color: var(--rd-muted, #536b62); font-size: var(--rd-font-caption, 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"
+    },
+    {
+      "name": "Sidebar Nav Item",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "Static 46px row; active state is a 9% teal wash with a 3px left bar and no motion.",
+      "html": "<nav class=\"ds-nav\"><button class=\"ds-nav-item\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/></svg>模型中心</button><button class=\"ds-nav-item is-active\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"6\" cy=\"19\" r=\"3\"/><path d=\"M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15\"/><circle cx=\"18\" cy=\"5\" r=\"3\"/></svg>路由</button></nav>",
+      "css": ".ds-nav { display: flex; flex-direction: column; gap: 4px; width: 200px; padding: 8px; background: var(--rd-sidebar-glass, rgb(238 246 242 / 90%)); border-radius: 12px; font-family: var(--rd-font-ui, 'Inter', sans-serif); } .ds-nav-item { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 9px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--rd-muted, #536b62); font-size: var(--rd-font-control, 13px); text-align: left; cursor: pointer; transition: none; } .ds-nav-item:hover { background: color-mix(in srgb, var(--rd-text, #213730) 5%, transparent); color: var(--rd-text, #213730); } .ds-nav-item.is-active { background: color-mix(in srgb, var(--rd-teal, #126555) 9%, transparent); color: var(--rd-teal, #126555); font-weight: 600; } .ds-nav-item.is-active::after { content: ''; position: absolute; left: -6px; top: 16px; width: 3px; height: 14px; border-radius: 2px; background: var(--rd-teal, #126555); } .ds-nav-item:focus-visible { outline: 2px solid var(--rd-focus, #107866); outline-offset: 3px; }"
+    },
+    {
+      "name": "Target Card",
+      "kind": "card",
+      "refersTo": "card-target",
+      "description": "Tool configuration card in 应用目标; focus state adds teal border and 25% ring.",
+      "html": "<article class=\"ds-card\"><div class=\"ds-card-row\"><span class=\"ds-card-icon\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m18 16 4-4-4-4\"/><path d=\"m6 8-4 4 4 4\"/><path d=\"m14.5 4-5 16\"/></svg></span><div><h3>Claude Code</h3><p>~/.claude/settings.json</p></div></div><p class=\"ds-card-status\">已同步 · claude-分组</p></article>",
+      "css": ".ds-card { width: 320px; padding: 20px; border: 1px solid var(--rd-line, #d5e3dc); border-radius: 12px; background: var(--rd-surface, #fff); box-shadow: var(--rd-card-edge, 0 0 0 1px rgb(25 62 47 / 5%), 0 1px 2px rgb(25 62 47 / 5%)); font-family: var(--rd-font-ui, 'Inter', sans-serif); color: var(--rd-text, #213730); } .ds-card-row { display: flex; align-items: center; gap: 13px; } .ds-card-icon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; background: var(--rd-soft, #ddf3ec); color: var(--rd-teal, #126555); } .ds-card h3 { margin: 0 0 4px; font-size: 16px; font-weight: 600; } .ds-card p { margin: 0; color: var(--rd-muted, #536b62); font-size: 12px; } .ds-card-status { margin-top: 12px !important; color: var(--rd-success, #16704e) !important; display: flex; align-items: center; gap: 5px; } .ds-card:hover { border-color: var(--rd-teal, #126555); box-shadow: 0 0 0 2px color-mix(in srgb, var(--rd-teal, #126555) 25%, transparent); }"
+    },
+    {
+      "name": "Metric Tile",
+      "kind": "custom",
+      "refersTo": null,
+      "description": "Summary strip cell: 12px muted label, 27px tabular figure; balance figure in Relay Teal.",
+      "html": "<div class=\"ds-metric\"><span>账户余额</span><strong>$42.80</strong></div>",
+      "css": ".ds-metric { width: 220px; padding: 17px 20px; border: 1px solid var(--rd-line, #d5e3dc); border-radius: 16px; background: var(--rd-surface, #fff); font-family: var(--rd-font-ui, 'Inter', sans-serif); } .ds-metric span { display: flex; align-items: center; gap: 7px; color: var(--rd-muted, #536b62); font-size: var(--rd-font-caption, 12px); } .ds-metric strong { display: block; margin-top: 8px; color: var(--rd-teal, #126555); font-size: 27px; font-weight: 600; line-height: 1.2; letter-spacing: -0.8px; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Status Caption",
+      "kind": "custom",
+      "refersTo": null,
+      "description": "Signature state line: 12px caption, semantic color, icon carries the state.",
+      "html": "<div style=\"display:flex;flex-direction:column;gap:8px;font-family:var(--rd-font-ui,'Inter',sans-serif)\"><span class=\"ds-status ok\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M20 6 9 17l-5-5\"/></svg>已同步</span><span class=\"ds-status pending\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 6v6l4 2\"/></svg>待同步</span><span class=\"ds-status failed\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m15 9-6 6M9 9l6 6\"/></svg>写入失败：配置文件不可写</span></div>",
+      "css": ".ds-status { display: inline-flex; align-items: center; gap: 5px; font-family: var(--rd-font-ui, 'Inter', sans-serif); font-size: var(--rd-font-caption, 12px); font-weight: 400; color: var(--rd-muted, #536b62); } .ds-status.ok { color: var(--rd-success, #16704e); } .ds-status.pending { color: var(--rd-warning, #8b571b); } .ds-status.failed { color: var(--rd-danger, #ba3449); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Relay Station",
+    "overview": "RelayDesk is a relay station: a signal arrives from the account, lands on one of several local tools, and the interface's job is to make that hand-off feel uneventful. Nothing in the chrome competes with the state it reports. The palette is morning teal on slate — cool, damp, quiet — and teal is reserved for the two moments that matter: the action the user is taking, and the current state of the relay.\n\nThe density is that of a desktop tool used daily, not a dashboard performing for a meeting. Content lives in continuous surfaces rather than a grid of floating cards; the sidebar is a blurred, glassy strip that stays out of the way, and the content area is a single column capped at 1180px. Numbers are set tabular and strong, labels stay small and muted, and status is always carried by color on a 12px caption rather than by decoration.\n\nMotion is the station's only flourish: pages settle in with a short rise, popovers pop from their anchor, and the logo's planet and trail quietly drift. All of it is 120–300ms on one signature ease curve, and all of it disappears under prefers-reduced-motion.",
+    "keyCharacteristics": [
+      "Teal reserved for action and current state; everything else is slate, paper, and hairline.",
+      "Continuous surfaces with hairline edges instead of floating card stacks.",
+      "12–14px working typography; hierarchy comes from weight and color, not size jumps.",
+      "Status is semantic color on small text: settled green, pending amber, failed red.",
+      "Motion is short, anchored, and optional."
+    ],
+    "rules": [
+      { "name": "The Teal Rarity Rule", "body": "Teal appears only on actions and current state. It is never used to decorate a heading, a border, or an illustration. A screen with three teal moments is already busy; the rarity is what makes them read.", "section": "colors" },
+      { "name": "The Semantic-Only Rule", "body": "Status colors come only from --rd-success / --rd-warning / --rd-danger. Status backgrounds are always color-mix(in srgb, <semantic> 8%, var(--rd-raised)) with a 25–30% border mix — never a solid fill.", "section": "colors" },
+      { "name": "The Caption Rule", "body": "Everything that is state or explanation is 12px muted. If a piece of text needs to be read to make a decision, it may be 13–14px and ink; everything else stays caption-sized so the one important number owns the screen.", "section": "typography" },
+      { "name": "The Hairline Rule", "body": "A surface is separated from its background by a 1px hairline first and a shadow second. If a shadow is doing the separating, it's too strong.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do route every status color through the semantic tokens; use the 8% soft wash for badge and alert backgrounds.",
+      "Do separate surfaces with a 1px hairline before reaching for a shadow.",
+      "Do hold teal to actions and current state; keep everything else slate, paper, and hairline.",
+      "Do give every interactive element a visible 2px focus ring with 3px offset.",
+      "Do set metric figures tabular and strong; keep the label above them 12px muted.",
+      "Do honor prefers-reduced-motion for every animation, including the logo mark."
+    ],
+    "donts": [
+      "Don't add hover translate, scale, or transition to sidebar nav items.",
+      "Don't use pure black, pure gray, or pure-white-on-pure-black text; the palette is green-tinted throughout.",
+      "Don't stack floating cards on the canvas; content lives in continuous surfaces.",
+      "Don't use filled status blocks, emoji, or exclamation marks; status is an icon plus a caption, and copy states what happened, what it affects, and what to do next.",
+      "Don't use the mark's planet or trail as a decorative motif anywhere but the logo."
+    ]
+  }
+}

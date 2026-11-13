@@ -102,7 +102,7 @@
   padding: 7px 14px;
   border-radius: 8px;
   border: 1px solid var(--rd-line);
-  background: var(--rd-surface, #fff);
+  background: var(--rd-surface);
   color: inherit;
   font-size: var(--rd-font-caption);
   font-family: inherit;
@@ -125,7 +125,7 @@
 .rd-env-slot.missing {
   border-color: color-mix(in srgb, var(--rd-primary) 45%, var(--rd-line));
   color: var(--rd-primary);
-  background: color-mix(in srgb, var(--rd-primary) 7%, var(--rd-surface, #fff));
+  background: color-mix(in srgb, var(--rd-primary) 7%, var(--rd-surface));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.5),
     0 1px 3px color-mix(in srgb, var(--rd-primary) 25%, transparent);
@@ -135,7 +135,7 @@
   background: color-mix(
     in srgb,
     var(--rd-primary) 13%,
-    var(--rd-surface, #fff)
+    var(--rd-surface)
   );
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.55),
@@ -155,10 +155,10 @@
   color: var(--rd-success);
 }
 .rd-env-slot.warn {
-  border-color: color-mix(in srgb, var(--rd-warning, #b45309) 55%, transparent);
+  border-color: color-mix(in srgb, var(--rd-warning) 55%, transparent);
 }
 .rd-env-slot.warn .rd-env-slot-state {
-  color: var(--rd-warning, #b45309);
+  color: var(--rd-warning);
 }
 .rd-env-slot.loading {
   color: var(--rd-muted);
@@ -167,7 +167,7 @@
   color: var(--rd-muted);
 }
 .rd-env-slot.error .rd-env-slot-state {
-  color: var(--rd-danger, #dc2626);
+  color: var(--rd-danger);
 }
 .rd-env-slot-icon {
   display: inline-flex;
