@@ -75,6 +75,7 @@ const emptyView: RoutingView = {
   failoverEnabled: false,
   strategyActive: false,
   candidates: [],
+  takenOver: false,
 };
 
 let calls: { cmd: string; body: unknown }[];
@@ -127,6 +128,7 @@ beforeEach(async () => {
       });
       return HttpResponse.json(true);
     }),
+    post("get_decider_config", () => HttpResponse.json(null)),
   );
 });
 

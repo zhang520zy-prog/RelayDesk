@@ -464,7 +464,11 @@ function AppRoutingCard({
   return (
     <section className="rd-setting-section">
       {!view && !error && (
-        <div className="rd-route-skeleton" role="status" aria-label={t("loading")}>
+        <div
+          className="rd-route-skeleton"
+          role="status"
+          aria-label={t("loading")}
+        >
           <i />
           <i />
           <i />
