@@ -1793,7 +1793,7 @@ impl Database {
     /// - 删掉仍带 poolAuto 标记的分组行（自动组不再入库）；
     /// - 全部分组移出故障转移队列（R2 req7：分组没有"加入队列"概念，
     ///   命中与否只看模型匹配，队列只剩真实线路）。
-    /// 用户改过的、已清掉标记的分组保留为用户分组。
+    ///   用户改过的、已清掉标记的分组保留为用户分组。
     fn migrate_v23_to_v24(conn: &Connection) -> Result<(), AppError> {
         if !Self::table_exists(conn, "providers")? {
             return Ok(());

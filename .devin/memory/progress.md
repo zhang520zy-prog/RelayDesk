@@ -855,3 +855,12 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 设计要点：catalog 用裸模型 id 不用 <组>/<模型> 前缀——接管/直连两种模式上游都能识别；组内钉选经 rd/<组>/<模型> 显式别名；未盖戳成员不做目录严格判定（catalog 缺失≠不提供）
 - 验证：lib 3191/3191；集成 13 目标绿；vitest 248/248；tsc+prettier+fmt 净；clippy lib 13=HEAD 基线
 - 待办：commit（单独提交；PRODUCT.md 保持未跟踪）→ beta 实机验收（apply 分组后 Codex 选择器见组内全部模型；rd/<组>/<模型> 钉选落到盖戳成员）
+
+## 2026-11-13 19:10 — 复验交接修复（状态摘要回归/测试隔离/quota.css/clippy）
+- 背景：复验未过——未提交的路由条重构（删 loadSummaries 只靠卡片上报）造成状态摘要回归；routingPage 测试级联失败（localStorage 残留）；quota.css 6 处多余右括号；clippy 13>12
+- 组件修复（RoutingPage）：恢复 loadSummaries（四应用 getRoutingView + 挂载时一次 + 30s interval + 手动刷新 + refreshing 旋转态）；保留重构的共享数据源——AppRoutingCard 5s 轮询与 refresh() 都经 onViewLoaded 上报 summaries；initialView={summaries[selected]} 切 tab 即时渲染。三个回归全覆盖：①四应用状态 ②首访流量自动选中 ③tab 状态不腐化
+- 测试修复（routingPage.test）：beforeEach 清 relaydesk.routingApp；两个接管用例其他应用→emptyView（防自动选中切走面板）；untaken 用例先点 ChatGPT tab；renders a card→renders a tab + 点 codex 验证未接管提示/接管入口；新增 describe("status strip") 3 用例（全量摘要/流量自动选中/5s 轮询上报——fake timers 对挂载前已注册 interval 无效，用真实计时器+8s waitFor）
+- quota.css：6 处 `));`→`);`（31/1030/1035/1126/1132/1150）+ prettier --write
+- schema.rs:1796 doc_lazy_continuation：列表后续行补两格缩进 → clippy lib 12（≤12 门槛）
+- 验证：lib 3198/3198；集成 13 目标绿；vitest 251/251（含 3 新状态条用例，轮询用例真实等 5s 验证上报链路）；typecheck/format:check 净；clippy 12
+- 未提交项：HANDOFF-模型选择修复.md（交接文件）保持未跟踪

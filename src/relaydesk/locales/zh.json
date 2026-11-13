@@ -922,5 +922,6 @@
   "advFirstByteTimeoutHint": "流式请求等待上游首个字节的秒数",
   "routingUntakenShort": "未转发",
   "routingAutoOffShort": "未开启自动切换",
-  "apiKeyRevokeWarning": "吊销后使用这把 Key 的工具会立即中断，且无法恢复。"
+  "apiKeyRevokeWarning": "吊销后使用这把 Key 的工具会立即中断，且无法恢复。",
+  "routingStatusLanes": "{{lanes}} 条线路"
 }

@@ -13,24 +13,12 @@
 }
 
 .rd-quota-strip.is-warn {
-  border-color: color-mix(
-    in srgb,
-    var(--rd-warning) 40%,
-    var(--rd-line)
-  );
+  border-color: color-mix(in srgb, var(--rd-warning) 40%, var(--rd-line));
 }
 
 .rd-quota-strip.is-crit {
-  border-color: color-mix(
-    in srgb,
-    var(--rd-danger) 45%,
-    var(--rd-line)
-  );
-  background: color-mix(
-    in srgb,
-    var(--rd-danger-soft)) 55%,
-    var(--rd-surface)
-  );
+  border-color: color-mix(in srgb, var(--rd-danger) 45%, var(--rd-line));
+  background: color-mix(in srgb, var(--rd-danger-soft) 55%, var(--rd-surface));
 }
 
 .rd-quota-tool {
@@ -420,7 +408,7 @@
 
 .rd-route-live__row-weight:focus {
   border-color: var(--rd-teal);
-    outline: none;
+  outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--rd-focus) 45%, transparent);
 }
 
@@ -519,7 +507,7 @@
 }
 .rd-pool-name:focus {
   border-color: var(--rd-teal);
-    outline: none;
+  outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--rd-focus) 45%, transparent);
   background: var(--rd-raised);
 }
@@ -653,7 +641,7 @@
 }
 .rd-pool-models:focus {
   border-color: var(--rd-teal);
-    outline: none;
+  outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--rd-focus) 45%, transparent);
   background: var(--rd-raised);
 }
@@ -828,7 +816,7 @@
 }
 .rd-member-modeltext:focus {
   border-color: var(--rd-teal);
-    outline: none;
+  outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--rd-focus) 45%, transparent);
 }
 .rd-member-effort {
@@ -970,7 +958,7 @@
 }
 .rd-adv-num:focus {
   border-color: var(--rd-teal);
-    outline: none;
+  outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--rd-focus) 45%, transparent);
 }
 
@@ -1027,12 +1015,11 @@
   max-height: 80vh;
   overflow-y: auto;
   border-radius: 12px;
-  border: 1px solid var(--rd-line));
+  border: 1px solid var(--rd-line);
   background: var(--rd-surface-raised, #fff);
   box-shadow: 0 18px 50px -12px rgba(15, 20, 35, 0.35);
   padding: 16px;
-  animation: rd-pop-in var(--rd-motion-panel)
-    var(--rd-ease));
+  animation: rd-pop-in var(--rd-motion-panel) var(--rd-ease);
 }
 
 .rd-acct-head {
@@ -1123,13 +1110,13 @@
 
 .rd-acct-del:hover {
   color: var(--rd-danger);
-  background: var(--rd-danger-soft));
+  background: var(--rd-danger-soft);
 }
 
 .rd-acct-form {
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px solid var(--rd-line));
+  border-top: 1px solid var(--rd-line);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1147,7 +1134,7 @@
   height: 30px;
   padding: 0 8px;
   font-size: 12px;
-  border: 1px solid var(--rd-line));
+  border: 1px solid var(--rd-line);
   border-radius: 6px;
   background: var(--rd-surface);
   color: var(--rd-text);

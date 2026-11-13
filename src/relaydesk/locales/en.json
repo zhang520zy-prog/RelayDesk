@@ -922,5 +922,6 @@
   "advFirstByteTimeoutHint": "Seconds to wait for the first upstream byte on streaming requests",
   "routingUntakenShort": "Not relayed",
   "routingAutoOffShort": "Auto-switch off",
-  "apiKeyRevokeWarning": "Any tool using this key will stop working immediately. This cannot be undone."
+  "apiKeyRevokeWarning": "Any tool using this key will stop working immediately. This cannot be undone.",
+  "routingStatusLanes": "{{lanes}} lanes"
 }

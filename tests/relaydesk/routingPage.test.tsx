@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import i18n from "i18next";
 import { server } from "../msw/server";
@@ -83,6 +83,9 @@ let calls: { cmd: string; body: unknown }[];
 beforeEach(async () => {
   installRelayTranslations();
   await i18n.changeLanguage("zh");
+  // 点击 tab 会写 localStorage["relaydesk.routingApp"]——不清理会让
+  // 后续用例从残留 tab 打开，造成级联失败
+  localStorage.removeItem("relaydesk.routingApp");
   calls = [];
   server.use(
     post("get_routing_view", async ({ request }) => {
@@ -156,11 +159,14 @@ describe("RoutingPage queue management", () => {
     server.use(
       post("get_routing_view", async ({ request }) => {
         const { appType } = (await request.json()) as { appType: string };
-        return HttpResponse.json(appType === "codex" ? untaken : claudeView);
+        // 其他应用无流量：避免「首访自动选有流量应用」把面板切走
+        return HttpResponse.json(appType === "codex" ? untaken : emptyView);
       }),
     );
     const user = userEvent.setup();
     render(<RoutingPage />, { wrapper });
+    // 默认显示 Claude 面板——先切到 ChatGPT（codex）tab 再断言
+    await user.click(await screen.findByRole("tab", { name: /ChatGPT/ }));
     expect(
       await screen.findByText(/ChatGPT 未经 RelayDesk 转发/),
     ).toBeInTheDocument();
@@ -224,7 +230,8 @@ describe("RoutingPage queue management", () => {
     server.use(
       post("get_routing_view", async ({ request }) => {
         const { appType } = (await request.json()) as { appType: string };
-        return HttpResponse.json(appType === "claude" ? untaken : claudeView);
+        // 其他应用无流量：自动选中不会把面板从 claude 切走
+        return HttpResponse.json(appType === "claude" ? untaken : emptyView);
       }),
       post("set_auto_failover_enabled", () =>
         HttpResponse.json("Claude 配置文件不存在，无法接管", {
@@ -234,6 +241,7 @@ describe("RoutingPage queue management", () => {
     );
     const user = userEvent.setup();
     render(<RoutingPage />, { wrapper });
+    // R1：claude 是默认 tab，takenOver=false 时直接在当前面板看到接管按钮
     await user.click(
       await screen.findByRole("button", { name: "启用 RelayDesk 转发" }),
     );
@@ -392,8 +400,8 @@ describe("RoutingPage queue management", () => {
     ).toBeInTheDocument();
   });
 
-  // R1：卡片按应用固定顺序全部渲染——未接管的是一行说明，接管的是完整卡
-  it("renders a card for every routed app", async () => {
+  // R1：每个应用一个 tab；未接管应用切过去有一行说明 + 接管入口
+  it("renders a tab for every routed app", async () => {
     server.use(
       post("get_routing_view", async ({ request }) => {
         const { appType } = (await request.json()) as { appType: string };
@@ -404,12 +412,16 @@ describe("RoutingPage queue management", () => {
         );
       }),
     );
+    const user = userEvent.setup();
     render(<RoutingPage />, { wrapper });
-    const headings = await screen.findAllByRole("heading");
-    expect(headings.length).toBe(4);
-    // 未接管应用的一行说明 + 接管入口
-    const notices = await screen.findAllByText(/未经 RelayDesk 转发/);
-    expect(notices.length).toBe(3);
+    const tabs = await screen.findAllByRole("tab");
+    expect(tabs.length).toBe(4);
+    // 未接管应用（codex）切过去：一行说明 + 接管入口
+    await user.click(screen.getByRole("tab", { name: /ChatGPT/ }));
+    expect(await screen.findByText(/未经 RelayDesk 转发/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "启用 RelayDesk 转发" }),
+    ).toBeInTheDocument();
   });
 
   it("routing_card_sections_collapsible", async () => {
@@ -778,4 +790,81 @@ describe("RoutingPage queue management", () => {
     // 失败请求的 requestModel（rd/auto 别名）不得顶替实发模型显示
     expect(screen.queryByText(/当前：.*rd\/auto/)).not.toBeInTheDocument();
   });
+});
+
+// 状态摘要回归覆盖（复验交接三项）：
+// ① 首次进入拉全量四应用 view，未选中 tab 显示真实状态而非永久"加载中"
+// ② 无已存选择且有流量应用 → 自动选中该应用
+// ③ 卡片 5s 轮询上报新 view → tab 状态同步更新不腐化
+describe("RoutingPage status strip", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("loads summaries for all four apps on entry", async () => {
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(
+          appType === "claude"
+            ? { ...claudeView, enabledLanes: 2 }
+            : emptyView,
+        );
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    await waitFor(() => {
+      const tabs = screen.getAllByRole("tab");
+      const texts = tabs.map((t) => t.textContent ?? "");
+      expect(texts.filter((s) => s.includes("未转发")).length).toBe(3);
+      expect(texts.some((s) => s.includes("条线路"))).toBe(true);
+      expect(texts.every((s) => !s.includes("加载中"))).toBe(true);
+    });
+  });
+
+  it("auto-selects the app with traffic on first visit", async () => {
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        // 只有 codex 有流量 → 自动选中 ChatGPT tab
+        return HttpResponse.json(appType === "codex" ? claudeView : emptyView);
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: /ChatGPT/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+  });
+
+  it("tab state follows the card's own polling updates", async () => {
+    let claudeTaken = false;
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        if (appType !== "claude") return HttpResponse.json(emptyView);
+        return HttpResponse.json(
+          claudeTaken
+            ? { ...claudeView, enabledLanes: 2 }
+            : { ...emptyView, takenOver: false },
+        );
+      }),
+    );
+    render(<RoutingPage />, { wrapper });
+    expect(await screen.findByRole("tab", { name: /Claude/ })).toHaveTextContent(
+      "未转发",
+    );
+    // claude 之后接管+自动切换：等卡片 5s 轮询真实拉一轮上报
+    //（不用 fake timers——setInterval 挂载时已绑真实计时器）
+    claudeTaken = true;
+    await waitFor(
+      () =>
+        expect(
+          screen.getByRole("tab", { name: /Claude/ }),
+        ).toHaveTextContent("条线路"),
+      { timeout: 8000 },
+    );
+  }, 10000);
 });

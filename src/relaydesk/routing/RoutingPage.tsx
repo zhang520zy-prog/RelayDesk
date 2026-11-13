@@ -65,12 +65,16 @@ type RuleDraft = {
 function AppRoutingCard({
   app,
   refreshToken,
+  initialView,
+  onViewLoaded,
 }: {
   app: string;
   refreshToken: number;
+  initialView?: RoutingView | null;
+  onViewLoaded?: (app: string, v: RoutingView | null) => void;
 }) {
   const { t } = useTranslation("relaydesk");
-  const [view, setView] = useState<RoutingView | null>(null);
+  const [view, setView] = useState<RoutingView | null>(initialView ?? null);
   const [error, setError] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [available, setAvailable] = useState<{ id: string; name: string }[]>(
@@ -168,15 +172,21 @@ function AppRoutingCard({
         setView(v);
         setError(false);
         loadDetails(v);
+        onViewLoaded?.(app, v);
       })
-      .catch(() => setError(true));
+      .catch(() => {
+        setError(true);
+        onViewLoaded?.(app, null);
+      });
   };
+  // 每次 app 或 refreshToken 变化就拉取 view（写操作完成后 write() 也调 refresh）
   useEffect(() => {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app, refreshToken]);
 
-  // 路由实况每 5s 轻量自刷：让"最近使用"徽标跟上实际流量
+  // 路由实况每 5s 轻量自刷：让"最近使用"徽标跟上实际流量；
+  // 同时上报给状态条（onViewLoaded），tab 状态不腐化
   useEffect(() => {
     const id = setInterval(() => {
       relayApi
@@ -184,6 +194,7 @@ function AppRoutingCard({
         .then((v) => {
           setView(v);
           setError(false);
+          onViewLoaded?.(app, v);
         })
         .catch(() => {});
     }, 5000);
@@ -1591,11 +1602,11 @@ function appDisplayName(app: string): string {
 
 export function RoutingPage() {
   const { t } = useTranslation("relaydesk");
-  // R3：一次只显示一个应用的卡；四应用状态压成一行可切换的状态条
-  // （critique P0：原实现四卡 × 四分区同时展开，默认视图 30+ 交互元素）
   const [selected, setSelected] = useState<string>(
     () => localStorage.getItem("relaydesk.routingApp") ?? ROUTED_APPS[0],
   );
+  // 状态条数据：loadSummaries 全量四应用（30s+手动刷新），卡片自己的
+  // 拉取也经 onViewLoaded 上报——共享同一数据源，tab 之间一致
   const [summaries, setSummaries] = useState<
     Record<string, RoutingView | null | undefined>
   >({});
@@ -1617,10 +1628,14 @@ export function RoutingPage() {
       setRefreshing(false);
     });
   };
+  const onViewLoaded = (app: string, v: RoutingView | null) => {
+    setSummaries((prev) => ({ ...prev, [app]: v }));
+  };
   useEffect(() => {
     loadSummaries();
     const id = setInterval(loadSummaries, 30000);
     return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 首次打开默认选有流量的应用；用户选过的记在本地
@@ -1723,6 +1738,8 @@ export function RoutingPage() {
           key={selected}
           app={selected}
           refreshToken={refreshToken}
+          initialView={summaries[selected]}
+          onViewLoaded={onViewLoaded}
         />
       </div>
     </div>

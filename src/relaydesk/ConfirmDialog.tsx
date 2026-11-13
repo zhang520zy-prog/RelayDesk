@@ -72,9 +72,9 @@ type Ask = {
 
 /** 命令式确认：返回 Promise<boolean>。用于事件处理函数里顺手替换 window.confirm */
 export function useConfirm() {
-  const [state, setState] = useState<(Ask & { resolve: (ok: boolean) => void }) | null>(
-    null,
-  );
+  const [state, setState] = useState<
+    (Ask & { resolve: (ok: boolean) => void }) | null
+  >(null);
   const ask = (a: Ask) =>
     new Promise<boolean>((resolve) => setState({ ...a, resolve }));
   const node = (
