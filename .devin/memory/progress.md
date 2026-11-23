@@ -864,3 +864,10 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - schema.rs:1796 doc_lazy_continuation：列表后续行补两格缩进 → clippy lib 12（≤12 门槛）
 - 验证：lib 3198/3198；集成 13 目标绿；vitest 251/251（含 3 新状态条用例，轮询用例真实等 5s 验证上报链路）；typecheck/format:check 净；clippy 12
 - 未提交项：HANDOFF-模型选择修复.md（交接文件）保持未跟踪
+
+## 2026-11-24 01:50 — 路由页/全局 UI 打磨批次验收提交
+- 背景：工作区有一批未提交的 UI 打磨改动（另一 agent 的 critique 修复），用户指示继续 → 验证后提交
+- 内容：非今日请求带 MM-DD 日期戳（critique R2 P0：三天前 19:13 不再像刚发生）；线路行徽标移出名称 span（防超长省略截掉徽标）；最近请求显示 请求模型→实发模型 改写（routeModelRewritten）；failover-on 无当日流量时显示"今天还没有请求，最近一次 HH:MM"（routingStatusIdleToday）；缺耗时显示"—"+title 说明（durationMissing）；▸/▾ 换 ChevronRight+aria-expanded CSS 旋转；删分组确认框加 danger；apiKey 吊销→删除文案收紧；routingUntakenShort 未转发→未接入
+- 新增 tests/relaydesk/localeKeys.test.ts：扫描 src/relaydesk 全部字面量 t("key") 必须在 zh/en 存在（防漏键，曾出现菜单显示 "viewAccount" 原键）
+- 验证：vitest 255/255（251+4 localeKeys）；typecheck/format:check 净；纯前端批次无 Rust 改动
+- 未提交项：HANDOFF-模型选择修复.md（交接文件）保持未跟踪

@@ -964,8 +964,14 @@ code {
   color: var(--rd-muted);
   font-size: var(--rd-font-caption);
 }
-.rd-dialog-footer .rd-button {
+/* 单按钮页脚（如进度弹窗）把按钮推到右侧；多按钮页脚用 --end 整组右对齐，
+   避免两个 auto 外边距平分空间、把"取消"漂到中间（critique R2 P0） */
+.rd-dialog-footer:not(.rd-dialog-footer--end) .rd-button {
   margin-left: auto;
+}
+.rd-dialog-footer--end {
+  justify-content: flex-end;
+  gap: var(--rd-space-2);
 }
 .rd-menu {
   z-index: 80;

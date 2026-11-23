@@ -1726,8 +1726,9 @@
 .rd-route-strip__state.is-on {
   color: var(--rd-success);
 }
+/* 未接入是中性事实，不是警告：琥珀色只留给"已接入但异常" */
 .rd-route-strip__state.is-off {
-  color: var(--rd-warning);
+  color: var(--rd-muted);
 }
 
 /* 首个数据帧的骨架：与 rd-list-skeleton 共用 shimmer 动画 */
@@ -1774,4 +1775,31 @@
   .rd-route-skeleton i {
     animation: none;
   }
+}
+
+/* ── 确认弹窗（critique R2 P0）── */
+.rd-confirm-body {
+  margin: var(--rd-space-3) 0 0;
+  color: var(--rd-text);
+  font-size: var(--rd-font-body);
+  line-height: 1.6;
+}
+/* 不可恢复操作用 Alert Red，不能和安全主按钮（teal）长得一样 */
+.rd-app .rd-button.rd-danger-button,
+.rd-dialog .rd-button.rd-danger-button {
+  min-height: var(--rd-action-height);
+  background: var(--rd-danger);
+  border-color: transparent;
+  color: #fff;
+  font-weight: var(--rd-weight-strong);
+  box-shadow: var(--rd-shadow-sm);
+}
+.rd-app .rd-button.rd-danger-button:not(:disabled):hover,
+.rd-dialog .rd-button.rd-danger-button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--rd-danger) 86%, #000);
+  border-color: transparent;
+  color: #fff;
+}
+:root.dark .rd-button.rd-danger-button {
+  color: var(--rd-bg);
 }

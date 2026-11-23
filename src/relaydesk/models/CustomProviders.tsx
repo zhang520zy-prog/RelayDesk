@@ -659,12 +659,12 @@ function AddProviderDialog({
             </div>
           </fieldset>
         </div>
-        <div className="rd-dialog-footer">
+        <div className="rd-dialog-footer rd-dialog-footer--end">
           <Action onClick={onClose} disabled={locked}>
             {t("cancel")}
           </Action>
           <Action
-            className="primary"
+            primary
             disabled={!valid || locked}
             onClick={() => {
               setLocked(true);

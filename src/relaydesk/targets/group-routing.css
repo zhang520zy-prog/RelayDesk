@@ -204,9 +204,13 @@
   color: var(--rd-text-faint);
 }
 
+/* 原 72px 装不下"跟随全部已启用""Devin · 仅部署"，会折成两行 */
 .rd-tool-group__name {
-  width: 72px;
-  flex-shrink: 0;
+  flex: 0 0 9.5em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
   color: var(--rd-text);
 }

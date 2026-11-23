@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronUp, RefreshCw, X } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import {
   relayApi,
   type AppProxyConfig,
@@ -243,17 +249,28 @@ function AppRoutingCard({
     (n, c) => n + c.todayRequests,
     0,
   );
+  // 非当天的请求必须带日期：否则三天前的 19:13 看起来像刚刚发生（critique R2 P0）
+  const isToday = (ts: number) =>
+    new Date(ts * 1000).toDateString() === new Date().toDateString();
+  const fmtDate = (ts: number) => {
+    const d = new Date(ts * 1000);
+    return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+      d.getDate(),
+    ).padStart(2, "0")}`;
+  };
   const fmtTime = (ts: number) => {
     const d = new Date(ts * 1000);
-    return `${String(d.getHours()).padStart(2, "0")}:${String(
+    const hms = `${String(d.getHours()).padStart(2, "0")}:${String(
       d.getMinutes(),
     ).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+    return isToday(ts) ? hms : `${fmtDate(ts)} ${hms}`;
   };
   const fmtClock = (ts: number) => {
     const d = new Date(ts * 1000);
-    return `${String(d.getHours()).padStart(2, "0")}:${String(
+    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(
       d.getMinutes(),
     ).padStart(2, "0")}`;
+    return isToday(ts) ? hm : `${fmtDate(ts)} ${hm}`;
   };
 
   // §3.7.2/U10 顶部状态条：最近一次实发尝试（失败也算）落在哪条线路、
@@ -344,22 +361,23 @@ function AppRoutingCard({
   const laneRow = (c: RoutingViewRow, idx: number) => (
     <div key={c.providerId} className="rd-route-live__row">
       <span className="rd-route-live__row-pos">#{idx + 1}</span>
-      <span className="rd-route-live__row-name">
+      <span className="rd-route-live__row-name" title={c.providerName}>
         {c.providerName}
         {c.isCurrent ? ` · ${t("current")}` : ""}
-        {ACCOUNT_LANE_RE.test(c.providerId) && (
-          <span className="rd-route-live__row-group">
-            {t("routingAccountLane")}
-          </span>
-        )}
-        {c.inFlight && (
-          <span className="rd-route-live__row-serving">
-            {t("laneServing", {
-              name: c.inFlightNames?.[0] ?? c.providerName,
-            })}
-          </span>
-        )}
       </span>
+      {/* 徽标放在名称外：名称超长省略时徽标不能被一起截掉 */}
+      {ACCOUNT_LANE_RE.test(c.providerId) && (
+        <span className="rd-route-live__row-group">
+          {t("routingAccountLane")}
+        </span>
+      )}
+      {c.inFlight && (
+        <span className="rd-route-live__row-serving">
+          {t("laneServing", {
+            name: c.inFlightNames?.[0] ?? c.providerName,
+          })}
+        </span>
+      )}
       {c.restUntilEpoch != null ? (
         <span className="rd-route-live__row-state rd-route-live__row-state--rest">
           {t("restUntilLabel", {
@@ -530,15 +548,26 @@ function AppRoutingCard({
                   lane: latestAttempt
                     ? (latestLane?.providerName ?? latestAttempt.providerId)
                     : (latestReq?.providerName ?? "—"),
-                  model: latestAttempt
-                    ? `${latestAttempt.model}${
-                        latestAttempt.reasoningEffort
-                          ? ` · ${latestAttempt.reasoningEffort}`
-                          : ""
-                      }`
-                    : (latestReq?.upstreamModel ??
-                      latestReq?.requestModel ??
-                      "—"),
+                  model: (() => {
+                    // 请求模型 → 实发模型：两者不同（被分组改写）时都写，和请求行对得上
+                    const sent = latestAttempt
+                      ? `${latestAttempt.model}${
+                          latestAttempt.reasoningEffort
+                            ? ` · ${latestAttempt.reasoningEffort}`
+                            : ""
+                        }`
+                      : (latestReq?.upstreamModel ?? latestReq?.requestModel);
+                    const asked = latestReq?.requestModel;
+                    if (!sent) return asked ?? "—";
+                    const sentModel =
+                      latestAttempt?.model ?? latestReq?.upstreamModel;
+                    // rd/ 开头是 RelayDesk 内部路由别名，不当作用户请求的模型名展示
+                    return asked &&
+                      !asked.startsWith("rd/") &&
+                      asked !== sentModel
+                      ? t("routeModelRewritten", { asked, sent })
+                      : sent;
+                  })(),
                   fb:
                     latestLane?.firstByteMs != null
                       ? `${(latestLane.firstByteMs / 1000).toFixed(1)}s`
@@ -570,7 +599,12 @@ function AppRoutingCard({
                       ? ` · ${t("routingStatusLastAt", { time: fmtTime(newestUsedAt) })}`
                       : ""
                   }`
-                : t("routingStatusWaiting", { lanes: laneCount })
+                : latestReq
+                  ? t("routingStatusIdleToday", {
+                      lanes: laneCount,
+                      time: fmtClock(latestReq.createdAt),
+                    })
+                  : t("routingStatusWaiting", { lanes: laneCount })
               : view.failoverPaused
                 ? t("routingPaused")
                 : t("routingAutoOff", { lanes: laneCount })}
@@ -589,21 +623,28 @@ function AppRoutingCard({
                   const key = `${r.providerId}-${r.createdAt}-${i}`;
                   const open = !!expandedReqs[key];
                   const target = poolTarget(r.requestModel) ?? r.providerName;
+                  // 行内列宽有限：缺耗时显示"—"，完整说明放 title 和展开详情
                   const dur =
                     r.durationMs != null
                       ? `${(r.durationMs / 1000).toFixed(1)}s`
-                      : t("noData");
+                      : "—";
                   return (
                     <div key={key}>
                       <div className="rd-route-recent__row">
                         <span className="rd-route-recent__time">
                           {fmtTime(r.createdAt)}
                         </span>
-                        <span className="rd-route-recent__model">
+                        <span
+                          className="rd-route-recent__model"
+                          title={r.requestModel}
+                        >
                           {r.requestModel ?? "—"}
                         </span>
                         <span className="rd-route-recent__arrow">→</span>
-                        <span className="rd-route-recent__lane">
+                        <span
+                          className="rd-route-recent__lane"
+                          title={r.providerName}
+                        >
                           {r.providerName}
                         </span>
                         <span
@@ -615,7 +656,16 @@ function AppRoutingCard({
                         >
                           {r.statusCode}
                         </span>
-                        <span className="rd-route-recent__dur">{dur}</span>
+                        <span
+                          className="rd-route-recent__dur"
+                          title={
+                            r.durationMs == null
+                              ? t("durationMissing")
+                              : undefined
+                          }
+                        >
+                          {dur}
+                        </span>
                         <button
                           type="button"
                           className="rd-route-recent__why-btn"
@@ -625,7 +675,7 @@ function AppRoutingCard({
                             setExpandedReqs((e) => ({ ...e, [key]: !open }))
                           }
                         >
-                          {open ? "▾" : "▸"}
+                          <ChevronRight size={14} aria-hidden="true" />
                         </button>
                       </div>
                       {open && (
@@ -643,7 +693,10 @@ function AppRoutingCard({
                           </p>
                           <p>{t("whyStepLane", { name: r.providerName })}</p>
                           <p>
-                            {t("whyStepResult", { code: r.statusCode, dur })}
+                            {t("whyStepResult", {
+                              code: r.statusCode,
+                              dur: r.durationMs != null ? dur : t("noData"),
+                            })}
                             {r.upstreamModel &&
                               r.upstreamModel !== r.requestModel &&
                               ` · ${t("whyViaModel", { model: r.upstreamModel })}`}
@@ -1377,6 +1430,7 @@ function AppRoutingCard({
             title={t("deletePool")}
             body={t("confirmDeletePool", { name: deletingPool?.name ?? "" })}
             confirmLabel={t("deletePool")}
+            danger
             onConfirm={() => {
               const pool = deletingPool;
               setDeletingPool(null);

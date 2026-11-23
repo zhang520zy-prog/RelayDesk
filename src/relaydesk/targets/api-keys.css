@@ -73,7 +73,7 @@
   flex-direction: column;
 }
 .rd-apikeys-item {
-  /* grid 定列：主信息 | 停用徽标(定宽占位) | 复制 | 编辑 | 吊销——
+  /* grid 定列：主信息 | 停用徽标(定宽占位) | 复制 | 编辑 | 删除——
      各行尾部操作列 x 坐标一致，不因个别行多了停用标记而错位 */
   display: grid;
   grid-template-columns: minmax(0, 1fr) 56px 28px 28px 28px;

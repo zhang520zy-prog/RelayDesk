@@ -816,7 +816,7 @@ describe("RoutingPage status strip", () => {
     await waitFor(() => {
       const tabs = screen.getAllByRole("tab");
       const texts = tabs.map((t) => t.textContent ?? "");
-      expect(texts.filter((s) => s.includes("未转发")).length).toBe(3);
+      expect(texts.filter((s) => s.includes("未接入")).length).toBe(3);
       expect(texts.some((s) => s.includes("条线路"))).toBe(true);
       expect(texts.every((s) => !s.includes("加载中"))).toBe(true);
     });
@@ -854,7 +854,7 @@ describe("RoutingPage status strip", () => {
     );
     render(<RoutingPage />, { wrapper });
     expect(await screen.findByRole("tab", { name: /Claude/ })).toHaveTextContent(
-      "未转发",
+      "未接入",
     );
     // claude 之后接管+自动切换：等卡片 5s 轮询真实拉一轮上报
     //（不用 fake timers——setInterval 挂载时已绑真实计时器）

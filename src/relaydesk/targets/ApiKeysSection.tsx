@@ -198,7 +198,7 @@ function TokenEditForm({
 /**
  * 通用接入凭据：面向只需 Base URL + API Key 的第三方应用
  * （CherryStudio、WorkBuddy 等）。复用中转站令牌体系，
- * 列表来自 /api/token，创建/吊销走同一 API。
+ * 列表来自 /api/token，创建/删除走同一 API。
  */
 export function ApiKeysSection({
   baseUrl,
@@ -328,14 +328,10 @@ export function ApiKeysSection({
         onOpenChange={(open) => {
           if (!open) setRevoking(null);
         }}
-        title={t("apiKeyRevoke")}
-        body={
-          <>
-            <span className="rd-mono">{revoking?.name ?? ""}</span>
-            <span>{t("apiKeyRevokeWarning")}</span>
-          </>
-        }
+        title={t("apiKeyRevokeTitle", { name: revoking?.name ?? "" })}
+        body={t("apiKeyRevokeWarning")}
         confirmLabel={t("apiKeyRevoke")}
+        danger
         busy={revoke.isPending}
         onConfirm={() => {
           const token = revoking;

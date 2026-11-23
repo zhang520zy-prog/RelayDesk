@@ -248,23 +248,32 @@
   padding-bottom: 2px;
 }
 
+/* 网格定列（critique R2）：原 flex 让模型列 flex:1 吃掉全部余宽，
+   时间/耗时被挤到折行。现在每列按内容定宽，模型与线路相邻、各自省略，
+   剩余空间留在行尾而不是插在模型和箭头之间。 */
 .rd-route-recent__row {
-  display: flex;
+  display: grid;
+  grid-template-columns:
+    max-content minmax(0, max-content) max-content minmax(0, max-content)
+    max-content max-content 24px;
+  justify-content: start;
   align-items: center;
-  gap: 8px;
+  column-gap: 10px;
+  min-height: 28px;
   font-size: var(--rd-font-caption);
   color: var(--rd-text);
 }
 
 .rd-route-recent__time {
-  width: 62px;
   color: var(--rd-text-dim);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.rd-route-recent__model {
-  flex: 1;
+.rd-route-recent__model,
+.rd-route-recent__lane {
   min-width: 0;
+  max-width: 26ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -274,38 +283,40 @@
   color: var(--rd-text-dim);
 }
 
-.rd-route-recent__lane {
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.rd-route-recent__status {
+  font-variant-numeric: tabular-nums;
+  color: var(--rd-success);
   white-space: nowrap;
 }
 
-.rd-route-recent__status {
-  font-variant-numeric: tabular-nums;
-  color: var(--rd-accent);
-}
-
 .rd-route-recent__status--bad {
-  color: var(--rd-warn);
+  color: var(--rd-warning);
 }
 
 .rd-route-recent__dur {
-  width: 44px;
-  text-align: right;
   color: var(--rd-text-dim);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* §3.7.6 最近请求展开"为什么用这个模型" */
 .rd-route-recent__why-btn {
-  flex-shrink: 0;
-  padding: 0 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: none;
+  border-radius: 6px;
   background: transparent;
   color: var(--rd-text-dim);
-  font-size: 10px;
   cursor: pointer;
+}
+.rd-route-recent__why-btn svg {
+  transition: transform var(--rd-motion-fast) var(--rd-ease);
+}
+.rd-route-recent__why-btn[aria-expanded="true"] svg {
+  transform: rotate(90deg);
 }
 .rd-route-recent__why-btn:hover {
   color: var(--rd-teal);
@@ -332,22 +343,30 @@
   }
 }
 
+/* 线路行（路由页 + 模型中心快捷栏共用）。critique R2 同类排版问题：
+   原来名称 flex:1 吃掉全部余宽，名称和数据之间空出几百 px；数据项又没有
+   nowrap，被挤成"首字节/暂无数据"两行。现在：名称按内容取宽（最长 28ch，
+   超出省略），数据项不折行、紧跟名称；空间不够时整行换行而不是逐字折断；
+   重试/权重/排序控件用 margin-left:auto 靠右。 */
 .rd-route-live__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 12px;
+  min-height: 28px;
   font-size: var(--rd-font-caption);
   color: var(--rd-text);
 }
 
 .rd-route-live__row-pos {
-  width: 24px;
+  flex: 0 0 24px;
   color: var(--rd-text-dim);
 }
 
 .rd-route-live__row-name {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 28ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -386,9 +405,18 @@
 }
 
 .rd-route-live__row-stat {
+  flex-shrink: 0;
   color: var(--rd-text-dim);
-  min-width: 52px;
-  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* 行尾控件组靠右：第一个出现的控件吃掉剩余空间 */
+.rd-route-live__row > .rd-route-live__row-weight,
+.rd-route-live__row > .rd-route-live__row-mgmt {
+  margin-left: auto;
+}
+.rd-route-live__row > .rd-route-live__row-weight + .rd-route-live__row-mgmt {
+  margin-left: 0;
 }
 
 .rd-route-live__row-stat--bad {
@@ -938,6 +966,7 @@
 
 /* §3.7.2 线路行：状态文字取代枚举点 */
 .rd-route-live__row-state {
+  flex-shrink: 0;
   font-size: var(--rd-font-caption);
   color: var(--rd-teal);
   white-space: nowrap;
@@ -1247,9 +1276,32 @@
   padding-left: 14px;
 }
 
+/* 减弱动效：选择器必须是真实类名（rd-serving-pulse 是关键帧名，匹配不到元素）。
+   "回答中"徽标和订阅账户对话框都经 Portal 或位于全局兜底（polish.css 的
+   .rd-app *）范围之外，必须在这里显式关闭。徽标静止时保持完整不透明，
+   状态由文字传达。 */
 @media (prefers-reduced-motion: reduce) {
-  .rd-serving-pulse,
+  .rd-route-live__row-serving,
+  .rd-acct-dialog,
   .rd-spin {
     animation: none;
   }
+  .rd-route-live__row-serving {
+    opacity: 1;
+  }
+}
+
+/* 分组卡锁定态顶行：长模型过滤列表不能把分组名和"编辑"挤成竖排 */
+.rd-pool-nameview,
+.rd-pool-edit,
+.rd-pool-done {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.rd-pool-modelsview {
+  flex: 0 1 auto;
+}
+.rd-pool-top > .rd-pool-edit,
+.rd-pool-top > .rd-pool-done {
+  margin-left: auto;
 }

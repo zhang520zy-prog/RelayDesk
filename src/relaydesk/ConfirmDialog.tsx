@@ -20,7 +20,7 @@ export function ConfirmDialog({
   title,
   body,
   confirmLabel,
-  danger = true,
+  danger = false,
   busy = false,
   onConfirm,
 }: {
@@ -41,16 +41,16 @@ export function ConfirmDialog({
           <DialogTitle>{title}</DialogTitle>
         </div>
         {body && (
-          <DialogDescription className="rd-dialog-description">
+          <DialogDescription className="rd-confirm-body">
             {body}
           </DialogDescription>
         )}
-        <div className="rd-dialog-footer">
+        <div className="rd-dialog-footer rd-dialog-footer--end">
           <Action onClick={() => onOpenChange(false)} disabled={busy}>
             {t("cancel")}
           </Action>
           <Action
-            primary={danger}
+            primary={!danger}
             className={danger ? "rd-danger-button" : undefined}
             disabled={busy}
             onClick={onConfirm}

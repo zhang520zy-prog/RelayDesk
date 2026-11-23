@@ -186,6 +186,7 @@ export function SessionsPage() {
         title: session.title ?? session.sessionId,
       }),
       confirmLabel: t("deleteSession"),
+      danger: true,
     });
     if (!ok) return;
     try {

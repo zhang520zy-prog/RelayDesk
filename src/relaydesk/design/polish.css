@@ -345,13 +345,28 @@ code {
 .rd-setting-section h2 {
   font-size: var(--rd-font-section);
 }
+/* 配置位置行：标签和徽标不折行；窄卡里路径换到第二行占满宽度，
+   不再被挤成每行几个字符（critique R2 同类排版问题） */
+.rd-target-path {
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 6px;
+}
+.rd-target-path > span {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .rd-target-path code {
+  flex: 1 1 18em;
+  min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* 底行：同步状态和模型 ID 是相关信息，贴在一起，不用 space-between 拉开 */
 .rd-target-card-bottom {
   flex-wrap: wrap;
-  gap: var(--rd-space-3);
+  justify-content: flex-start;
+  gap: var(--rd-space-2) var(--rd-space-3);
   line-height: 1.6;
 }
 .rd-target-toggle {

@@ -465,7 +465,7 @@ export function UsagePage({
                     {t("successRate")}
                   </th>
                   <th scope="col" className="rd-numeric">
-                    {t("avgLatency")}
+                    {t("avgLatencyHeader")}
                   </th>
                 </tr>
               </thead>

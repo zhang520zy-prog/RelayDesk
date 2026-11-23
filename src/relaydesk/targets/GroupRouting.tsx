@@ -104,7 +104,9 @@ function ToolGroupRow({
   const enabled = apps[tool];
   return (
     <div className={`rd-tool-group ${enabled ? "" : "is-off"}`} role="listitem">
-      <span className="rd-tool-group__name">{targetLabels[tool]}</span>
+      <span className="rd-tool-group__name" title={targetLabels[tool]}>
+        {targetLabels[tool]}
+      </span>
       <div className="rd-tool-group__chips">
         {groups.map(({ group, explicit }) => (
           <GroupChip
