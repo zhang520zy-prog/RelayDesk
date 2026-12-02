@@ -896,3 +896,12 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 验证：cargo check 净、vitest 255/255、typecheck/format 净、clippy 12=基线、fmt 净
 - 坑：relay_session 是 RwLock<Option<RelayAccount>>（走 require_account(state) 拿 base_url+access_token）；AppType 非 Copy（app.as_str() 须在 move 前取）；Provider::with_id=4 参
 - 未验证：真实中继探针（beta 二进制是旧版）；探针成本=每模型一次 max_tokens=1 请求，用户点"实测"才触发
+
+## 2026-12-02 — beta 打包 + 接管目錄實機驗證
+- 驗收全綠：lib 3199、集成 13 目標、vitest 255、typecheck/prettier/clippy 12/fmt
+- 打包包 RelayDesk Beta 3.25.0-beta.0 → ~/Applications 覆蓋安裝；target/release/bundle 的 .app/.dmg/.tar.gz 已清（AGENTS 規則）
+- 實機驗證（18:51 首裝）：/v1/models 只剩 rd/ 別名、config.toml 無 model_catalog_json、目錄文件未重寫——union 目錄沒落地
+- 加 [catalog-dbg] 探針重打包復現：attach 產出 19 模型、prepare 看到 modelCatalog、19:08 起指針+文件+23 條 /v1/models 全部就位，二次重啟穩定
+- 18:51 空目錄未能完全定性：同代碼同數據，推測啟動競態（restore verbatim 寫與接管寫次序）或當時 DB 查詢瞬態——當前兩次重啟均正確。殘留風險：union 空時 attach 仍寫空 modelCatalog → 投影主動刪指針（fail-closed）；若有復發先查 attach 的 lanes 來源
+- 新回歸測試 codex_takeover_catalog_covers_relay_lane_without_declared_catalog：真實線路 shape（auth+config、無 modelCatalog/頂層 model）下 union 必須收線路釘的上游模型
+- 探針已撤（不進提交）；測試保留

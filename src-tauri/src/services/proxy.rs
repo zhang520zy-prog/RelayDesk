@@ -7553,6 +7553,45 @@ requires_openai_auth = true
         );
     }
 
+    /// 真實 beta 庫形狀複現：universal relay 線路只有 auth+config（TOML 內
+    /// model=gpt-5.6-luna），無 modelCatalog/頂層 model。union 目錄至少要
+    /// 收進線路釘住的上游模型——否則接管寫出空目錄、指針被清。
+    #[test]
+    fn codex_takeover_catalog_covers_relay_lane_without_declared_catalog() {
+        let db = Database::memory().expect("init db");
+        let lane = Provider::with_id(
+            "universal-codex-relay-fast不降智".to_string(),
+            "中转站 · fast不降智".to_string(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-test" },
+                "config": "model_provider = \"relaydesk\"\nmodel = \"gpt-5.6-luna\"\nmodel_reasoning_effort = \"high\"\n"
+            }),
+            None,
+        );
+        db.save_provider("codex", &lane).unwrap();
+        db.add_to_failover_queue("codex", &lane.id).unwrap();
+
+        let mut settings = lane.settings_config.clone();
+        ProxyService::apply_codex_takeover_fields_for_provider(
+            &mut settings,
+            "http://127.0.0.1:15721/v1",
+            &lane,
+            Some(&db),
+        )
+        .expect("apply takeover fields");
+
+        let ids: Vec<&str> = settings["modelCatalog"]["models"]
+            .as_array()
+            .expect("catalog models")
+            .iter()
+            .filter_map(|m| m["model"].as_str())
+            .collect();
+        assert!(
+            ids.contains(&"gpt-5.6-luna"),
+            "relay lane's pinned upstream model must enter the union: {ids:?}"
+        );
+    }
+
     #[test]
     #[serial]
     fn codex_custom_provider_live_write_removes_auth_when_preserve_disabled() {
