@@ -1742,6 +1742,8 @@ pub fn run() {
             commands::relay_logout,
             commands::relay_list_groups,
             commands::relay_list_models,
+            commands::relay_check_group_health,
+            commands::relay_check_groups_health,
             commands::relay_apply_model,
             commands::relay_detect_target_installations,
             commands::relay_open_desktop_download,

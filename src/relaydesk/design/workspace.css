@@ -1385,6 +1385,58 @@
   color: var(--rd-muted);
   flex-shrink: 0;
 }
+/* 线路健康徽标：浅测（目录×key）+ 深测（逐模型真实请求）状态，点"实测"重验 */
+.rd-lane-health {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: var(--rd-font-caption);
+  color: var(--rd-muted);
+}
+.rd-lane-health > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rd-muted);
+}
+.rd-lane-health.is-ok > i {
+  background: var(--rd-ok, #22c55e);
+}
+.rd-lane-health.is-empty > i,
+.rd-lane-health.is-modelsDead > i {
+  background: var(--rd-danger, #ef4444);
+}
+.rd-lane-health.is-unreachable > i,
+.rd-lane-health.is-partial > i {
+  background: var(--rd-warn, #f59e0b);
+}
+.rd-lane-health.is-checking > i {
+  animation: rd-onboarding-pulse 1.2s ease-in-out infinite;
+}
+.rd-lane-health em {
+  font-style: normal;
+  opacity: 0.7;
+}
+.rd-lane-probe {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.55;
+}
+.rd-lane-probe:hover {
+  opacity: 1;
+  background: var(--rd-hover);
+}
+.rd-lane-probe:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
 .rd-model-group-billing {
   display: flex;
   align-items: baseline;

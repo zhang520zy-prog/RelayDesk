@@ -16,9 +16,9 @@ pub use restart::{RelayRestartCapability, RelayRestartProgress, RelayRestartResu
 pub use service::RelayService;
 pub use types::{
     RelayAccount, RelayAccountInfo, RelayAppliedModel, RelayApplyApps, RelayApplyProgress,
-    RelayApplyResult, RelayCreatedToken, RelayCurrencyConfig, RelayGroup, RelayGroupModels,
-    RelayGroupToken, RelayModelInfo, RelayRechargeHistory, RelayRechargeRecord, RelayToken,
-    RelayTokenUpdate, RelayTopupAmountOption, RelayTopupHistory, RelayTopupInfo, RelayTopupOrder,
-    RelayTopupPaymentMethod, RelayTopupQuote, RelayUsageModelRow, RelayUsageModels,
-    RelayUsageQuery,
+    RelayApplyResult, RelayCreatedToken, RelayCurrencyConfig, RelayGroup, RelayGroupHealth,
+    RelayGroupModels, RelayGroupToken, RelayModelInfo, RelayModelProbe, RelayRechargeHistory,
+    RelayRechargeRecord, RelayToken, RelayTokenUpdate, RelayTopupAmountOption, RelayTopupHistory,
+    RelayTopupInfo, RelayTopupOrder, RelayTopupPaymentMethod, RelayTopupQuote, RelayUsageModelRow,
+    RelayUsageModels, RelayUsageQuery,
 };

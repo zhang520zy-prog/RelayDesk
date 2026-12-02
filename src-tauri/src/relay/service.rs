@@ -15,10 +15,10 @@ use super::client::RelayClient;
 use super::credentials::{SavedLogin, SavedLoginInfo};
 use super::types::{
     RelayAccount, RelayAccountInfo, RelayAppliedModel, RelayApplyApps, RelayApplyResult,
-    RelayCreatedToken, RelayGroup, RelayGroupModels, RelayGroupToken, RelayRechargeHistory,
-    RelayRechargeRecord, RelayToken, RelayTopupAmountOption, RelayTopupHistory, RelayTopupInfo,
-    RelayTopupOrder, RelayTopupPaymentMethod, RelayTopupQuote, RelayUsageModelRow,
-    RelayUsageModels, RelayUsageQuery, TOKEN_NAME_PREFIX, UNIVERSAL_ID_PREFIX,
+    RelayCreatedToken, RelayGroup, RelayGroupHealth, RelayGroupModels, RelayGroupToken,
+    RelayModelProbe, RelayRechargeHistory, RelayRechargeRecord, RelayToken, RelayTopupAmountOption,
+    RelayTopupHistory, RelayTopupInfo, RelayTopupOrder, RelayTopupPaymentMethod, RelayTopupQuote,
+    RelayUsageModelRow, RelayUsageModels, RelayUsageQuery, TOKEN_NAME_PREFIX, UNIVERSAL_ID_PREFIX,
 };
 use crate::app_config::AppType;
 use crate::error::AppError;
@@ -791,7 +791,209 @@ impl RelayService {
             })
             .collect();
         out.sort_by(|a, b| a.group.cmp(&b.group));
+
+        // 实拉成功 = 目录权威更新：写 last-good 缓存，并把已物化线路的
+        // model_list 对齐到新目录——中转站后台调整分组后不用重启/重 apply。
+        crate::services::route_templates::cache_relay_groups(&state.db, &out);
+        let state2 = state.clone();
+        let groups2 = out.clone();
+        if let Err(e) = tauri::async_runtime::spawn_blocking(move || {
+            Self::reconcile_group_lanes(&state2, &groups2);
+        })
+        .await
+        {
+            log::warn!("[Relay] 分组目录变更同步到物化线路失败: {e}");
+        }
         Ok(out)
+    }
+
+    /// 分组目录变更自动扩散（在 models() 实拉成功后调用）：
+    /// 已物化的 `universal-{group}` 的 claude/codex model_list 跟随新目录，
+    /// 变动时 upsert + 重同步子线路（子线路是 current 时 live 自动重写）。
+    /// 分组被后台移除时不清空线路清单——缓存目录可能先于分组消失，
+    /// 空目录不等于"分组合法清空"，留给下次成功拉取判定。
+    fn reconcile_group_lanes(state: &AppState, groups: &[RelayGroupModels]) {
+        for g in groups {
+            let universal_id = format!("{UNIVERSAL_ID_PREFIX}{}", g.group);
+            let mut universal = match state.db.get_universal_provider(&universal_id) {
+                Ok(Some(u)) => u,
+                _ => continue,
+            };
+            let ids: Vec<String> = g
+                .models
+                .iter()
+                .map(|m| m.id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect();
+            let mut dirty = false;
+            if universal.apps.claude {
+                let cfg = universal.models.claude.get_or_insert_with(Default::default);
+                if cfg.model_list.as_deref() != Some(ids.as_slice()) {
+                    cfg.model_list = Some(ids.clone());
+                    dirty = true;
+                }
+            }
+            if universal.apps.codex {
+                let cfg = universal.models.codex.get_or_insert_with(Default::default);
+                if cfg.model_list.as_deref() != Some(ids.as_slice()) {
+                    cfg.model_list = Some(ids.clone());
+                    dirty = true;
+                }
+            }
+            if !dirty {
+                continue;
+            }
+            log::info!(
+                "[Relay] 分组 {} 模型目录变更（{} 模型），同步到物化线路",
+                g.group,
+                ids.len()
+            );
+            if let Err(e) = ProviderService::upsert_universal(state, universal.clone()) {
+                log::warn!("[Relay] 分组 {} model_list 更新失败: {e}", g.group);
+                continue;
+            }
+            for app in [
+                (universal.apps.claude, AppType::Claude),
+                (universal.apps.codex, AppType::Codex),
+                (universal.apps.gemini, AppType::Gemini),
+                (universal.apps.grok, AppType::GrokBuild),
+            ]
+            .into_iter()
+            .filter_map(|(enabled, app)| enabled.then_some(app))
+            {
+                let app_name = app.as_str().to_string();
+                if let Err(e) = ProviderService::sync_universal_to_app(state, &universal_id, app) {
+                    log::warn!("[Relay] 分组 {} 线路重同步失败（{app_name}）: {e}", g.group);
+                }
+            }
+            // 该分组正被 claude 应用且 relay 3p profile 在用时，profile 的
+            // inferenceModels 跟着目录更新——桌面端选择器不用重 apply。
+            let session_account = state.relay_session.read().ok().and_then(|s| s.clone());
+            let applied_here = session_account
+                .as_ref()
+                .and_then(|a| a.applied_models.get(AppType::Claude.as_str()))
+                .is_some_and(|applied| applied.group == g.group);
+            if applied_here && universal.apps.claude {
+                let key = session_account
+                    .as_ref()
+                    .and_then(|a| a.group_tokens.get(g.group.as_str()))
+                    .filter(|t| !t.key.is_empty())
+                    .map(|t| t.key.clone());
+                if let (Some(key), true) = (
+                    key,
+                    crate::claude_desktop_config::relay_gateway_profile_applied(),
+                ) {
+                    let base = session_account
+                        .as_ref()
+                        .map(|a| a.base_url.clone())
+                        .unwrap_or_default();
+                    seed_claude_desktop_gateway(state, &g.group, &ids, &base, &key);
+                }
+            }
+        }
+    }
+
+    /// 分组线路健康检查（模型中心每条线路实时状态）。
+    /// 浅测：该分组 key 的 `GET /v1/models`——目录能拉回 = 凭证+分组在；
+    /// 目录空 = key 无权限/过期或分组无模型（中转站对无权分组就是回空
+    /// 列表，不会 401）。深测（deep=true，手动实测才走）：逐模型发真实
+    /// 补全请求，抓「目录有但后端渠道死」的模型（unknown provider）。
+    /// 无 key 时：deep 按需建 relaydesk-<group> 令牌（与 apply 同一路径，
+    /// 反正应用时也要建）；浅测直接回 noToken，不动账号状态。
+    pub async fn check_group_health(
+        state: &AppState,
+        group: &str,
+        deep: bool,
+    ) -> Result<RelayGroupHealth, AppError> {
+        let account = require_account(state)?;
+        let base_url = account.base_url.clone();
+        let health = |status: &str,
+                      detail: Option<String>,
+                      count: Option<usize>,
+                      probes: Option<Vec<RelayModelProbe>>| {
+            RelayGroupHealth {
+                group: group.to_string(),
+                status: status.to_string(),
+                detail,
+                model_count: count,
+                probes,
+            }
+        };
+        let key = match account
+            .group_tokens
+            .get(group)
+            .filter(|t| !t.key.is_empty())
+            .map(|t| t.key.clone())
+        {
+            Some(key) => key,
+            None if !deep => {
+                return Ok(health("noToken", None, None, None));
+            }
+            None => {
+                let client = RelayClient::for_account(&account);
+                let mut account = account;
+                let key = ensure_group_token(state, &client, &mut account, group).await?;
+                let prepared = account.group_tokens.get(group).cloned();
+                Self::commit_session_update(state, &account, |current| {
+                    if let Some(token) = prepared {
+                        current.group_tokens.insert(group.to_string(), token);
+                    }
+                })?;
+                key
+            }
+        };
+
+        let catalog =
+            match crate::claude_desktop_config::fetch_servable_models(&base_url, &key).await {
+                Ok(ids) => ids,
+                Err(e) => return Ok(health("unreachable", Some(e), None, None)),
+            };
+        if catalog.is_empty() {
+            return Ok(health(
+                "empty",
+                Some("目录为空：key 无权限/已过期，或分组无可用模型".into()),
+                Some(0),
+                None,
+            ));
+        }
+        if !deep {
+            return Ok(health("ok", None, Some(catalog.len()), None));
+        }
+
+        // 深测：逐模型真实补全请求（max_tokens=1，成本可忽略）。
+        let url = chat_completions_url(&base_url);
+        let mut set = tokio::task::JoinSet::new();
+        for model in catalog {
+            let url = url.clone();
+            let key = key.clone();
+            set.spawn(async move { (model.clone(), probe_one_model(&url, &key, &model).await) });
+        }
+        let mut probes = Vec::new();
+        while let Some(joined) = set.join_next().await {
+            if let Ok((model, outcome)) = joined {
+                probes.push(RelayModelProbe {
+                    model,
+                    ok: outcome.is_ok(),
+                    detail: outcome.err(),
+                });
+            }
+        }
+        probes.sort_by(|a, b| a.model.cmp(&b.model));
+        let ok_count = probes.iter().filter(|p| p.ok).count();
+        let (status, detail) = if ok_count == probes.len() {
+            ("ok", None)
+        } else if ok_count == 0 {
+            (
+                "modelsDead",
+                Some(format!("0/{} 模型实测可用", probes.len())),
+            )
+        } else {
+            (
+                "partial",
+                Some(format!("{}/{} 模型实测可用", ok_count, probes.len())),
+            )
+        };
+        Ok(health(status, detail, Some(probes.len()), Some(probes)))
     }
 
     /// 令牌列表（供管理页，掩码 key）
@@ -1270,6 +1472,47 @@ async fn ensure_group_token(
         },
     );
     Ok(key)
+}
+
+/// 由 relay base_url 推导 chat/completions 端点（base 已带 /v1 时不重复补）。
+fn chat_completions_url(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.ends_with("/v1") {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    }
+}
+
+/// 深测单个模型：一次真实补全请求（max_tokens=1）。
+/// 中转站把"目录在列但渠道死"报成业务 error 字段（unknown provider /
+/// No permission），HTTP 非 2xx 与超时各自归类。
+async fn probe_one_model(url: &str, key: &str, model: &str) -> Result<(), String> {
+    let resp = crate::proxy::http_client::get()
+        .post(url)
+        .bearer_auth(key)
+        .json(&json!({
+            "model": model,
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": "hi"}],
+        }))
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("请求失败: {e}"))?;
+    let status = resp.status();
+    let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+    if let Some(msg) = body
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+    {
+        return Err(msg.chars().take(160).collect());
+    }
+    if !status.is_success() {
+        return Err(format!("HTTP {status}"));
+    }
+    Ok(())
 }
 
 /// 会话端可选清单：实时拉取 → 目录最后可用缓存 → 上次已存清单 → 单模型。

@@ -881,3 +881,18 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 新測試：codex_takeover_catalog_unions_all_routable_lanes（lane-a 宣告 model-a + 隊列 lane-b 供 model-b → 並集含兩者）
 - 驗證：lib 3199/3199；集成 13 目標綠；fmt 淨；clippy 12（基線）
 - 實機恢復路徑：beta 上做任何一次供應商切換/重 apply → live 重寫 → union 目錄+指標回填，無需手改 config.toml
+
+## 2026-11-13 — 线路健康检查 + 分组目录自动 reconcile（本提交）
+- 需求（用户 11-13 报障附带）：①模型中心每条线路实时状态（key 死活、目录可达性）；②中转站后台调分组后 RelayDesk 自动跟进——此前必须重启桌面端才刷新 model_list
+- 根因回顾（实锤）：claude 5 个 key 全失效/反重力分组渠道全灭时 UI 无任何信号；universal 线路 model_list 只在启动 sync 时重建
+- 后端：
+  - `RelayService::models()` 成功后自动 `cache_relay_groups` + reconcile：universal 线路 model_list 按分组目录重建（`sync_universal_to_app`）；claude 3p profile 仅当 `relay_gateway_profile_applied()`（_meta.json appliedId 命中）才增量重发 inferenceModels
+  - `check_group_health`（relay/service.rs ~L897）：浅测=线路 key GET /v1/models（空目录→empty=凭证死，无 key→noToken，网络错→unreachable）；deep=true 时逐模型 POST chat/completions（max_tokens=1）→ partial/modelsDead/ok
+  - 命令 `relay_check_group_health` + `relay_check_groups_health`（命令层 require_account 取 base_url+token，分组→universal lane key 解析）；类型 RelayGroupHealth/RelayModelProbe camelCase serde
+- 前端：
+  - useRelaySession modelsQuery/groupsQuery 加 refetchInterval 60s（配合后端 reconcile = 分组变更自动物化，不用再重启）
+  - ModelCenterPage 60s 自动 checkGroupsHealth → 每分组卡 name 区 HealthChip（dot+标签，noToken 不显示，detail+逐模型失败放 title）；Probe 按钮=深测（Activity 图标，checking 态脉冲）
+  - i18n laneHealth{Ok,Empty,NoToken,Unreachable,Partial,ModelsDead,Checking} + laneProbe/laneProbeTitle zh+en
+- 验证：cargo check 净、vitest 255/255、typecheck/format 净、clippy 12=基线、fmt 净
+- 坑：relay_session 是 RwLock<Option<RelayAccount>>（走 require_account(state) 拿 base_url+access_token）；AppType 非 Copy（app.as_str() 须在 move 前取）；Provider::with_id=4 参
+- 未验证：真实中继探针（beta 二进制是旧版）；探针成本=每模型一次 max_tokens=1 请求，用户点"实测"才触发

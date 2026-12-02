@@ -8,8 +8,8 @@ use crate::relay::{
     restart::{self, RelayRestartCapability, RelayRestartProgress, RelayRestartResult},
     tool_registry::{self, DesktopToolDefinition, ToolRegistry},
     RelayAccountInfo, RelayApplyApps, RelayApplyProgress, RelayApplyResult, RelayCreatedToken,
-    RelayGroup, RelayGroupModels, RelayService, RelayToken, RelayTopupInfo, RelayTopupOrder,
-    RelayTopupQuote, RelayUsageModels, RelayUsageQuery,
+    RelayGroup, RelayGroupHealth, RelayGroupModels, RelayService, RelayToken, RelayTopupInfo,
+    RelayTopupOrder, RelayTopupQuote, RelayUsageModels, RelayUsageQuery,
 };
 use crate::store::AppState;
 
@@ -243,6 +243,63 @@ pub async fn relay_list_models(
     RelayService::models(state.inner())
         .await
         .map_err(|e| safe_relay_error(&e, false))
+}
+
+/// 分组线路健康检查：浅测目录拉取；deep=true 再逐模型真实探测。
+#[tauri::command]
+pub async fn relay_check_group_health(
+    state: State<'_, AppState>,
+    group: String,
+    deep: Option<bool>,
+) -> Result<RelayGroupHealth, String> {
+    RelayService::check_group_health(state.inner(), &group, deep.unwrap_or(false))
+        .await
+        .map_err(|e| safe_relay_error(&e, false))
+}
+
+/// 全部已有分组令牌的线路批量浅测（模型中心加载/刷新时跑）。
+#[tauri::command]
+pub async fn relay_check_groups_health(
+    state: State<'_, AppState>,
+) -> Result<Vec<RelayGroupHealth>, String> {
+    let state = state.inner();
+    let groups = state
+        .relay_session
+        .read()
+        .ok()
+        .and_then(|s| s.clone())
+        .map(|account| {
+            account
+                .group_tokens
+                .iter()
+                .filter(|(_, t)| !t.key.is_empty())
+                .map(|(g, _)| g.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut set = tokio::task::JoinSet::new();
+    for group in groups {
+        let state = state.clone();
+        set.spawn(async move {
+            RelayService::check_group_health(&state, &group, false)
+                .await
+                .unwrap_or_else(|e| RelayGroupHealth {
+                    group,
+                    status: "unreachable".into(),
+                    detail: Some(e.to_string()),
+                    model_count: None,
+                    probes: None,
+                })
+        });
+    }
+    let mut out = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        if let Ok(health) = joined {
+            out.push(health);
+        }
+    }
+    out.sort_by(|a, b| a.group.cmp(&b.group));
+    Ok(out)
 }
 
 /// 一键应用：为分组确保专用令牌 → 下发到指定/全部启用应用并生效

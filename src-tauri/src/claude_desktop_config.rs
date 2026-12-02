@@ -1353,6 +1353,17 @@ fn meta_has_profile_entry(path: &Path) -> bool {
         })
 }
 
+/// relay 写的那张 3p profile 当前是否被应用（appliedId == PROFILE_ID）。
+/// 分组目录 reconcile 据此判断要不要回写 Desktop 选择器——用户已切到
+/// 自建 profile 时不回写。
+pub(crate) fn relay_gateway_profile_applied() -> bool {
+    current_platform_paths()
+        .ok()
+        .and_then(|paths| read_applied_id(&paths.meta_path))
+        .as_deref()
+        == Some(PROFILE_ID)
+}
+
 fn is_supported_platform() -> bool {
     cfg!(any(target_os = "macos", windows, target_os = "linux"))
 }

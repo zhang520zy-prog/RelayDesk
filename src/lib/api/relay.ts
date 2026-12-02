@@ -138,6 +138,30 @@ export interface RelayGroupModels {
   models: RelayModelInfo[];
 }
 
+/** 单个模型的实测结果（深测才有） */
+export interface RelayModelProbe {
+  model: string;
+  ok: boolean;
+  detail?: string;
+}
+
+/** 分组线路健康状态：ok/empty/key 无权限/未建令牌/不可达/partial/modelsDead */
+export interface RelayGroupHealth {
+  group: string;
+  status:
+    | "ok"
+    | "empty"
+    | "noToken"
+    | "unreachable"
+    | "partial"
+    | "modelsDead"
+    /** 仅前端：深测/浅测进行中（后端不会下发） */
+    | "checking";
+  detail?: string;
+  modelCount?: number;
+  probes?: RelayModelProbe[];
+}
+
 export interface RelayApplyResult {
   app: string;
   ok: boolean;
@@ -762,6 +786,19 @@ export const relayApi = {
         tags: model.tags ?? [],
       })),
     }));
+  },
+
+  /** 单条线路健康检查；deep=true 逐模型真实探测（花极少额度）。 */
+  async checkGroupHealth(
+    group: string,
+    deep?: boolean,
+  ): Promise<RelayGroupHealth> {
+    return await invoke("relay_check_group_health", { group, deep });
+  },
+
+  /** 全部已有令牌的分组批量浅测（模型中心加载/刷新时跑）。 */
+  async checkGroupsHealth(): Promise<RelayGroupHealth[]> {
+    return await invoke("relay_check_groups_health");
   },
 
   async applyModel(

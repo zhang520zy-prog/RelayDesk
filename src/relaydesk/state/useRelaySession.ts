@@ -61,6 +61,9 @@ export function useRelaySession() {
     retry: false,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
+    // 中转站后台改分组要自动生效：60s 轮询（轻量 2 GETs），实拉成功
+    // 后后端会把已物化线路的 model_list 跟上——不用再重启桌面端。
+    refetchInterval: 60_000,
   });
   const groupsQuery = useQuery({
     queryKey: ["relay", "groups"],
@@ -73,6 +76,7 @@ export function useRelaySession() {
     retry: false,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
+    refetchInterval: 60_000,
   });
   // 会话仍可救活（刷新凭据在）时后台续期：refresh_account 是权威探测点，
   // 救活则静默恢复。冷却闸门防死循环——refresh 成功后重取的查询若仍持续

@@ -239,6 +239,34 @@ pub struct RelayModelInfo {
     pub completion_ratio: Option<f64>,
 }
 
+/// 分組線路健康檢查結果（模型中心每條線路實時狀態）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayGroupHealth {
+    pub group: String,
+    /// `ok`=憑證+目錄可用；`empty`=目錄空（key 無權限/過期或分組無模型）；
+    /// `noToken`=本端沒有該分組的 key（未應用過）；`unreachable`=拉取失敗；
+    /// `partial`/`modelsDead`=深測逐模型有死/全死
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_count: Option<usize>,
+    /// 深深測逐模型結果（僅 deep=true 請求有）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probes: Option<Vec<RelayModelProbe>>,
+}
+
+/// 單個模型的實測結果（一次真實補全請求）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayModelProbe {
+    pub model: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// 新建令牌结果：id + 完整 key（创建后仅此一次返回给前端展示/复制）
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

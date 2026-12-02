@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
-import { Check, Copy, ArrowUpRight } from "lucide-react";
+import { Check, Copy, ArrowUpRight, Activity } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { copyText } from "@/lib/clipboard";
 import type {
   RelayAppliedModel,
+  RelayGroupHealth,
   RelayGroupModels,
   RelayModelInfo,
 } from "@/lib/api/relay";
@@ -26,6 +27,48 @@ function filterModels(
   );
 }
 
+/** 线路健康徽标：凭证/模型可用性实时状态；detail 与逐模型失败放 title */
+function HealthChip({
+  health,
+  onProbe,
+}: {
+  health: RelayGroupHealth;
+  onProbe: () => void;
+}) {
+  const { t } = useTranslation("relaydesk");
+  const key = `laneHealth${health.status[0].toUpperCase()}${health.status.slice(1)}`;
+  const title = [
+    health.detail,
+    ...(health.probes ?? [])
+      .filter((p) => !p.ok)
+      .map((p) => `${p.model}: ${p.detail ?? "✗"}`),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return (
+    <span
+      className={`rd-lane-health is-${health.status}`}
+      title={title || undefined}
+    >
+      <i />
+      {t(key)}
+      {health.modelCount != null && health.status === "ok" && (
+        <em>{health.modelCount}</em>
+      )}
+      <button
+        type="button"
+        className="rd-lane-probe"
+        aria-label={t("laneProbe")}
+        title={t("laneProbeTitle")}
+        disabled={health.status === "checking"}
+        onClick={onProbe}
+      >
+        <Activity size={11} />
+      </button>
+    </span>
+  );
+}
+
 function GroupCard({
   group,
   ratio,
@@ -34,6 +77,8 @@ function GroupCard({
   busy,
   report,
   apply,
+  health,
+  onProbe,
 }: {
   group: string;
   ratio?: number;
@@ -42,6 +87,8 @@ function GroupCard({
   busy: boolean;
   report: ApplyReport | null;
   apply: (group: string, model: string) => void;
+  health?: RelayGroupHealth;
+  onProbe: (group: string) => void;
 }) {
   const { t } = useTranslation("relaydesk");
   const activeModel = current?.group === group ? current.model : null;
@@ -87,6 +134,9 @@ function GroupCard({
         <span className="rd-model-group-count">
           {t("modelCount", { count: models.length })}
         </span>
+        {health && health.status !== "noToken" && (
+          <HealthChip health={health} onProbe={() => onProbe(group)} />
+        )}
       </div>
       <div className="rd-model-group-billing" title={priceHint || undefined}>
         <span className="rd-rate">{ratio != null ? `×${ratio}` : "—"}</span>
@@ -147,6 +197,8 @@ export function ModelGroupCards({
   busy,
   report,
   apply,
+  health,
+  onProbe,
 }: {
   groups: RelayGroupModels[];
   search: string;
@@ -154,6 +206,8 @@ export function ModelGroupCards({
   busy: boolean;
   report: ApplyReport | null;
   apply: (group: string, model: string) => void;
+  health?: Record<string, RelayGroupHealth>;
+  onProbe?: (group: string) => void;
 }) {
   const visible = useMemo(() => {
     const query = search.trim();
@@ -174,6 +228,8 @@ export function ModelGroupCards({
           busy={busy}
           report={report}
           apply={apply}
+          health={health?.[g.group]}
+          onProbe={onProbe ?? (() => {})}
         />
       ))}
     </ul>

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Search,
   X,
@@ -12,9 +12,11 @@ import { useTranslation } from "react-i18next";
 import {
   type RelayAccountInfo,
   type RelayGroup,
+  type RelayGroupHealth,
   type RelayGroupModels,
   type RelayTarget,
   formatRelayQuota,
+  relayApi,
 } from "@/lib/api/relay";
 import { Action, Field } from "../ui";
 import type { ApplyReport } from "../state/useRelayApply";
@@ -81,6 +83,40 @@ export function ModelCenterPage({
   viewWallet: () => void;
 }) {
   const { t } = useTranslation("relaydesk");
+  const [health, setHealth] = useState<Record<string, RelayGroupHealth>>({});
+  // 每 60s 浅测全部分组线路（GET /v1/models ×key）：key 失效/不可达
+  // 无需重启就浮出来——昨天反重力分组全灭、5 个 key 空目录全靠手动才发现。
+  useEffect(() => {
+    let cancelled = false;
+    const run = () =>
+      relayApi
+        .checkGroupsHealth()
+        .then((list) => {
+          if (!cancelled) {
+            setHealth(Object.fromEntries(list.map((h) => [h.group, h])));
+          }
+        })
+        .catch(() => {});
+    run();
+    const timer = setInterval(run, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [account]);
+  // 深测：逐模型 POST 真实请求（目录广告≠可用——上游目录会说谎）
+  const probeGroup = (group: string) => {
+    setHealth((h) => ({ ...h, [group]: { group, status: "checking" } }));
+    relayApi
+      .checkGroupHealth(group, true)
+      .then((res) => setHealth((prev) => ({ ...prev, [group]: res })))
+      .catch(() =>
+        setHealth((prev) => ({
+          ...prev,
+          [group]: { group, status: "unreachable" },
+        })),
+      );
+  };
   const { search, program = null } = filters;
   const setSearch = (search: string) => onFiltersChange({ ...filters, search });
   const setProgram = (program: ModelProgram | null) =>
@@ -277,7 +313,7 @@ export function ModelCenterPage({
                   groups={sectionGroups}
                   search={search}
                   current={p ? account.appliedModels?.[p] : account.lastApplied}
-                  {...{ busy, report, apply }}
+                  {...{ busy, report, apply, health, onProbe: probeGroup }}
                 />
               </section>
             );
