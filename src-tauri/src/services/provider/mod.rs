@@ -1923,7 +1923,7 @@ command = "legacy-cmd"
 
     #[tokio::test]
     #[serial]
-    async fn update_current_codex_provider_refreshes_and_clears_catalog_during_takeover() {
+    async fn update_current_codex_provider_refreshes_union_catalog_during_takeover() {
         let _home = TempHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
@@ -2036,11 +2036,25 @@ requires_openai_auth = true
         ProviderService::update(&state, AppType::Codex, None, updated)
             .expect("remove current Codex provider mapping");
 
+        // 接管目錄是應用級並集：宣告的 modelCatalog 清空後，線路的固定上游
+        // 模型（config.toml 的 model = 欄位）仍是它可路由的模型——目錄不該
+        // 清空、指標不該消失，否則 failover 切線路就會重演「模型不可用」。
         let live_config = fs::read_to_string(crate::codex_config::get_codex_config_path())
             .expect("read Codex config.toml after mapping removal");
         assert!(
-            !live_config.contains("model_catalog_json"),
-            "removing mappings during takeover must clear the stale catalog pointer"
+            live_config.contains("model_catalog_json"),
+            "the lane's pinned upstream model must keep the catalog pointer alive; got:\n{live_config}"
+        );
+        let catalog: Value = read_json_file(&catalog_path).expect("read generated catalog");
+        let slugs: Vec<&str> = catalog["models"]
+            .as_array()
+            .expect("catalog models")
+            .iter()
+            .filter_map(|m| m["slug"].as_str())
+            .collect();
+        assert!(
+            slugs.contains(&"gpt-5.4"),
+            "the lane's pinned upstream model must remain offered: {slugs:?}"
         );
 
         state

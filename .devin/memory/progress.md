@@ -871,3 +871,13 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 新增 tests/relaydesk/localeKeys.test.ts：扫描 src/relaydesk 全部字面量 t("key") 必须在 zh/en 存在（防漏键，曾出现菜单显示 "viewAccount" 原键）
 - 验证：vitest 255/255（251+4 localeKeys）；typecheck/format:check 净；纯前端批次无 Rust 改动
 - 未提交项：HANDOFF-模型选择修复.md（交接文件）保持未跟踪
+
+## 2026-12-02 — 修 beta 實機 bug：failover 切線路後 Codex「模型不可用」
+- 用戶報告：beta 已啟用模型但 codex 無法用——截圖 "This model isn't available" + api.openai.com 401
+- 實機追查：接管生效（config.toml=relaydesk provider+15721+PROXY_MANAGED），目錄檔 11 模型在磁碟上，但 /v1/models 只剩 4 個 rd/ 別名、零實體模型。日志：15:43 apply gpt-fast 寫入 model_catalog_json → 16:08 請求 gpt-6.1-terra 首線失敗 → FO-001 切到「中轉站·fast不降智」→ 熱切換重寫 config.toml 時新供應商無 modelCatalog → 指標被整個刪掉 → /v1/models 空 → Codex 判模型不可用 → 回退預設 openai provider 直連 api.openai.com → 無 OPENAI_API_KEY → 401
+- 根因（結構性）：modelCatalog 掛在「當前供應商」上——attach_codex_model_catalog_from_provider 只複製 provider.settings_config.modelCatalog，無鍵時塞 {"models":[]} → 投影層見空目錄刪 model_catalog_json 指針。failover 切到無目錄線路 = 目錄全滅
+- 修法（proxy.rs）：apply_codex_takeover_fields_for_provider 加 db 參數；attach_codex_model_catalog_from_provider → attach_codex_takeover_model_catalog 改為應用級並集——當前供應商宣告的富目錄條目 ∪ enabled_lanes（分組格已展開）∪ 路由池成員線路 ∪ 當前供應商自身的 offered_model_ids，按 normalize_model 去重。熱切換到任何線路目錄都不變（同一份並集）
+- 語義影響：update_current_codex_provider_refreshes_and_clears_catalog_during_takeover 改名為 _refreshes_union_catalog_——舊期望「清映射→指標消失」過時：線路 TOML 釘的上游模型本身可路由（codex_provider_upstream_model 算 offered），清空宣告目錄後指標仍該留
+- 新測試：codex_takeover_catalog_unions_all_routable_lanes（lane-a 宣告 model-a + 隊列 lane-b 供 model-b → 並集含兩者）
+- 驗證：lib 3199/3199；集成 13 目標綠；fmt 淨；clippy 12（基線）
+- 實機恢復路徑：beta 上做任何一次供應商切換/重 apply → live 重寫 → union 目錄+指標回填，無需手改 config.toml

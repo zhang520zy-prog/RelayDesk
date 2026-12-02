@@ -754,6 +754,7 @@ impl ProxyService {
             &mut effective_settings,
             &proxy_codex_base_url,
             provider,
+            Some(self.db.as_ref()),
         )?;
 
         if let (Some(account_id), Some(guard)) = (outgoing_managed_account_id, outgoing_guard) {
@@ -3695,6 +3696,7 @@ impl ProxyService {
         settings: &mut Value,
         proxy_base_url: &str,
         provider: &Provider,
+        db: Option<&Database>,
     ) -> Result<(), String> {
         Self::apply_codex_takeover_auth_placeholder(settings, Some(provider));
         let config_text = settings
@@ -3708,26 +3710,78 @@ impl ProxyService {
             Some(provider),
         )?;
         settings["config"] = json!(projected);
-        Self::attach_codex_model_catalog_from_provider(settings, Some(provider));
+        Self::attach_codex_takeover_model_catalog(settings, db, provider);
         Ok(())
     }
 
-    fn attach_codex_model_catalog_from_provider(
+    /// 接管态模型目录是应用级并集，不是当前供应商的属性：RelayDesk 能路由到
+    /// 的模型都必须留在选择器里。failover 热切换会落到任意一条启用线路——
+    /// 目录若随当前供应商收窄，切换后会话端把其余模型判成「不可用」。
+    /// 并集 = 当前供应商声明的 modelCatalog ∪ 队列启用线路（分组格已展开）
+    /// ∪ 路由池成员线路 ∪ 当前供应商自身 的 offered_model_ids，按归一名去重。
+    fn attach_codex_takeover_model_catalog(
         live_config: &mut Value,
-        provider: Option<&Provider>,
+        db: Option<&Database>,
+        current: &Provider,
     ) {
-        let Some(provider) = provider else {
-            return;
+        let mut seen = std::collections::HashSet::new();
+        let mut models: Vec<Value> = Vec::new();
+        let mut push = |raw: &str, entry: Option<Value>| {
+            let id = raw.trim();
+            if !id.is_empty() && seen.insert(crate::services::model_norm::normalize_model(id)) {
+                models.push(entry.unwrap_or_else(|| json!({ "model": id })));
+            }
         };
 
-        let model_catalog = provider
+        // 当前供应商声明的目录条目在前（可能带 reasoningLevels 等元数据）。
+        if let Some(entries) = current
             .settings_config
             .get("modelCatalog")
-            .cloned()
-            .unwrap_or_else(|| json!({ "models": [] }));
+            .and_then(|c| c.get("models"))
+            .and_then(|m| m.as_array())
+        {
+            for entry in entries {
+                if let Some(id) = entry.get("model").and_then(|v| v.as_str()) {
+                    push(id, Some(entry.clone()));
+                }
+            }
+        }
+
+        if let Some(db) = db {
+            let relay_groups = crate::services::route_templates::cached_relay_groups(db);
+            let relay_map: std::collections::HashMap<String, &crate::relay::RelayGroupModels> =
+                relay_groups.iter().map(|g| (g.group.clone(), g)).collect();
+            let app = AppType::Codex.as_str();
+            let mut lanes = db.enabled_lanes(app);
+            let mut lane_ids: std::collections::HashSet<String> =
+                lanes.iter().map(|lane| lane.id.clone()).collect();
+            if lane_ids.insert(current.id.clone()) {
+                lanes.push(current.clone());
+            }
+            // 路由池成员线路即使不在队列里，也能被 rd/<组>/<模型> 或裸模型
+            // 匹配路由到——它们提供的模型同样算「可用」。
+            if let Ok(all) = db.get_all_providers(app) {
+                for pool in all.values().filter(|p| p.is_route_pool()) {
+                    for member_id in crate::services::route_pool::pool_member_ids(pool) {
+                        if !lane_ids.insert(member_id.clone()) {
+                            continue;
+                        }
+                        if let Some(member) = all.get(&member_id) {
+                            lanes.push(member.clone());
+                        }
+                    }
+                }
+            }
+            for lane in &lanes {
+                for id in crate::services::route_templates::offered_model_ids(app, lane, &relay_map)
+                {
+                    push(&id, None);
+                }
+            }
+        }
 
         if let Some(root) = live_config.as_object_mut() {
-            root.insert("modelCatalog".to_string(), model_catalog);
+            root.insert("modelCatalog".to_string(), json!({ "models": models }));
         }
     }
 
@@ -6752,6 +6806,7 @@ requires_openai_auth = true
             &mut takeover_settings,
             "http://127.0.0.1:15721/v1",
             &provider,
+            None,
         )
         .expect("apply takeover fields");
         service
@@ -6833,6 +6888,7 @@ wire_api = "responses"
             &mut takeover_settings,
             "http://127.0.0.1:15721/v1",
             &provider,
+            None,
         )
         .expect("apply takeover fields");
         service
@@ -7036,6 +7092,7 @@ wire_api = "responses"
             &mut takeover_settings,
             "http://127.0.0.1:15721/v1",
             &provider,
+            None,
         )
         .expect("apply takeover fields");
         service
@@ -7102,6 +7159,7 @@ requires_openai_auth = true
                 &mut takeover_settings,
                 "http://127.0.0.1:15721/v1",
                 &provider,
+                None,
             )
             .expect("apply takeover fields");
             service
@@ -7168,6 +7226,7 @@ requires_openai_auth = true
             &mut takeover_settings,
             "http://127.0.0.1:15721/v1",
             &provider,
+            None,
         )
         .expect("apply takeover fields");
         service
@@ -7241,6 +7300,7 @@ requires_openai_auth = false
             &mut takeover_settings,
             "http://127.0.0.1:15721/v1",
             &provider,
+            None,
         )
         .expect("apply takeover fields");
         service
@@ -7325,6 +7385,7 @@ requires_openai_auth = true
                 &mut takeover_settings,
                 "http://127.0.0.1:15721/v1",
                 &provider,
+                None,
             )
             .expect("apply takeover fields");
             service
@@ -7406,6 +7467,7 @@ requires_openai_auth = true
             &mut takeover_settings,
             "http://127.0.0.1:15721/v1",
             &provider,
+            None,
         )
         .expect("apply takeover fields");
         service
@@ -7436,6 +7498,58 @@ requires_openai_auth = true
         assert_eq!(
             auth_after, oauth_auth,
             "takeover must leave the login untouched"
+        );
+    }
+
+    #[test]
+    fn codex_takeover_catalog_unions_all_routable_lanes() {
+        // Failover 熱切換會落到任意啟用線路——接管目錄必須涵蓋所有可路由
+        // 模型，不能只有當前供應商自己宣告的那份。
+        let db = Database::memory().expect("init db");
+
+        let current = Provider::with_id(
+            "lane-a".to_string(),
+            "Lane A".to_string(),
+            json!({
+                "modelCatalog": { "models": [{ "model": "model-a" }] }
+            }),
+            None,
+        );
+        let other = Provider::with_id(
+            "lane-b".to_string(),
+            "Lane B".to_string(),
+            json!({
+                "model": "model-b"
+            }),
+            None,
+        );
+        db.save_provider("codex", &current).unwrap();
+        db.save_provider("codex", &other).unwrap();
+        db.add_to_failover_queue("codex", "lane-a").unwrap();
+        db.add_to_failover_queue("codex", "lane-b").unwrap();
+
+        let mut settings = current.settings_config.clone();
+        ProxyService::apply_codex_takeover_fields_for_provider(
+            &mut settings,
+            "http://127.0.0.1:15721/v1",
+            &current,
+            Some(&db),
+        )
+        .expect("apply takeover fields");
+
+        let ids: Vec<&str> = settings["modelCatalog"]["models"]
+            .as_array()
+            .expect("catalog models")
+            .iter()
+            .filter_map(|m| m["model"].as_str())
+            .collect();
+        assert!(
+            ids.contains(&"model-a"),
+            "current lane model missing: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"model-b"),
+            "enabled lane's offered model missing — a failover hot-switch to it would strip it from the picker: {ids:?}"
         );
     }
 

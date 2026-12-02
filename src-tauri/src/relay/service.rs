@@ -1124,7 +1124,9 @@ impl RelayService {
                 .remove(group)
                 .map(|items| items.into_iter().map(|m| m.id).collect::<Vec<_>>()),
             Err(e) => {
-                log::warn!("[Relay] group model list fetch failed, keeping last known model list: {e}");
+                log::warn!(
+                    "[Relay] group model list fetch failed, keeping last known model list: {e}"
+                );
                 None
             }
         };
@@ -2339,7 +2341,13 @@ mod tests {
     #[test]
     fn resolve_group_models_deduplicates_and_strips_empty() {
         let result = resolve_group_models(
-            Some(vec!["a".into(), "".into(), "a".into(), "  ".into(), "b".into()]),
+            Some(vec![
+                "a".into(),
+                "".into(),
+                "a".into(),
+                "  ".into(),
+                "b".into(),
+            ]),
             vec![],
             vec![],
             "c",
