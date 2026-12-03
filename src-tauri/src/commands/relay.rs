@@ -280,8 +280,7 @@ pub async fn relay_check_groups_health(
         })
         .unwrap_or_default();
     {
-        let mut seen: std::collections::HashSet<String> =
-            groups.iter().cloned().collect();
+        let mut seen: std::collections::HashSet<String> = groups.iter().cloned().collect();
         for g in crate::services::route_templates::cached_relay_groups(&state.db) {
             if seen.insert(g.group.clone()) {
                 groups.push(g.group);

@@ -898,8 +898,9 @@ impl RelayService {
     /// 目录空 = key 无权限/过期或分组无模型（中转站对无权分组就是回空
     /// 列表，不会 401）。深测（deep=true，手动实测才走）：逐模型发真实
     /// 补全请求，抓「目录有但后端渠道死」的模型（unknown provider）。
-    /// 无 key 时：deep 按需建 relaydesk-<group> 令牌（与 apply 同一路径，
-    /// 反正应用时也要建）；浅测直接回 noToken，不动账号状态。
+    /// 无 key 时：浅测直接回 noToken，不动账号状态；deep 建**临时探测令牌**
+    /// （rd-probe-* 名），测完无论成败都吊销——探测不应在凭据管理里留痕，
+    /// 用户没用过的分组不该因此多一把永久 key（apply 时才真正建）。
     pub async fn check_group_health(
         state: &AppState,
         group: &str,
@@ -919,81 +920,85 @@ impl RelayService {
                 probes,
             }
         };
-        let key = match account
+        let client = RelayClient::for_account(&account);
+        let (key, ephemeral_id) = match account
             .group_tokens
             .get(group)
             .filter(|t| !t.key.is_empty())
             .map(|t| t.key.clone())
         {
-            Some(key) => key,
+            Some(key) => (key, None),
             None if !deep => {
                 return Ok(health("noToken", None, None, None));
             }
             None => {
-                let client = RelayClient::for_account(&account);
-                let mut account = account;
-                let key = ensure_group_token(state, &client, &mut account, group).await?;
-                let prepared = account.group_tokens.get(group).cloned();
-                Self::commit_session_update(state, &account, |current| {
-                    if let Some(token) = prepared {
-                        current.group_tokens.insert(group.to_string(), token);
-                    }
-                })?;
-                key
+                let (id, key) = create_probe_token(state, &client, &account, group).await?;
+                (key, Some(id))
             }
         };
 
-        let catalog =
-            match crate::claude_desktop_config::fetch_servable_models(&base_url, &key).await {
-                Ok(ids) => ids,
-                Err(e) => return Ok(health("unreachable", Some(e), None, None)),
+        let result = async {
+            let catalog =
+                match crate::claude_desktop_config::fetch_servable_models(&base_url, &key).await {
+                    Ok(ids) => ids,
+                    Err(e) => return health("unreachable", Some(e), None, None),
+                };
+            if catalog.is_empty() {
+                return health(
+                    "empty",
+                    Some("目录为空：key 无权限/已过期，或分组无可用模型".into()),
+                    Some(0),
+                    None,
+                );
+            }
+            if !deep {
+                return health("ok", None, Some(catalog.len()), None);
+            }
+
+            // 深测：逐模型真实补全请求（max_tokens=1，成本可忽略）。
+            let url = chat_completions_url(&base_url);
+            let mut set = tokio::task::JoinSet::new();
+            for model in catalog {
+                let url = url.clone();
+                let key = key.clone();
+                set.spawn(
+                    async move { (model.clone(), probe_one_model(&url, &key, &model).await) },
+                );
+            }
+            let mut probes = Vec::new();
+            while let Some(joined) = set.join_next().await {
+                if let Ok((model, outcome)) = joined {
+                    probes.push(RelayModelProbe {
+                        model,
+                        ok: outcome.is_ok(),
+                        detail: outcome.err(),
+                    });
+                }
+            }
+            probes.sort_by(|a, b| a.model.cmp(&b.model));
+            let ok_count = probes.iter().filter(|p| p.ok).count();
+            let (status, detail) = if ok_count == probes.len() {
+                ("ok", None)
+            } else if ok_count == 0 {
+                (
+                    "modelsDead",
+                    Some(format!("0/{} 模型实测可用", probes.len())),
+                )
+            } else {
+                (
+                    "partial",
+                    Some(format!("{}/{} 模型实测可用", ok_count, probes.len())),
+                )
             };
-        if catalog.is_empty() {
-            return Ok(health(
-                "empty",
-                Some("目录为空：key 无权限/已过期，或分组无可用模型".into()),
-                Some(0),
-                None,
-            ));
+            health(status, detail, Some(probes.len()), Some(probes))
         }
-        if !deep {
-            return Ok(health("ok", None, Some(catalog.len()), None));
-        }
+        .await;
 
-        // 深测：逐模型真实补全请求（max_tokens=1，成本可忽略）。
-        let url = chat_completions_url(&base_url);
-        let mut set = tokio::task::JoinSet::new();
-        for model in catalog {
-            let url = url.clone();
-            let key = key.clone();
-            set.spawn(async move { (model.clone(), probe_one_model(&url, &key, &model).await) });
+        // 临时探测令牌用后即焚——凭据管理不应出现探测残迹。
+        if let Some(id) = ephemeral_id {
+            let _ = client.delete_token(id).await;
         }
-        let mut probes = Vec::new();
-        while let Some(joined) = set.join_next().await {
-            if let Ok((model, outcome)) = joined {
-                probes.push(RelayModelProbe {
-                    model,
-                    ok: outcome.is_ok(),
-                    detail: outcome.err(),
-                });
-            }
-        }
-        probes.sort_by(|a, b| a.model.cmp(&b.model));
-        let ok_count = probes.iter().filter(|p| p.ok).count();
-        let (status, detail) = if ok_count == probes.len() {
-            ("ok", None)
-        } else if ok_count == 0 {
-            (
-                "modelsDead",
-                Some(format!("0/{} 模型实测可用", probes.len())),
-            )
-        } else {
-            (
-                "partial",
-                Some(format!("{}/{} 模型实测可用", ok_count, probes.len())),
-            )
-        };
-        Ok(health(status, detail, Some(probes.len()), Some(probes)))
+        Ok(result)
     }
 
     /// 令牌列表（供管理页，掩码 key）
@@ -1472,6 +1477,41 @@ async fn ensure_group_token(
         },
     );
     Ok(key)
+}
+
+/// 临时探测令牌：`rd-probe-<ts>` 名建到目标分组，返回 (token_id, key)。
+/// 只用于分组深测——调用方负责用完 `delete_token` 吊销，不留凭据残迹。
+async fn create_probe_token(
+    state: &AppState,
+    client: &RelayClient,
+    account: &RelayAccount,
+    group: &str,
+) -> Result<(i64, String), AppError> {
+    let name = format!(
+        "rd-probe-{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default()
+    );
+    client
+        .create_token(&name, group)
+        .await
+        .map_err(|error| authenticated_error(state, account, error))?;
+    let id = client
+        .list_tokens()
+        .await
+        .map_err(|error| authenticated_error(state, account, error))?
+        .into_iter()
+        .filter(|t| t.name == name && t.group == group)
+        .map(|t| t.id)
+        .max()
+        .ok_or_else(|| AppError::Message("创建探测令牌后未找到".into()))?;
+    let key = client
+        .get_token_key(id)
+        .await
+        .map_err(|error| authenticated_error(state, account, error))?;
+    Ok((id, key))
 }
 
 /// 由 relay base_url 推导 chat/completions 端点（base 已带 /v1 时不重复补）。

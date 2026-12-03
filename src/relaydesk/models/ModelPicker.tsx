@@ -47,7 +47,6 @@ export function ModelPicker({
   deadModels,
   deepChecked = false,
   checking = false,
-  hasToken = true,
   onProbe,
 }: {
   group: string;
@@ -61,9 +60,7 @@ export function ModelPicker({
   deepChecked?: boolean;
   /** 深测进行中 */
   checking?: boolean;
-  /** 分组是否已建 key（noToken 时实测会先自动建 key） */
-  hasToken?: boolean;
-  /** 触发逐模型深测（真实请求，每个模型一次） */
+  /** 触发逐模型深测（真实请求，每个模型一次；无 key 分组自动用临时探测令牌） */
   onProbe?: () => void;
 }) {
   const { t } = useTranslation("relaydesk");
@@ -258,7 +255,7 @@ export function ModelPicker({
                 }}
               >
                 <Activity size={12} aria-hidden />
-                {hasToken ? t("probeUntested") : t("probeNoToken")}
+                {t("probeUntested")}
               </button>
             )}
           </div>

@@ -7,6 +7,7 @@ import {
   BarChart3,
   Layers,
   Package,
+  Activity,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -92,9 +93,24 @@ export function ModelCenterPage({
       relayApi
         .checkGroupsHealth()
         .then((list) => {
-          if (!cancelled) {
-            setHealth(Object.fromEntries(list.map((h) => [h.group, h])));
-          }
+          if (cancelled) return;
+          setHealth((prev) => {
+            const next = Object.fromEntries(
+              list.map((h) => [h.group, { ...h }]),
+            ) as Record<string, RelayGroupHealth>;
+            // 深测结果比浅测更可信——浅测刷新不能冲掉实测出的死模型。
+            // probes 合并回新对象，modelsDead/partial 状态保留到下次实测。
+            for (const [group, old] of Object.entries(prev)) {
+              const cur = next[group];
+              if (!cur || !(old.probes?.length ?? 0)) continue;
+              cur.probes = old.probes;
+              if (old.status === "modelsDead" || old.status === "partial") {
+                cur.status = old.status;
+                cur.detail = old.detail ?? cur.detail;
+              }
+            }
+            return next;
+          });
         })
         .catch(() => {});
     run();
@@ -104,10 +120,12 @@ export function ModelCenterPage({
       clearInterval(timer);
     };
   }, [account]);
-  // 深测：逐模型 POST 真实请求（目录广告≠可用——上游目录会说谎）
-  const probeGroup = (group: string) => {
+  // 深测：逐模型 POST 真实请求（目录广告≠可用——上游目录会说谎）。
+  // 无 key 分组用临时探测令牌，测完即焚，凭据管理不留痕。
+  const [probingAll, setProbingAll] = useState<string | null>(null);
+  const probeGroup = (group: string): Promise<void> => {
     setHealth((h) => ({ ...h, [group]: { group, status: "checking" } }));
-    relayApi
+    return relayApi
       .checkGroupHealth(group, true)
       .then((res) => setHealth((prev) => ({ ...prev, [group]: res })))
       .catch(() =>
@@ -116,6 +134,16 @@ export function ModelCenterPage({
           [group]: { group, status: "unreachable" },
         })),
       );
+  };
+  // 一键实测分区下全部分组——顺序执行避免打爆上游限流。
+  const probeAll = async (key: string, sectionGroups: RelayGroupModels[]) => {
+    if (probingAll) return;
+    setProbingAll(key);
+    try {
+      for (const g of sectionGroups) await probeGroup(g.group);
+    } finally {
+      setProbingAll(null);
+    }
   };
   const { search, program = null } = filters;
   const setSearch = (search: string) => onFiltersChange({ ...filters, search });
@@ -307,6 +335,23 @@ export function ModelCenterPage({
                   <span className="rd-program-section__count">
                     {t("programGroupCount", { count: sectionGroups.length })}
                   </span>
+                  <button
+                    type="button"
+                    className="rd-probe-all"
+                    disabled={probingAll != null}
+                    onClick={() =>
+                      void probeAll(p ?? "other", sectionGroups)
+                    }
+                  >
+                    <Activity
+                      size={13}
+                      aria-hidden
+                      className={probingAll === (p ?? "other") ? "is-spin" : ""}
+                    />
+                    {probingAll === (p ?? "other")
+                      ? t("probing")
+                      : t("probeAll")}
+                  </button>
                 </header>
                 {p && <CustomProviders program={p} compact />}
                 <ModelGroupCards

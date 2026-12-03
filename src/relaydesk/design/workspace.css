@@ -768,6 +768,30 @@
   font-size: var(--rd-font-caption);
   color: var(--rd-muted);
 }
+.rd-probe-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 10px;
+  padding: 3px 10px;
+  border: 1px solid var(--rd-line);
+  border-radius: 999px;
+  background: none;
+  color: var(--rd-muted);
+  font-size: var(--rd-font-caption);
+  cursor: pointer;
+}
+.rd-probe-all:hover:not(:disabled) {
+  color: var(--rd-accent);
+  border-color: var(--rd-accent);
+}
+.rd-probe-all:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.rd-probe-all .is-spin {
+  animation: rd-spin 1.2s linear infinite;
+}
 .rd-page-loading {
   display: flex;
   align-items: center;

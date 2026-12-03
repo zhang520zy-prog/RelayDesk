@@ -166,7 +166,6 @@ function GroupCard({
           deadModels={deadModels}
           deepChecked={deepChecked}
           checking={checking}
-          hasToken={health?.status !== "noToken"}
           onProbe={() => onProbe(group)}
         />
         <button
