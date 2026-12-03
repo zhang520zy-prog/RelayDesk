@@ -56,6 +56,7 @@
   "laneHealthPartial": "Partial",
   "laneHealthModelsDead": "All dead",
   "laneHealthChecking": "Checking",
+  "modelUnavailable": "unavailable",
   "laneProbe": "Probe",
   "laneProbeTitle": "Send a real request per model to verify availability (costs a tiny quota)",
   "details": "View details",

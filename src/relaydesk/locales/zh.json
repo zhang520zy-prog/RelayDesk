@@ -56,6 +56,7 @@
   "laneHealthPartial": "部分可用",
   "laneHealthModelsDead": "全不可用",
   "laneHealthChecking": "检测中",
+  "modelUnavailable": "不可用",
   "laneProbe": "实测",
   "laneProbeTitle": "逐模型发真实请求验证可用性（耗极少额度）",
   "details": "查看详情",

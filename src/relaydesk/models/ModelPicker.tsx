@@ -44,12 +44,15 @@ export function ModelPicker({
   value,
   disabled,
   onSelect,
+  deadModels,
 }: {
   group: string;
   models: RelayModelInfo[];
   value: string;
   disabled?: boolean;
   onSelect: (id: string) => void;
+  /** 深测判定不可用的模型 id（小写）——目录广告≠可用 */
+  deadModels?: Set<string>;
 }) {
   const { t } = useTranslation("relaydesk");
   const [open, setOpen] = useState(false);
@@ -93,18 +96,22 @@ export function ModelPicker({
 
   const renderRow = (m: RelayModelInfo) => {
     const fav = favorites.has(m.id);
+    const dead = deadModels?.has(m.id.toLowerCase()) ?? false;
     return (
       <div className="rd-picker-row" key={m.id}>
         <Menu.Item asChild textValue={m.id} onSelect={() => pick(m.id)}>
           <button
             type="button"
-            className={`rd-picker-item ${m.id === value ? "is-active" : ""}`}
-            title={m.description || undefined}
+            className={`rd-picker-item ${m.id === value ? "is-active" : ""} ${dead ? "is-dead" : ""}`}
+            title={dead ? t("modelUnavailable") : m.description || undefined}
           >
             <span className="rd-picker-check" aria-hidden>
               {m.id === value && <Check size={13} />}
             </span>
             <span className="rd-picker-id">{m.id}</span>
+            {dead && (
+              <em className="rd-picker-dead">{t("modelUnavailable")}</em>
+            )}
             {m.quotaType === 1 && (
               <em className="rd-picker-tag">{t("perCall")}</em>
             )}
@@ -144,7 +151,14 @@ export function ModelPicker({
           disabled={disabled || !models.length}
           aria-label={t("selectModelIn", { group })}
         >
-          <span className="rd-picker-current">{value || "—"}</span>
+          <span
+            className={`rd-picker-current ${deadModels?.has(value.toLowerCase()) ? "is-dead" : ""}`}
+          >
+            {value || "—"}
+          </span>
+          {deadModels?.has(value.toLowerCase()) && (
+            <em className="rd-picker-dead">{t("modelUnavailable")}</em>
+          )}
           <ChevronDown size={14} aria-hidden />
         </button>
       </Menu.Trigger>

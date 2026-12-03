@@ -159,3 +159,26 @@
   color: var(--rd-muted);
   font-size: var(--rd-font-caption);
 }
+
+/* 深测判定不可用的模型：目录广告≠可用，实测失败标红（仍可选，如实展示） */
+.rd-picker-item.is-dead .rd-picker-id {
+  color: var(--rd-muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(
+    in srgb,
+    var(--rd-danger, #ef4444) 70%,
+    transparent
+  );
+}
+.rd-picker-dead {
+  font-style: normal;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--rd-danger, #ef4444);
+  background: color-mix(in srgb, var(--rd-danger, #ef4444) 12%, transparent);
+  flex-shrink: 0;
+}
+.rd-picker-current.is-dead {
+  color: var(--rd-danger, #ef4444);
+}

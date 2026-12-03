@@ -96,6 +96,16 @@ function GroupCard({
     activeModel ?? models[0]?.id ?? "",
   );
   const [copied, setCopied] = useState(false);
+  // 深测后标红不可用模型——目录广告≠可用，probes 才是实测结果
+  const deadModels = useMemo(
+    () =>
+      new Set(
+        (health?.probes ?? [])
+          .filter((p) => !p.ok)
+          .map((p) => p.model.toLowerCase()),
+      ),
+    [health],
+  );
 
   // 搜索/数据刷新后当前选中项可能不在列表里，回落到第一个可选模型
   const effectiveSelected = models.some((m) => m.id === selected)
@@ -134,7 +144,7 @@ function GroupCard({
         <span className="rd-model-group-count">
           {t("modelCount", { count: models.length })}
         </span>
-        {health && health.status !== "noToken" && (
+        {health && (
           <HealthChip health={health} onProbe={() => onProbe(group)} />
         )}
       </div>
@@ -149,6 +159,7 @@ function GroupCard({
           value={effectiveSelected}
           disabled={busy || !models.length}
           onSelect={setSelected}
+          deadModels={deadModels}
         />
         <button
           type="button"

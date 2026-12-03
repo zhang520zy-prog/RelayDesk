@@ -263,7 +263,9 @@ pub async fn relay_check_groups_health(
     state: State<'_, AppState>,
 ) -> Result<Vec<RelayGroupHealth>, String> {
     let state = state.inner();
-    let groups = state
+    // 覆盖所有目录分组（含从未建 key 的）——无 key 分组返回 noToken，
+    // UI 才能如实显示"这条用不了"，而不是整行无状态让用户猜。
+    let mut groups = state
         .relay_session
         .read()
         .ok()
@@ -277,6 +279,15 @@ pub async fn relay_check_groups_health(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    {
+        let mut seen: std::collections::HashSet<String> =
+            groups.iter().cloned().collect();
+        for g in crate::services::route_templates::cached_relay_groups(&state.db) {
+            if seen.insert(g.group.clone()) {
+                groups.push(g.group);
+            }
+        }
+    }
     let mut set = tokio::task::JoinSet::new();
     for group in groups {
         let state = state.clone();
