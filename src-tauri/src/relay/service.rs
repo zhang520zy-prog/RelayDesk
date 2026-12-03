@@ -933,6 +933,9 @@ impl RelayService {
                 return Ok(health("noToken", None, None, None));
             }
             None => {
+                // 先清历史残留的探测令牌（上次中断/删除失败的兜底）。
+                // 只删超过 5 分钟的——并发进行中的探测不受影响。
+                sweep_stale_probe_tokens(&client).await;
                 let (id, key) = create_probe_token(state, &client, &account, group).await?;
                 (key, Some(id))
             }
@@ -996,8 +999,11 @@ impl RelayService {
         .await;
 
         // 临时探测令牌用后即焚——凭据管理不应出现探测残迹。
+        // 删除失败必须留痕：静默吞错正是 rd-probe-* 残留排查不到的原因。
         if let Some(id) = ephemeral_id {
-            let _ = client.delete_token(id).await;
+            if let Err(e) = client.delete_token(id).await {
+                log::warn!("[Relay] 探测令牌 {id} 用后删除失败: {e}");
+            }
         }
         // 深测结果进程内缓存：浅测 merge 回来，切页重挂不丢实测出的死模型。
         // 按探测时的 access_token 归属——换账号后旧结果自动失效。
@@ -1490,6 +1496,24 @@ async fn ensure_group_token(
         },
     );
     Ok(key)
+}
+
+/// 清掉超过 5 分钟的 `rd-probe-*` 残留令牌——正常路径用后已删，这里兜
+/// 住删除失败/进程被杀的漏网令牌；进行中的并发探测不受影响。
+async fn sweep_stale_probe_tokens(client: &RelayClient) {
+    const MAX_AGE_SECS: i64 = 300;
+    let Ok(tokens) = client.list_tokens().await else {
+        return;
+    };
+    let cutoff = now_ts() - MAX_AGE_SECS;
+    for token in tokens
+        .iter()
+        .filter(|t| t.name.starts_with("rd-probe-") && t.created_time < cutoff)
+    {
+        if let Err(e) = client.delete_token(token.id).await {
+            log::warn!("[Relay] 残留探测令牌 {} 清除失败: {e}", token.id);
+        }
+    }
 }
 
 /// 临时探测令牌：`rd-probe-<ts>` 名建到目标分组，返回 (token_id, key)。
