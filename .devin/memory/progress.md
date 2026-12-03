@@ -926,3 +926,13 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 分區頭「實測全部」按鈕：probeAll 逐組順序深測
 - noToken 文案「未建 key」→「未实测」；picker hasToken prop 移除
 - 已裝 beta fead317c（01:17）
+
+## 2025-12-04 探測持久化 + 令牌泄漏兜底（f84506c2 + f29ba666）
+
+- relay_health 進程內緩存（group→token+health），淺測 merge 回來——
+  切頁不丟深測結果；probed_at 記錄實測時間
+- 教訓：f84506c2 構建完忘了裝，用戶測的還是舊包 → 以後構建完成
+  必須立即走 install 鏈（quit→ditto→清 bundle→open→lsof 驗證）
+- rd-probe-* 殘留：let _ = 吞了刪除失敗 → 改 log::warn! +
+  sweep_stale_probe_tokens（>5min 殘留自動清，並發探測不誤傷）
+- 已裝 beta f29ba666（01:40）
