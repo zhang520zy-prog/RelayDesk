@@ -916,3 +916,13 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   全部可用/N 不可用、checking→旋轉指示；probes 非空才算 deepChecked
 - 實測按鈕圖標+文字；noToken 點實測走 ensure_group_token 自動建 key
 - 已裝 beta 63dae965（11:35）；~/Applications 舊包已替換、bundle 目錄已清
+
+## 2025-12-04 探測體驗三修（fead317c）
+
+- noToken 深測改 rd-probe-<ts> 臨時令牌（create_probe_token + 測後
+  delete_token），不再走 ensure_group_token 留永久 key
+- ModelCenterPage 淺測 merge：保留已實測分組的 probes +
+  modelsDead/partial 狀態（修深測結果被 60s 淺測覆蓋）
+- 分區頭「實測全部」按鈕：probeAll 逐組順序深測
+- noToken 文案「未建 key」→「未实测」；picker hasToken prop 移除
+- 已裝 beta fead317c（01:17）
