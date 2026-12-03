@@ -64,6 +64,7 @@ function HealthChip({
         onClick={onProbe}
       >
         <Activity size={11} />
+        {t("laneProbe")}
       </button>
     </span>
   );
@@ -106,6 +107,9 @@ function GroupCard({
       ),
     [health],
   );
+  // probes 非空才算实测过；checking 中禁止重复触发
+  const deepChecked = (health?.probes?.length ?? 0) > 0;
+  const checking = health?.status === "checking";
 
   // 搜索/数据刷新后当前选中项可能不在列表里，回落到第一个可选模型
   const effectiveSelected = models.some((m) => m.id === selected)
@@ -160,6 +164,10 @@ function GroupCard({
           disabled={busy || !models.length}
           onSelect={setSelected}
           deadModels={deadModels}
+          deepChecked={deepChecked}
+          checking={checking}
+          hasToken={health?.status !== "noToken"}
+          onProbe={() => onProbe(group)}
         />
         <button
           type="button"

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { Check, ChevronDown, Search, Star } from "lucide-react";
+import { Activity, Check, ChevronDown, Search, Star } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { RelayModelInfo } from "@/lib/api/relay";
 import "./model-picker.css";
@@ -45,6 +45,10 @@ export function ModelPicker({
   disabled,
   onSelect,
   deadModels,
+  deepChecked = false,
+  checking = false,
+  hasToken = true,
+  onProbe,
 }: {
   group: string;
   models: RelayModelInfo[];
@@ -53,6 +57,14 @@ export function ModelPicker({
   onSelect: (id: string) => void;
   /** 深测判定不可用的模型 id（小写）——目录广告≠可用 */
   deadModels?: Set<string>;
+  /** 已做过逐模型深测 */
+  deepChecked?: boolean;
+  /** 深测进行中 */
+  checking?: boolean;
+  /** 分组是否已建 key（noToken 时实测会先自动建 key） */
+  hasToken?: boolean;
+  /** 触发逐模型深测（真实请求，每个模型一次） */
+  onProbe?: () => void;
 }) {
   const { t } = useTranslation("relaydesk");
   const [open, setOpen] = useState(false);
@@ -221,6 +233,33 @@ export function ModelPicker({
             )}
             {pinned.length === 0 && visibleRest.length === 0 && (
               <div className="rd-picker-empty">{t("noModelsMatch")}</div>
+            )}
+          </div>
+          <div className="rd-picker-foot">
+            {checking ? (
+              <span className="rd-picker-foot-note is-checking">
+                <Activity size={12} aria-hidden />
+                {t("probing")}
+              </span>
+            ) : deepChecked ? (
+              <span className="rd-picker-foot-note">
+                {(deadModels?.size ?? 0) > 0
+                  ? t("probeDeadCount", { count: deadModels?.size ?? 0 })
+                  : t("probeAllOk")}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="rd-picker-probe"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onProbe?.();
+                }}
+              >
+                <Activity size={12} aria-hidden />
+                {hasToken ? t("probeUntested") : t("probeNoToken")}
+              </button>
             )}
           </div>
         </Menu.Content>

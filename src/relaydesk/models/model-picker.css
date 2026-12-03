@@ -179,6 +179,36 @@
   background: color-mix(in srgb, var(--rd-danger, #ef4444) 12%, transparent);
   flex-shrink: 0;
 }
+.rd-picker-foot {
+  border-top: 1px solid var(--rd-line);
+  padding: 6px 8px;
+}
+.rd-picker-foot-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--rd-muted);
+  font-size: var(--rd-font-caption);
+}
+.rd-picker-foot-note.is-checking .lucide {
+  animation: rd-spin 1.2s linear infinite;
+}
+.rd-picker-probe {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--rd-accent);
+  font-size: var(--rd-font-caption);
+  cursor: pointer;
+}
+.rd-picker-probe:hover {
+  background: var(--rd-soft);
+}
 .rd-picker-current.is-dead {
   color: var(--rd-danger, #ef4444);
 }
