@@ -160,6 +160,8 @@ export interface RelayGroupHealth {
   detail?: string;
   modelCount?: number;
   probes?: RelayModelProbe[];
+  /** 深测完成时间（unix 秒） */
+  probedAt?: number;
 }
 
 export interface RelayApplyResult {

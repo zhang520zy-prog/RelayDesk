@@ -255,6 +255,9 @@ pub struct RelayGroupHealth {
     /// 深深測逐模型結果（僅 deep=true 請求有）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub probes: Option<Vec<RelayModelProbe>>,
+    /// 深測完成時間（unix 秒）——供 UI 顯示「實測於 HH:MM」、判斷新鮮度
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probed_at: Option<i64>,
 }
 
 /// 單個模型的實測結果（一次真實補全請求）

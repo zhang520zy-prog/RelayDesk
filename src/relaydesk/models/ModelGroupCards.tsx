@@ -39,6 +39,14 @@ function HealthChip({
   const key = `laneHealth${health.status[0].toUpperCase()}${health.status.slice(1)}`;
   const title = [
     health.detail,
+    health.probedAt
+      ? t("probedAt", {
+          time: new Date(health.probedAt * 1000).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        })
+      : "",
     ...(health.probes ?? [])
       .filter((p) => !p.ok)
       .map((p) => `${p.model}: ${p.detail ?? "✗"}`),

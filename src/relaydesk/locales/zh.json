@@ -64,6 +64,7 @@
   "probeUntested": "可用性未实测 · 点此逐模型验证",
   "probeAllOk": "已实测，全部可用",
   "probeDeadCount": "已实测，{{count}} 个不可用",
+  "probedAt": "实测于 {{time}}",
   "details": "查看详情",
   "copyId": "复制模型 ID",
   "copied": "已复制",

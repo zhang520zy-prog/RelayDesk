@@ -64,6 +64,7 @@
   "probeUntested": "Untested · probe each model",
   "probeAllOk": "Probed, all available",
   "probeDeadCount": "Probed, {{count}} unavailable",
+  "probedAt": "Probed at {{time}}",
   "details": "View details",
   "copyId": "Copy model ID",
   "copied": "Copied",

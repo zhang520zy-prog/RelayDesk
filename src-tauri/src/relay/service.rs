@@ -918,6 +918,7 @@ impl RelayService {
                 detail,
                 model_count: count,
                 probes,
+                probed_at: None,
             }
         };
         let client = RelayClient::for_account(&account);
@@ -997,6 +998,18 @@ impl RelayService {
         // 临时探测令牌用后即焚——凭据管理不应出现探测残迹。
         if let Some(id) = ephemeral_id {
             let _ = client.delete_token(id).await;
+        }
+        // 深测结果进程内缓存：浅测 merge 回来，切页重挂不丢实测出的死模型。
+        // 按探测时的 access_token 归属——换账号后旧结果自动失效。
+        let mut result = result;
+        if result.probes.as_ref().is_some_and(|p| !p.is_empty()) {
+            result.probed_at = Some(now_ts());
+            if let Ok(mut map) = state.relay_health.write() {
+                map.insert(
+                    group.to_string(),
+                    (account.access_token.clone(), result.clone()),
+                );
+            }
         }
         Ok(result)
     }

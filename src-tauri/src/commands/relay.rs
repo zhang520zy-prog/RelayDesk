@@ -265,11 +265,9 @@ pub async fn relay_check_groups_health(
     let state = state.inner();
     // 覆盖所有目录分组（含从未建 key 的）——无 key 分组返回 noToken，
     // UI 才能如实显示"这条用不了"，而不是整行无状态让用户猜。
-    let mut groups = state
-        .relay_session
-        .read()
-        .ok()
-        .and_then(|s| s.clone())
+    let account = state.relay_session.read().ok().and_then(|s| s.clone());
+    let mut groups = account
+        .as_ref()
         .map(|account| {
             account
                 .group_tokens
@@ -299,6 +297,7 @@ pub async fn relay_check_groups_health(
                     detail: Some(e.to_string()),
                     model_count: None,
                     probes: None,
+                    probed_at: None,
                 })
         });
     }
@@ -306,6 +305,29 @@ pub async fn relay_check_groups_health(
     while let Some(joined) = set.join_next().await {
         if let Ok(health) = joined {
             out.push(health);
+        }
+    }
+    // 深测结果比浅测更可信——把进程内缓存的逐模型实测 merge 回来，
+    // 页面重挂/浅测刷新不会把实测出的死模型洗回"凭证正常"。
+    if let (Some(account), Ok(map)) = (account.as_ref(), state.relay_health.read()) {
+        for h in &mut out {
+            let Some((token, stored)) = map.get(&h.group) else {
+                continue;
+            };
+            if token != &account.access_token {
+                continue;
+            }
+            let Some(probes) = stored.probes.as_ref().filter(|p| !p.is_empty()) else {
+                continue;
+            };
+            h.probes = Some(probes.clone());
+            h.probed_at = stored.probed_at;
+            if (h.status == "ok" || h.status == "noToken")
+                && (stored.status == "modelsDead" || stored.status == "partial")
+            {
+                h.status = stored.status.clone();
+                h.detail = stored.detail.clone();
+            }
         }
     }
     out.sort_by(|a, b| a.group.cmp(&b.group));
