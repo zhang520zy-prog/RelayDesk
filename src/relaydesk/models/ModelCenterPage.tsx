@@ -94,23 +94,15 @@ export function ModelCenterPage({
         .checkGroupsHealth()
         .then((list) => {
           if (cancelled) return;
-          setHealth((prev) => {
-            const next = Object.fromEntries(
-              list.map((h) => [h.group, { ...h }]),
-            ) as Record<string, RelayGroupHealth>;
-            // 深测结果比浅测更可信——浅测刷新不能冲掉实测出的死模型。
-            // probes 合并回新对象，modelsDead/partial 状态保留到下次实测。
-            for (const [group, old] of Object.entries(prev)) {
-              const cur = next[group];
-              if (!cur || !(old.probes?.length ?? 0)) continue;
-              cur.probes = old.probes;
-              if (old.status === "modelsDead" || old.status === "partial") {
-                cur.status = old.status;
-                cur.detail = old.detail ?? cur.detail;
-              }
-            }
-            return next;
-          });
+          // 后端已把进程内深测缓存 merge 进浅测结果（按 access_token 归属
+          // 过滤）——这里直接用返回即可，前端不再做第二层合并，避免旧账号
+          // 的 probes 污染同名分组。
+          setHealth(
+            Object.fromEntries(list.map((h) => [h.group, h])) as Record<
+              string,
+              RelayGroupHealth
+            >,
+          );
         })
         .catch(() => {});
     run();
@@ -339,9 +331,7 @@ export function ModelCenterPage({
                     type="button"
                     className="rd-probe-all"
                     disabled={probingAll != null}
-                    onClick={() =>
-                      void probeAll(p ?? "other", sectionGroups)
-                    }
+                    onClick={() => void probeAll(p ?? "other", sectionGroups)}
                   >
                     <Activity
                       size={13}

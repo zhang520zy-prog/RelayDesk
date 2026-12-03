@@ -1524,11 +1524,13 @@ async fn create_probe_token(
     account: &RelayAccount,
     group: &str,
 ) -> Result<(i64, String), AppError> {
+    // 毫秒级命名：同秒并发的两次探测不能同名（否则 id 取 max 拿错令牌，
+    // 先建的令牌必然残留、后建的会被别人删掉）。
     let name = format!(
         "rd-probe-{:x}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis())
             .unwrap_or_default()
     );
     client
