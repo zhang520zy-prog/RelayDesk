@@ -905,3 +905,14 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 18:51 空目錄未能完全定性：同代碼同數據，推測啟動競態（restore verbatim 寫與接管寫次序）或當時 DB 查詢瞬態——當前兩次重啟均正確。殘留風險：union 空時 attach 仍寫空 modelCatalog → 投影主動刪指針（fail-closed）；若有復發先查 attach 的 lanes 來源
 - 新回歸測試 codex_takeover_catalog_covers_relay_lane_without_declared_catalog：真實線路 shape（auth+config、無 modelCatalog/頂層 model）下 union 必須收線路釘的上游模型
 - 探針已撤（不進提交）；測試保留
+
+## 2025-12-03 分組健康可視化補強（a2d4256b + 63dae965）
+
+- check_groups_health 遍歷改為「目錄緩存分組 ∪ group_tokens 分組」——
+  無 key 分組回 noToken，不再整行無狀態
+- 分組卡徽標放開 noToken（灰點「未建 key」）；深測失敗模型在
+  ModelPicker 下拉標紅「不可用」+ 觸發按鈕示警
+- ModelPicker 新增狀態腳註：未實測→探測入口、已實測→
+  全部可用/N 不可用、checking→旋轉指示；probes 非空才算 deepChecked
+- 實測按鈕圖標+文字；noToken 點實測走 ensure_group_token 自動建 key
+- 已裝 beta 63dae965（11:35）；~/Applications 舊包已替換、bundle 目錄已清
