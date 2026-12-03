@@ -936,3 +936,14 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - rd-probe-* 殘留：let _ = 吞了刪除失敗 → 改 log::warn! +
   sweep_stale_probe_tokens（>5min 殘留自動清，並發探測不誤傷）
 - 已裝 beta f29ba666（01:40）
+
+## 2025-12-04 整體 debug 清理（03a7c976）
+
+- rd-probe-<secs> 改 <millis>：同秒並發探測同名→id 取錯→先建令牌
+  必殘留（修碰撞窗口）
+- 刪 ModelCenterPage 前端 merge 層：後端按 access_token 歸屬過濾後
+  已是單一真相源；前端 merge 會把舊帳號 probes 污染同名分組
+- 刪 HANDOFF-模型选择修复.md（全部已提交）
+- 重點複查：啟動 restore→takeover 為順序執行無競態；clippy 無
+  dead_code；無調試殘留（println!/eprintln! 全在測試/live 腳本）
+- 已裝 beta 03a7c976（01:52），~/Applications 唯一副本
