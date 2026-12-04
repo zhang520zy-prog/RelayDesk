@@ -3958,46 +3958,28 @@ impl ProxyService {
                     &prepared_config,
                 )
                 .map_err(|e| format!("写入 Codex 配置失败: {e}"))?;
-                // Takeover never touches auth.json, but it no longer owns the
-                // file's presence: a preservation-off direct switch deletes
-                // the login before takeover is enabled, and `codex logout`
-                // can remove it mid-takeover. The stored card's
-                // `requires_openai_auth` (presets carried `true` from the
-                // pre-0.149 era) would then trap the TUI in the login screen
-                // — Codex decides that screen from the flag and its account
-                // probe alone, never from the bearer token — so stamp the
-                // flag to the observed login state, exactly as the direct
-                // switch does. When the state is undecidable from disk
-                // (keyring-backed or auto stores) the card's flag is left
-                // alone. Proxy-injected OAuth cards (xai_oauth, copilot) are
-                // excluded outright: the effective snapshot already carries
-                // the neutralized `false` (`neutralize_codex_proxy_oauth_fallback`)
-                // because the official login is never their credential, and
-                // a login on disk must not raise it back to `true`.
-                // 中继线路的 flag 跟随磁盘上的真实登录态（magpie 恒 true
-                // 的等价物）：requires_openai_auth 决定的是客户端的账号
-                // 上下文——auth.json 持有真实登录材料时盖 true，Codex
-                // 维持登录态，「项目」等账号功能保持可见；盖 false 反而让
-                // 客户端把存活会话当成已登出（账号区隐藏、token 不再刷新）。
-                // 磁盘上没有登录材料时盖 false，避免探测空账号弹登录屏。
-                // bearer 占位符本身已是全部请求凭据，auth.json 保持不动。
-                // Proxy-injected OAuth 卡（xai_oauth/copilot）照旧不动——
-                // 它们的中立化由 neutralize_codex_proxy_oauth_fallback 负责。
+                // Takeover never touches auth.json, and relay lanes never
+                // gate on it either: every request already rides the
+                // PROXY_MANAGED bearer placeholder, so OpenAI login state is
+                // never the request credential. Stamping `true` next to a
+                // live-looking auth.json is a trap — disk can't distinguish
+                // a working session from a dead-but-present one (access_token
+                // still unexpired while the refresh token was revoked
+                // server-side), and Codex's account probe then dumps the app
+                // into the official login screen with no way past it. Relay
+                // lanes stamp `false` unconditionally: the file stays
+                // untouched for exit-restore, and `requires_openai_auth`
+                // reflects the only login the takeover route actually needs
+                // — none. Proxy-injected OAuth cards (xai_oauth, copilot) are
+                // excluded outright: their neutralization is owned by
+                // `neutralize_codex_proxy_oauth_fallback`.
                 if provider.is_some_and(Provider::uses_proxy_injected_oauth) {
                     injected
                 } else {
-                    match crate::codex_config::codex_openai_auth_stamp_for_live_state(
-                        crate::codex_config::codex_cli_auth_credentials_store(&injected)
-                            .as_deref(),
-                    ) {
-                        Some(flag) => {
-                            crate::codex_config::align_codex_requires_openai_auth_with_login_preservation(
-                                &injected, flag,
-                            )
-                            .map_err(|e| format!("写入 Codex 配置失败: {e}"))?
-                        }
-                        None => injected,
-                    }
+                    crate::codex_config::align_codex_requires_openai_auth_with_login_preservation(
+                        &injected, false,
+                    )
+                    .map_err(|e| format!("写入 Codex 配置失败: {e}"))?
                 }
             };
             crate::codex_config::write_codex_live_config_atomic(Some(&live_config))
@@ -6837,7 +6819,7 @@ requires_openai_auth = true
 
     #[test]
     #[serial]
-    fn codex_takeover_stamps_requires_openai_auth_true_with_login_present() {
+    fn codex_takeover_stamps_requires_openai_auth_false_for_relay_lanes() {
         let _home = TempHome::new();
         crate::settings::reload_settings().expect("reload settings");
 
@@ -6861,10 +6843,11 @@ model = "gpt-5-codex"
         )
         .expect("seed live OAuth auth");
 
-        // The card omits the flag: the stamp mirrors the live login state —
-        // a real login on disk yields `true` so Codex keeps its account
-        // context (Projects section stays visible). The placeholder bearer
-        // is still the whole request credential; auth.json is untouched.
+        // Relay lanes stamp `false` unconditionally — the bearer placeholder
+        // is the whole request credential, so gating app launch on the disk
+        // login (which may be dead-but-present) only traps the client in the
+        // official login screen. The preserved auth.json is left untouched
+        // for exit-restore.
         let mut provider = Provider::with_id(
             "kimi".to_string(),
             "Kimi".to_string(),
@@ -6898,8 +6881,8 @@ wire_api = "responses"
         let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
             .expect("read live config");
         assert!(
-            live_config.contains("requires_openai_auth = true"),
-            "relay lane: a live login must be mirrored as true; got:\n{live_config}"
+            live_config.contains("requires_openai_auth = false"),
+            "relay lane: login on disk must not gate the takeover route; got:\n{live_config}"
         );
         assert!(live_config.contains(&format!(
             "experimental_bearer_token = \"{PROXY_TOKEN_PLACEHOLDER}\""
