@@ -311,10 +311,10 @@ pub async fn relay_check_groups_health(
     // 页面重挂/浅测刷新不会把实测出的死模型洗回"凭证正常"。
     if let (Some(account), Ok(map)) = (account.as_ref(), state.relay_health.read()) {
         for h in &mut out {
-            let Some((token, stored)) = map.get(&h.group) else {
+            let Some((owner, stored)) = map.get(&h.group) else {
                 continue;
             };
-            if token != &account.access_token {
+            if owner != &account.account_key() {
                 continue;
             }
             let Some(probes) = stored.probes.as_ref().filter(|p| !p.is_empty()) else {

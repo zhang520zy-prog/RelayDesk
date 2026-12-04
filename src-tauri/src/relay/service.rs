@@ -1006,15 +1006,12 @@ impl RelayService {
             }
         }
         // 深测结果进程内缓存：浅测 merge 回来，切页重挂不丢实测出的死模型。
-        // 按探测时的 access_token 归属——换账号后旧结果自动失效。
+        // 按 account_key 归属（access_token 会 refresh 轮换，不能用它）。
         let mut result = result;
         if result.probes.as_ref().is_some_and(|p| !p.is_empty()) {
             result.probed_at = Some(now_ts());
             if let Ok(mut map) = state.relay_health.write() {
-                map.insert(
-                    group.to_string(),
-                    (account.access_token.clone(), result.clone()),
-                );
+                map.insert(group.to_string(), (account.account_key(), result.clone()));
             }
         }
         Ok(result)

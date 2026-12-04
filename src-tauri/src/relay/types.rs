@@ -133,6 +133,15 @@ pub struct RelayAccount {
 }
 
 impl RelayAccount {
+    /// 稳定的账号身份键（base_url + user_id/username）——access_token 会随
+    /// refresh 轮换，不能用来归属进程内缓存（探测结果刷新后失配即丢）。
+    pub fn account_key(&self) -> String {
+        match self.user_id {
+            Some(id) => format!("{}#{id}", self.base_url),
+            None => format!("{}@{}", self.base_url, self.username),
+        }
+    }
+
     /// 面向前端的账号视图（不含令牌与密钥材料）
     pub fn to_info(&self) -> RelayAccountInfo {
         RelayAccountInfo {
