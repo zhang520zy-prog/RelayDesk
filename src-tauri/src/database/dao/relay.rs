@@ -6,7 +6,7 @@
 
 use crate::database::{lock_conn, to_json_string, Database};
 use crate::error::AppError;
-use crate::relay::{RelayAccount, RelayApplyApps};
+use crate::relay::RelayAccount;
 use rusqlite::{Connection, OptionalExtension};
 
 const RELAY_ACCOUNT_KEY: &str = "relay_account";
@@ -52,10 +52,6 @@ fn same_user(left: &RelayAccount, right: &RelayAccount) -> bool {
     }
 }
 
-fn same_session(left: &RelayAccount, right: &RelayAccount) -> bool {
-    same_user(left, right) && left.access_token == right.access_token
-}
-
 impl Database {
     /// 获取中转站账号
     pub fn get_relay_account(&self) -> Result<Option<RelayAccount>, AppError> {
@@ -91,83 +87,6 @@ impl Database {
         Ok(stored)
     }
 
-    /// Atomically mutate the account only if the exact credential session read
-    /// by the caller is still current. `None` means logout/relogin won the race.
-    pub fn update_relay_account_if_session<F>(
-        &self,
-        expected: &RelayAccount,
-        update: F,
-    ) -> Result<Option<RelayAccount>, AppError>
-    where
-        F: FnOnce(&mut RelayAccount),
-    {
-        let conn = lock_conn!(self.conn);
-        let Some(mut current) = read_relay_account(&conn)? else {
-            return Ok(None);
-        };
-        if !same_session(&current, expected) {
-            return Ok(None);
-        }
-        update(&mut current);
-        write_relay_account(&conn, &current)?;
-        Ok(Some(current))
-    }
-
-    /// Atomically update apply preferences on whichever account is current.
-    pub fn set_relay_apply_apps(&self, apps: RelayApplyApps) -> Result<RelayAccount, AppError> {
-        let conn = lock_conn!(self.conn);
-        let mut current = read_relay_account(&conn)?
-            .filter(|account| !account.access_token.is_empty())
-            .ok_or_else(|| AppError::Message("relay.not_logged_in".to_string()))?;
-        current.apply_apps = apps;
-        current.updated_at = chrono::Utc::now().timestamp_millis();
-        write_relay_account(&conn, &current)?;
-        Ok(current)
-    }
-
-    /// Atomically update one local group-to-target override.
-    pub fn set_relay_group_target(
-        &self,
-        group: &str,
-        target: Option<&str>,
-    ) -> Result<RelayAccount, AppError> {
-        let conn = lock_conn!(self.conn);
-        let mut current = read_relay_account(&conn)?
-            .filter(|account| !account.access_token.is_empty())
-            .ok_or_else(|| AppError::Message("relay.not_logged_in".to_string()))?;
-        match target {
-            Some(target) => {
-                current
-                    .group_targets
-                    .insert(group.to_string(), target.to_string());
-            }
-            None => {
-                current.group_targets.remove(group);
-            }
-        }
-        current.updated_at = chrono::Utc::now().timestamp_millis();
-        write_relay_account(&conn, &current)?;
-        Ok(current)
-    }
-
-    /// Clear only the credential session that observed an authentication
-    /// failure. A newer login for the same user is never removed.
-    pub fn clear_relay_account_if_session(
-        &self,
-        expected: &RelayAccount,
-    ) -> Result<bool, AppError> {
-        let conn = lock_conn!(self.conn);
-        let Some(current) = read_relay_account(&conn)? else {
-            return Ok(false);
-        };
-        if !same_session(&current, expected) {
-            return Ok(false);
-        }
-        conn.execute("DELETE FROM settings WHERE key = ?", [RELAY_ACCOUNT_KEY])
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(true)
-    }
-
     /// 清除中转站账号（退出登录）
     pub fn clear_relay_account(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
@@ -180,7 +99,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::relay::{RelayAppliedModel, RelayApplyApps, RelayGroupToken};
+    use crate::relay::{RelayApplyApps, RelayGroupToken};
     use std::collections::HashMap;
 
     fn account(access_token: &str) -> RelayAccount {
@@ -225,40 +144,9 @@ mod tests {
         assert!(!fresh.apply_apps.codex);
         assert!(fresh.group_tokens.contains_key("paid"));
 
-        let stale_write = db
-            .update_relay_account_if_session(&old, |current| current.quota = 999)
-            .unwrap();
-        assert!(stale_write.is_none());
         let stored = db.get_relay_account().unwrap().unwrap();
         assert!(stored.access_token.is_empty());
         assert_eq!(stored.quota, 10);
-        assert!(!db.clear_relay_account_if_session(&old).unwrap());
-        assert!(db
-            .get_relay_account()
-            .unwrap()
-            .unwrap()
-            .access_token
-            .is_empty());
-    }
-
-    #[test]
-    fn logout_between_read_and_write_cannot_resurrect_account() {
-        let db = Database::memory().unwrap();
-        let old = account("synthetic-session");
-        db.save_relay_account(&old).unwrap();
-        db.clear_relay_account().unwrap();
-
-        let stale_write = db
-            .update_relay_account_if_session(&old, |current| {
-                current.last_applied = Some(RelayAppliedModel {
-                    group: "paid".into(),
-                    model: "fixture-model".into(),
-                });
-            })
-            .unwrap();
-
-        assert!(stale_write.is_none());
-        assert!(db.get_relay_account().unwrap().is_none());
     }
 
     #[test]

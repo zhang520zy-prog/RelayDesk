@@ -325,9 +325,14 @@ pub async fn relay_check_groups_health(
             };
             h.probes = Some(probes.clone());
             h.probed_at = stored.probed_at;
-            if (h.status == "ok" || h.status == "noToken")
-                && (stored.status == "modelsDead" || stored.status == "partial")
-            {
+            // 深测结果覆盖浅测状态的两个方向：noToken→ok（无 key 分组实测
+            // 全过——临时令牌已端到端验证可用，徽标不该停在"未实测"）；
+            // ok/noToken→modelsDead/partial（实测出的死模型不被浅测洗白）。
+            let upgrade = matches!(
+                (h.status.as_str(), stored.status.as_str()),
+                ("ok" | "noToken", "modelsDead" | "partial") | ("noToken", "ok")
+            );
+            if upgrade {
                 h.status = stored.status.clone();
                 h.detail = stored.detail.clone();
             }

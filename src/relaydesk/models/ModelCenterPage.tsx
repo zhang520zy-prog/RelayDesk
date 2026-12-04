@@ -94,15 +94,20 @@ export function ModelCenterPage({
         .checkGroupsHealth()
         .then((list) => {
           if (cancelled) return;
-          // 后端已把进程内深测缓存 merge 进浅测结果（按 access_token 归属
-          // 过滤）——这里直接用返回即可，前端不再做第二层合并，避免旧账号
-          // 的 probes 污染同名分组。
-          setHealth(
-            Object.fromEntries(list.map((h) => [h.group, h])) as Record<
-              string,
-              RelayGroupHealth
-            >,
-          );
+          // 后端已把 settings 表持久化的深测结果 merge 进浅测返回
+          // （按 account_key 归属过滤）——前端不再做第二层合并，避免旧
+          // 账号的 probes 污染同名分组。
+          setHealth((prev) => {
+            const next = Object.fromEntries(
+              list.map((h) => [h.group, h]),
+            ) as Record<string, RelayGroupHealth>;
+            // checking 是纯前端态——深测进行中赶上轮询不能整表覆盖，
+            // 否则按钮恢复可点导致同分组并发深测。
+            for (const [g, old] of Object.entries(prev)) {
+              if (old?.status === "checking" && next[g]) next[g] = old;
+            }
+            return next;
+          });
         })
         .catch(() => {});
     run();

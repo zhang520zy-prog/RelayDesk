@@ -334,7 +334,6 @@ impl RelayService {
         active.group_targets = persisted.group_targets;
         active.group_tokens = persisted.group_tokens;
         active.last_applied = persisted.last_applied;
-        state.db.set_setting("relay_signed_out", "false")?;
         Self::set_session(state, Some(active.clone()))?;
         Ok(active.to_info())
     }
@@ -381,9 +380,15 @@ impl RelayService {
             current.updated_at = now_ts();
             current.clone()
         };
-        let _ = Self::persist_snapshot(state, &updated);
+        // 持久化失败必须留痕：内存已换新凭据而 vault/快照仍是旧代，
+        // 下次重启会重放死代被服务端撤销会话——无声失败不可排查。
+        if let Err(e) = Self::persist_snapshot(state, &updated) {
+            log::warn!("[Relay] 轮换凭据快照持久化失败: {e}");
+        }
         if updated.remembered {
-            let _ = Self::save_remembered(state, &updated);
+            if let Err(e) = Self::save_remembered(state, &updated) {
+                log::warn!("[Relay] 已保存登录凭据轮换失败: {e}");
+            }
         }
     }
 
@@ -408,9 +413,13 @@ impl RelayService {
             account.session_cookie = merged;
             account.clone()
         };
-        let _ = Self::persist_snapshot(state, &updated);
+        if let Err(e) = Self::persist_snapshot(state, &updated) {
+            log::warn!("[Relay] 会话 cookie 快照持久化失败: {e}");
+        }
         if updated.remembered {
-            let _ = Self::save_remembered(state, &updated);
+            if let Err(e) = Self::save_remembered(state, &updated) {
+                log::warn!("[Relay] 已保存登录 cookie 更新失败: {e}");
+            }
         }
     }
 
@@ -533,7 +542,6 @@ impl RelayService {
         account.group_tokens = persisted.group_tokens;
         account.last_applied = persisted.last_applied;
         account.updated_at = persisted.updated_at;
-        state.db.set_setting("relay_signed_out", "false")?;
         // 把 session cookie（及可能升级到的系统令牌）回写 vault——
         // 失败不阻塞本次恢复，下一次成功恢复还会再写。
         if remembered {
@@ -677,7 +685,6 @@ impl RelayService {
             .relay_auth_gate
             .try_lock()
             .map_err(|_| AppError::Message("relay.busy".into()))?;
-        state.db.set_setting("relay_signed_out", "true")?;
         // Sign out of this session; only forget_login removes remembered accounts.
         Self::set_session(state, None)?;
         state.db.clear_relay_account()?;
@@ -689,7 +696,6 @@ impl RelayService {
             .relay_auth_gate
             .try_lock()
             .map_err(|_| AppError::Message("relay.busy".into()))?;
-        state.db.set_setting("relay_signed_out", "true")?;
         if let Some(id) = saved_id {
             state
                 .relay_vault
@@ -961,6 +967,7 @@ impl RelayService {
 
             // 深测：逐模型真实补全请求（max_tokens=1，成本可忽略）。
             let url = chat_completions_url(&base_url);
+            let total = catalog.len();
             let mut set = tokio::task::JoinSet::new();
             for model in catalog {
                 let url = url.clone();
@@ -971,6 +978,8 @@ impl RelayService {
             }
             let mut probes = Vec::new();
             while let Some(joined) = set.join_next().await {
+                // JoinError（panic/取消）：模型不计入 probes——漏测的模型
+                // 既不是可用也不该算已测过，分母用 total 防误报全 ok。
                 if let Ok((model, outcome)) = joined {
                     probes.push(RelayModelProbe {
                         model,
@@ -981,18 +990,12 @@ impl RelayService {
             }
             probes.sort_by(|a, b| a.model.cmp(&b.model));
             let ok_count = probes.iter().filter(|p| p.ok).count();
-            let (status, detail) = if ok_count == probes.len() {
+            let (status, detail) = if ok_count == total {
                 ("ok", None)
             } else if ok_count == 0 {
-                (
-                    "modelsDead",
-                    Some(format!("0/{} 模型实测可用", probes.len())),
-                )
+                ("modelsDead", Some(format!("0/{total} 模型实测可用")))
             } else {
-                (
-                    "partial",
-                    Some(format!("{}/{} 模型实测可用", ok_count, probes.len())),
-                )
+                ("partial", Some(format!("{ok_count}/{total} 模型实测可用")))
             };
             health(status, detail, Some(probes.len()), Some(probes))
         }
@@ -1008,12 +1011,15 @@ impl RelayService {
         // 深测结果落 settings 表持久化：浅测 merge 回来，切页重挂乃至
         // 进程重启都不丢实测出的死模型。按 account_key 归属（换账号后旧
         // 结果自然失效）；access_token 轮换、user_id 填充时序均不影响。
+        // probed_at 是 Unix 秒（前端 *1000 转 Date）——now_ts() 是毫秒。
         let mut result = result;
         if result.probes.as_ref().is_some_and(|p| !p.is_empty()) {
-            result.probed_at = Some(now_ts());
+            result.probed_at = Some(now_ts() / 1000);
             let key = format!("relay_health.{}.{}", account.account_key(), group);
             if let Ok(json) = serde_json::to_string(&result) {
-                let _ = state.db.set_setting(&key, &json);
+                if let Err(e) = state.db.set_setting(&key, &json) {
+                    log::warn!("[Relay] 探测结果持久化失败 {group}: {e}");
+                }
             }
         }
         Ok(result)
@@ -1497,17 +1503,31 @@ async fn ensure_group_token(
     Ok(key)
 }
 
-/// 清掉超过 5 分钟的 `rd-probe-*` 残留令牌——正常路径用后已删，这里兜
-/// 住删除失败/进程被杀的漏网令牌；进行中的并发探测不受影响。
-async fn sweep_stale_probe_tokens(client: &RelayClient) {
+/// 判定是否为可清扫的过期探测残留：名称必须精确匹配本端命名格式
+/// `rd-probe-<hex>`（不误伤用户自命名令牌）；created_time 是 Unix 秒、
+/// 超过 5 分钟才算残留——进行中的并发探测绝不被清扫；created_time
+/// 解析不到（0）宁可漏删也不能误删。
+fn is_stale_probe_token(name: &str, created_time_secs: i64, now_secs: i64) -> bool {
     const MAX_AGE_SECS: i64 = 300;
+    let Some(suffix) = name.strip_prefix("rd-probe-") else {
+        return false;
+    };
+    if suffix.is_empty() || !suffix.chars().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    created_time_secs > 0 && created_time_secs < now_secs - MAX_AGE_SECS
+}
+
+/// 清掉过期的 `rd-probe-*` 残留令牌——正常路径用后已删，这里兜住删除
+/// 失败/进程被杀的漏网令牌。
+async fn sweep_stale_probe_tokens(client: &RelayClient) {
     let Ok(tokens) = client.list_tokens().await else {
         return;
     };
-    let cutoff = now_ts() - MAX_AGE_SECS;
+    let now_secs = now_ts() / 1000;
     for token in tokens
         .iter()
-        .filter(|t| t.name.starts_with("rd-probe-") && t.created_time < cutoff)
+        .filter(|t| is_stale_probe_token(&t.name, t.created_time, now_secs))
     {
         if let Err(e) = client.delete_token(token.id).await {
             log::warn!("[Relay] 残留探测令牌 {} 清除失败: {e}", token.id);
@@ -1523,33 +1543,50 @@ async fn create_probe_token(
     account: &RelayAccount,
     group: &str,
 ) -> Result<(i64, String), AppError> {
-    // 毫秒级命名：同秒并发的两次探测不能同名（否则 id 取 max 拿错令牌，
+    // 纳秒级命名：并发两次探测不能同名（否则 id 取 max 拿错令牌，
     // 先建的令牌必然残留、后建的会被别人删掉）。
     let name = format!(
         "rd-probe-{:x}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
+            .map(|d| d.as_nanos())
             .unwrap_or_default()
     );
     client
         .create_token(&name, group)
         .await
         .map_err(|error| authenticated_error(state, account, error))?;
-    let id = client
-        .list_tokens()
-        .await
-        .map_err(|error| authenticated_error(state, account, error))?
-        .into_iter()
-        .filter(|t| t.name == name && t.group == group)
-        .map(|t| t.id)
-        .max()
-        .ok_or_else(|| AppError::Message("创建探测令牌后未找到".into()))?;
-    let key = client
-        .get_token_key(id)
-        .await
-        .map_err(|error| authenticated_error(state, account, error))?;
-    Ok((id, key))
+    let resolved = async {
+        let id = client
+            .list_tokens()
+            .await
+            .map_err(|error| authenticated_error(state, account, error))?
+            .into_iter()
+            .filter(|t| t.name == name && t.group == group)
+            .map(|t| t.id)
+            .max()
+            .ok_or_else(|| AppError::Message("创建探测令牌后未找到".into()))?;
+        let key = client
+            .get_token_key(id)
+            .await
+            .map_err(|error| authenticated_error(state, account, error))?;
+        Ok::<(i64, String), AppError>((id, key))
+    }
+    .await;
+    let Err(error) = resolved else {
+        return resolved;
+    };
+    // 建成功但取 id/key 失败：unlimited_quota 令牌已在服务端存在，
+    // 尽力找回并删除防半成品泄漏；删不干净交给 sweep 兜底。
+    if let Ok(tokens) = client.list_tokens().await {
+        for t in tokens
+            .into_iter()
+            .filter(|t| t.name == name && t.group == group)
+        {
+            let _ = client.delete_token(t.id).await;
+        }
+    }
+    Err(error)
 }
 
 /// 由 relay base_url 推导 chat/completions 端点（base 已带 /v1 时不重复补）。
@@ -3639,6 +3676,42 @@ mod tests {
             None => std::env::remove_var("RELAYDESK_TEST_HOME"),
         }
         crate::settings::reload_settings().unwrap();
+    }
+
+    #[test]
+    fn stale_probe_token_requires_hex_name_and_age_over_five_minutes() {
+        // created_time/now 均为 Unix 秒——new-api 系 token 时间戳的既有语义。
+        let now = 1_800_000_000i64;
+        assert!(is_stale_probe_token("rd-probe-19ab", now - 301, now));
+        assert!(!is_stale_probe_token("rd-probe-19ab", now - 299, now));
+        // 刚建（进行中）的探测令牌绝不能被清扫
+        assert!(!is_stale_probe_token("rd-probe-19ab", now - 1, now));
+        // 用户自命名令牌即便带 rd-probe- 前缀且超龄，不是本端 hex 格式就不动
+        assert!(!is_stale_probe_token("rd-probe-my-key", 1, now));
+        assert!(!is_stale_probe_token("rd-probe-", 1, now));
+        // created_time 缺失（0）宁可漏删也不能误删
+        assert!(!is_stale_probe_token("rd-probe-19ab", 0, now));
+        // 非探测前缀不动
+        assert!(!is_stale_probe_token("relaydesk-prod", 1, now));
+    }
+
+    #[test]
+    fn account_key_prefers_username_and_ignores_user_id_fill_timing() {
+        let mut account = account_with_apps(RelayApplyApps::default());
+        // user_id None→Some（refresh 填充）不改变归属键
+        account.user_id = None;
+        let key_before_fill = account.account_key();
+        account.user_id = Some(7);
+        assert_eq!(account.account_key(), key_before_fill);
+        // 不同账号（不同 username）天然隔离
+        let mut other = account_with_apps(RelayApplyApps::default());
+        other.username = "someone-else".to_string();
+        assert_ne!(other.account_key(), key_before_fill);
+        // username 空时退 user_id，两者皆空退 base_url
+        account.username.clear();
+        assert_eq!(account.account_key(), "https://relay.invalid#7");
+        account.user_id = None;
+        assert_eq!(account.account_key(), "https://relay.invalid");
     }
 }
 
