@@ -190,7 +190,7 @@ impl RouteSignals {
             .flatten()
             .and_then(|v| v.parse::<i64>().ok())?;
         let age = chrono::Utc::now().timestamp() - at;
-        if age > RATIO_STALE_AFTER_SECS || age < -300 {
+        if !(-300..=RATIO_STALE_AFTER_SECS).contains(&age) {
             return None;
         }
         db.get_setting(&format!("relay_group_ratio:{group}"))
@@ -232,7 +232,7 @@ impl RouteSignals {
         cache
             .with_script_at(&app, provider_id, |result, fetched_at| {
                 let age = chrono::Utc::now().timestamp() - fetched_at;
-                if age > BALANCE_STALE_AFTER_SECS || age < -300 || !result.success {
+                if !(-300..=BALANCE_STALE_AFTER_SECS).contains(&age) || !result.success {
                     return SmartBand::HasMargin;
                 }
                 let remaining = result

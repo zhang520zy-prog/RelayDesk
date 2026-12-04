@@ -54,7 +54,7 @@ pub struct RouteRequest<'a> {
 
 /// §6.1 队列格：一条线路或一个分组（成员已按分组策略排好序）。
 enum RouteSlot {
-    Lane(Provider),
+    Lane(Box<Provider>),
     Pool(Vec<Provider>),
 }
 
@@ -67,7 +67,7 @@ impl RouteSlot {
     }
     fn into_providers(self) -> Vec<Provider> {
         match self {
-            RouteSlot::Lane(p) => vec![p],
+            RouteSlot::Lane(p) => vec![*p],
             RouteSlot::Pool(members) => members,
         }
     }
@@ -262,13 +262,14 @@ impl ProviderRouter {
     /// 返回按优先级排序的可用供应商列表：
     /// - 故障转移关闭时：仅返回当前供应商
     /// - 故障转移开启时：仅使用故障转移队列，按队列顺序依次尝试（P1 → P2 → ...）
+    ///
     /// `session_key`：sticky 策略使用的会话标识（由请求侧 extract_session_id 得到），
-    /// 其他策略可传 None。
+    ///   其他策略可传 None。
     /// `request_model`：请求体/URI 中的模型名，供路由分组的模型过滤；
-    /// 无模型名的请求（模型列表等端点）传 None，分组不做过滤。
+    ///   无模型名的请求（模型列表等端点）传 None，分组不做过滤。
     /// 特殊语义：`rd/<分组名>` 别名直通——请求模型名即路由目标，直接展开
-    /// 该分组成员，跳过队列顺序与当前供应商（模型名=路由，客户端选模型
-    /// 即选分组，不再需要先「应用」某条线路）。
+    ///   该分组成员，跳过队列顺序与当前供应商（模型名=路由，客户端选模型
+    ///   即选分组，不再需要先「应用」某条线路）。
     pub async fn select_providers(
         &self,
         app_type: &str,
@@ -478,7 +479,9 @@ impl ProviderRouter {
             // derived failover state; retrying would reuse its inbound token
             // for another card.
             total_providers = 1;
-            slots.push(RouteSlot::Lane(current_provider.expect("checked above")));
+            slots.push(RouteSlot::Lane(Box::new(
+                current_provider.expect("checked above"),
+            )));
         } else if taken_over && !failover_paused {
             // R2（对齐 magpie GroupFor）：已接管+未暂停时，裸模型名先找用户
             // 分组（成员指定模型归一命中，或未指定且线路目录提供），命中即
@@ -602,7 +605,7 @@ impl ProviderRouter {
                     let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
 
                     if breaker.is_available().await {
-                        slots.push(RouteSlot::Lane(provider));
+                        slots.push(RouteSlot::Lane(Box::new(provider)));
                     } else {
                         circuit_open_count += 1;
                         excluded.push(format!("{}（熔断中）", provider.name));
@@ -657,7 +660,7 @@ impl ProviderRouter {
                             }
                         } else if provider_supports_failover(app_type, &provider) {
                             total_providers += 1;
-                            slots.push(RouteSlot::Lane(provider));
+                            slots.push(RouteSlot::Lane(Box::new(provider)));
                             single_routed = true;
                         }
                     }
@@ -985,7 +988,7 @@ impl ProviderRouter {
             }
         } else {
             *total_providers = 1;
-            slots.push(RouteSlot::Lane(current.clone()));
+            slots.push(RouteSlot::Lane(Box::new(current.clone())));
         }
     }
 
@@ -1439,7 +1442,7 @@ impl ProviderRouter {
     }
 
     /// rotate 策略：每次请求整体左移一位，轮转首选。
-    async fn apply_rotate(&self, app_type: &str, providers: &mut Vec<Provider>) {
+    async fn apply_rotate(&self, app_type: &str, providers: &mut [Provider]) {
         if providers.len() < 2 {
             return;
         }

@@ -4282,11 +4282,6 @@ fn map_reqwest_send_error(error: reqwest::Error) -> ProxyError {
             kind,
             message: format!("上游连接失败: {}", error.without_url()),
         }
-    } else if error.is_request() {
-        ProxyError::ForwardFailed {
-            kind: TransportKind::Send,
-            message: format!("上游请求发送失败: {}", error.without_url()),
-        }
     } else {
         ProxyError::ForwardFailed {
             kind: TransportKind::Send,
