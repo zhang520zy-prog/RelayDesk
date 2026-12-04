@@ -28,6 +28,21 @@ pub fn ensure_test_home() -> &'static Path {
     .as_path()
 }
 
+/// Windows 上前一个测试的 tokio runtime/SQLite 句柄释放有毫秒级竞态，
+/// 立即删目录会 os error 32——短重试兜住释放窗口；macOS/Linux 的
+/// unlink 语义本就无此问题，重试只在失败路径有成本。
+fn remove_dir_all_retry(path: &Path) -> std::io::Result<()> {
+    const ATTEMPTS: usize = 40;
+    for attempt in 1..=ATTEMPTS {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt == ATTEMPTS => return Err(e),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+    unreachable!()
+}
+
 /// 清理测试目录中生成的配置文件与缓存。
 pub fn reset_test_fs() {
     let home = ensure_test_home();
@@ -43,7 +58,7 @@ pub fn reset_test_fs() {
     ] {
         let path = home.join(sub);
         if path.exists() {
-            if let Err(err) = std::fs::remove_dir_all(&path) {
+            if let Err(err) = remove_dir_all_retry(&path) {
                 eprintln!("failed to clean {}: {}", path.display(), err);
             }
         }
