@@ -1005,13 +1005,15 @@ impl RelayService {
                 log::warn!("[Relay] 探测令牌 {id} 用后删除失败: {e}");
             }
         }
-        // 深测结果进程内缓存：浅测 merge 回来，切页重挂不丢实测出的死模型。
-        // 按 account_key 归属（access_token 会 refresh 轮换，不能用它）。
+        // 深测结果落 settings 表持久化：浅测 merge 回来，切页重挂乃至
+        // 进程重启都不丢实测出的死模型。按 account_key 归属（换账号后旧
+        // 结果自然失效）；access_token 轮换、user_id 填充时序均不影响。
         let mut result = result;
         if result.probes.as_ref().is_some_and(|p| !p.is_empty()) {
             result.probed_at = Some(now_ts());
-            if let Ok(mut map) = state.relay_health.write() {
-                map.insert(group.to_string(), (account.account_key(), result.clone()));
+            let key = format!("relay_health.{}.{}", account.account_key(), group);
+            if let Ok(json) = serde_json::to_string(&result) {
+                let _ = state.db.set_setting(&key, &json);
             }
         }
         Ok(result)

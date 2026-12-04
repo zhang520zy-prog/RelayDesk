@@ -307,16 +307,19 @@ pub async fn relay_check_groups_health(
             out.push(health);
         }
     }
-    // 深测结果比浅测更可信——把进程内缓存的逐模型实测 merge 回来，
-    // 页面重挂/浅测刷新不会把实测出的死模型洗回"凭证正常"。
-    if let (Some(account), Ok(map)) = (account.as_ref(), state.relay_health.read()) {
+    // 深测结果比浅测更可信——把 settings 表持久化的逐模型实测 merge 回来，
+    // 页面重挂/浅测刷新/进程重启都不会把实测出的死模型洗回"凭证正常"。
+    if let Some(account) = account.as_ref() {
+        let owner = account.account_key();
         for h in &mut out {
-            let Some((owner, stored)) = map.get(&h.group) else {
-                continue;
-            };
-            if owner != &account.account_key() {
-                continue;
-            }
+            let key = format!("relay_health.{owner}.{}", h.group);
+            let stored: Option<RelayGroupHealth> = state
+                .db
+                .get_setting(&key)
+                .ok()
+                .flatten()
+                .and_then(|json| serde_json::from_str(&json).ok());
+            let Some(stored) = stored else { continue };
             let Some(probes) = stored.probes.as_ref().filter(|p| !p.is_empty()) else {
                 continue;
             };

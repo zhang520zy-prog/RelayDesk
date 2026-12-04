@@ -133,12 +133,16 @@ pub struct RelayAccount {
 }
 
 impl RelayAccount {
-    /// 稳定的账号身份键（base_url + user_id/username）——access_token 会随
-    /// refresh 轮换，不能用来归属进程内缓存（探测结果刷新后失配即丢）。
+    /// 稳定的账号身份键——access_token 会随 refresh 轮换、user_id 存在
+    /// None→Some 的填充时序，都不能用来归属探测缓存；username 是唯一
+    /// 全程不变的账号身份。
     pub fn account_key(&self) -> String {
-        match self.user_id {
-            Some(id) => format!("{}#{id}", self.base_url),
-            None => format!("{}@{}", self.base_url, self.username),
+        if !self.username.is_empty() {
+            format!("{}@{}", self.base_url, self.username)
+        } else if let Some(id) = self.user_id {
+            format!("{}#{id}", self.base_url)
+        } else {
+            self.base_url.clone()
         }
     }
 
@@ -249,7 +253,7 @@ pub struct RelayModelInfo {
 }
 
 /// 分組線路健康檢查結果（模型中心每條線路實時狀態）
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayGroupHealth {
     pub group: String,
@@ -270,7 +274,7 @@ pub struct RelayGroupHealth {
 }
 
 /// 單個模型的實測結果（一次真實補全請求）
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayModelProbe {
     pub model: String,
