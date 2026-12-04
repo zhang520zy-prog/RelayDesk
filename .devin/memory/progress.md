@@ -997,3 +997,11 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - tag v3.25.0 已从 5e39c4f0 移到 0b2d0653 并 force-push 两端（release 未发布过，移 tag 无影响）。新 run 47322712049 五平台全部拿到 runner，in_progress。
 - 验证：ls-remote 两端三引用一致；CI 47322702430 在 0b2d0653 上 in_progress（前次 windows flake 由 7c01c127 修）。
 - 待办：等 run 47322712049 完成 → 核对 release 产物 5 平台 + latest.json；CI 转绿确认。
+
+## 2026-12-04 19:40 — 更新双通道+主动横幅（c32ccfa7）
+- 已确认事实：tauri-plugin-updater 2.10.0 源码逐端点 for 循环，网络错误/非2xx/JSON 解析失败皆 fallback 下一端点；gitee 不支持 releases/latest/download 直链（302 到 archive 再 404），但 raw/<branch>/<file> 直链 200 text/plain 可用；gitee API 对不存在 release 返 200+null（非 404）。
+- 决策：feed 走 update-feed orphan 分支 raw 直链（稳定 URL 烘焙进二进制）；端点顺序 gitee 在前（国内主力）；mirror job 随发布全量镜像资产并重写 latest.json 资产 URL；beta 构建不屏蔽横幅而是加"切换正式版"知情提示（否则 beta 无法验收功能）。
+- 事故：git checkout --orphan + git rm -rf . 冲掉未提交修改（settings.rs/conf/App 挂载/locale/env 端点），已全部重做；教训——orphan 操作前先提交。
+- 已做：GITEE_TOKEN 写入 GitHub repo secrets（PyNaCl 加密）；update-feed 分支已建并含 v3.25.0 清单（暂指 github 资产）；手动镜像 v3.25.0 到 gitee 进行中（/tmp/gitee-mirror，端到端验证 workflow 逻辑）。
+- 验证：vitest 255/255（localeKeys 防漏键测试帮我抓到丢失事故）、typecheck 净、cargo check/fmt/clippy 净。
+- 待办：beta 构建完成装机；镜像上传完成后核对 feed 资产 URL 全部指向 gitee；下轮发布（v3.26.0）首次实战 mirror-gitee job。
