@@ -955,3 +955,13 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - RelayAccount::account_key()（base_url+user_id/username）跨
   refresh 穩定，換帳號仍自然失效
 - 已裝 beta 802b87b3（15:16）
+
+## 2025-12-04 接管登錄門修復（4efa36f4）
+
+- Codex 卡登錄屏根因：requires_openai_auth 跟隨磁盤登錄態蓋
+  true——auth.json 有材料但會話已死（refresh 被撤），探測失敗
+  鎖登錄屏；磁盤無法區分活/死會話
+- 中繼線路接管期恆蓋 false：請求全走 PROXY_MANAGED bearer，
+  OpenAI 登錄非必需；auth.json 原樣保留供退出恢復
+- 已手工把 live config.toml 兩表 flag 翻 false（即時生效）
+- 已裝 beta 4efa36f4（15:44）
