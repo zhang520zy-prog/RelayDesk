@@ -945,5 +945,9 @@
   "apiKeyRevokeTitle": "删除 Key「{{name}}」？",
   "durationMissing": "上游没有返回耗时",
   "avgLatencyHeader": "平均耗时",
-  "viewAccount": "账户与设置"
+  "viewAccount": "账户与设置",
+  "updateSkipVersion": "跳过此版本",
+  "updateLater": "稍后提醒",
+  "updateDownloadPercent": "下载中 {{percent}}%",
+  "updateBetaChannelHint": "安装后将切换为正式版"
 }

@@ -247,7 +247,7 @@ jobs:
           # 而公证由单独的 Notarize 步骤负责。
           APPLE_SIGNING_IDENTITY: ${{ env.APPLE_SIGNING_IDENTITY || '-' }}
           # 热更新端点：latest 别名永远解析到最新正式 release，不随 tag 删除失效
-          RELAYDESK_UPDATE_ENDPOINT: https://github.com/zhang520zy-prog/RelayDesk/releases/latest/download/latest.json
+          RELAYDESK_UPDATE_ENDPOINT: "https://gitee.com/zhang520zy/relay-desk-warehouse/raw/update-feed/latest.json,https://github.com/zhang520zy-prog/RelayDesk/releases/latest/download/latest.json"
         run: |
           set -euo pipefail
           max_attempts=3
@@ -273,7 +273,7 @@ jobs:
         shell: pwsh
         env:
           WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
-          RELAYDESK_UPDATE_ENDPOINT: https://github.com/zhang520zy-prog/RelayDesk/releases/latest/download/latest.json
+          RELAYDESK_UPDATE_ENDPOINT: "https://gitee.com/zhang520zy/relay-desk-warehouse/raw/update-feed/latest.json,https://github.com/zhang520zy-prog/RelayDesk/releases/latest/download/latest.json"
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
@@ -286,7 +286,7 @@ jobs:
       - name: Build Tauri App (Linux)
         if: runner.os == 'Linux'
         env:
-          RELAYDESK_UPDATE_ENDPOINT: https://github.com/zhang520zy-prog/RelayDesk/releases/latest/download/latest.json
+          RELAYDESK_UPDATE_ENDPOINT: "https://gitee.com/zhang520zy/relay-desk-warehouse/raw/update-feed/latest.json,https://github.com/zhang520zy-prog/RelayDesk/releases/latest/download/latest.json"
         run: pnpm tauri build --bundles appimage,deb,rpm
 
       - name: Prepare macOS Assets
@@ -868,3 +868,186 @@ jobs:
           fi
           jq -e '.platforms | length > 0' /tmp/latest.json > /dev/null
           echo "updater endpoint verified: $URL"
+
+  mirror-gitee:
+    name: Mirror release to Gitee
+    runs-on: ubuntu-22.04
+    needs: publish-release
+    steps:
+      - name: Checkout for tag push
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download built release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-assets-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Push tag to gitee
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "::error::GITEE_TOKEN 未配置——无法镜像到 gitee"
+            exit 1
+          fi
+          git remote add gitee "https://${GITEE_TOKEN}@gitee.com/zhang520zy/relay-desk-warehouse.git" 2>/dev/null || \
+            git remote set-url gitee "https://${GITEE_TOKEN}@gitee.com/zhang520zy/relay-desk-warehouse.git"
+          git push gitee "${GITHUB_REF_NAME}" 2>&1 | grep -v "$GITEE_TOKEN" || true
+          # 顺带同步 main——gitee 目前依赖人工推送，随发布自动对齐
+          git push gitee "refs/heads/main:refs/heads/main" 2>&1 | grep -v "$GITEE_TOKEN" || true
+          echo "tag pushed to gitee"
+
+      - name: Create or reuse gitee release
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          API="https://gitee.com/api/v5/repos/zhang520zy/relay-desk-warehouse"
+          TAG="${GITHUB_REF_NAME}"
+          existing=$(curl -sS "$API/releases/tags/$TAG" | jq -r '.id // empty' 2>/dev/null || true)
+          if [ -n "$existing" ]; then
+            echo "gitee release 已存在: id=$existing（重跑场景复用）"
+            echo "release_id=$existing" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          body=$(jq -n \
+            --arg token "$GITEE_TOKEN" \
+            --arg tag "$TAG" \
+            --arg name "RelayDesk $TAG" \
+            --arg body "RelayDesk $TAG（镜像自 GitHub Release，内容一致）" \
+            '{access_token:$token, tag_name:$tag, name:$name, body:$body, target_commitish:"main"}')
+          resp=$(curl -sS -X POST -H 'Content-Type: application/json' -d "$body" "$API/releases")
+          rid=$(echo "$resp" | jq -r '.id // empty')
+          if [ -z "$rid" ]; then
+            echo "::error::创建 gitee release 失败: $(echo "$resp" | head -c 400)"
+            exit 1
+          fi
+          echo "release_id=$rid" >> "$GITHUB_ENV"
+          echo "gitee release created: id=$rid"
+
+      - name: Upload assets to gitee release
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          API="https://gitee.com/api/v5/repos/zhang520zy/relay-desk-warehouse"
+          echo '{}' > gitee-urls.json
+          shopt -s nullglob
+          for f in release-assets/*; do
+            fname=$(basename "$f")
+            # 跳过清单本身——feed 走 update-feed 分支，不作为 release 资产
+            [ "$fname" = "latest.json" ] && continue
+            echo "上传 $fname ($(du -h "$f" | cut -f1))"
+            resp=$(curl -sS -X POST \
+              -F "access_token=$GITEE_TOKEN" \
+              -F "file=@$f" \
+              "$API/releases/${release_id}/attach_files" || echo '{"error":"curl failed"}')
+            url=$(echo "$resp" | jq -r '.browser_download_url // empty' 2>/dev/null || true)
+            if [ -z "$url" ]; then
+              # 重跑场景：文件已存在时 gitee 可能报错——从 release 资产列表按名找回
+              url=$(curl -sS "$API/releases/${release_id}?access_token=$GITEE_TOKEN" \
+                | jq -r --arg n "$fname" '.assets[]? | select(.name==$n) | .browser_download_url' 2>/dev/null | head -1)
+            fi
+            if [ -z "$url" ]; then
+              echo "::error::$fname 上传失败且无法找回: $(echo "$resp" | head -c 300)"
+              exit 1
+            fi
+            jq --arg k "$fname" --arg v "$url" '. + {($k): $v}' gitee-urls.json > gitee-urls.tmp && mv gitee-urls.tmp gitee-urls.json
+          done
+          echo "=== gitee asset urls ===" && cat gitee-urls.json
+
+      - name: Rewrite latest.json with gitee asset urls
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 以 github 清单为底，按文件名替换为 gitee 下载地址；缺文件的条目直接删除——
+          # 宁可该平台回退 github 端点，也不指到死链。
+          jq -c '.platforms | to_entries[]' release-assets/latest.json | while read -r entry; do
+            key=$(echo "$entry" | jq -r '.key')
+            url=$(echo "$entry" | jq -r '.value.url')
+            fname=$(basename "$url")
+            gurl=$(jq -r --arg n "$fname" '.[$n] // empty' gitee-urls.json)
+            echo "$key|$fname|$gurl"
+          done > platform-map.txt
+          cat platform-map.txt
+          cp release-assets/latest.json gitee-latest.json
+          while IFS='|' read -r key fname gurl; do
+            if [ -n "$gurl" ]; then
+              jq --arg k "$key" --arg u "$gurl" '.platforms[$k].url = $u' gitee-latest.json > tmp.json && mv tmp.json gitee-latest.json
+            else
+              echo "::warning::$key ($fname) 无 gitee 资产——从 gitee 清单剔除该平台"
+              jq --arg k "$key" 'del(.platforms[$k])' gitee-latest.json > tmp.json && mv tmp.json gitee-latest.json
+            fi
+          done < platform-map.txt
+          jq -e '.platforms | length > 0' gitee-latest.json > /dev/null || {
+            echo "::error::gitee 清单 platforms 为空"
+            exit 1
+          }
+          echo "=== gitee latest.json ===" && cat gitee-latest.json
+
+      - name: Publish feed to update-feed branch
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          API="https://gitee.com/api/v5/repos/zhang520zy/relay-desk-warehouse"
+          content=$(base64 -w0 gitee-latest.json)
+          sha=$(curl -sS "$API/contents/latest.json?access_token=$GITEE_TOKEN&ref=update-feed" | jq -r '.sha // empty')
+          if [ -n "$sha" ]; then
+            payload=$(jq -n --arg token "$GITEE_TOKEN" --arg c "$content" --arg sha "$sha" --arg msg "feed: ${GITHUB_REF_NAME}" \
+              '{access_token:$token, content:$c, sha:$sha, message:$msg, branch:"update-feed"}')
+            resp=$(curl -sS -X PUT -H 'Content-Type: application/json' -d "$payload" "$API/contents/latest.json")
+          else
+            payload=$(jq -n --arg token "$GITEE_TOKEN" --arg c "$content" --arg msg "feed: ${GITHUB_REF_NAME}" \
+              '{access_token:$token, content:$c, message:$msg, branch:"update-feed"}')
+            resp=$(curl -sS -X POST -H 'Content-Type: application/json' -d "$payload" "$API/contents/latest.json")
+          fi
+          echo "$resp" | jq -e '.content.sha // .commit.sha' > /dev/null || {
+            echo "::error::feed 写入失败: $(echo "$resp" | head -c 400)"
+            exit 1
+          }
+          echo "feed updated"
+
+      - name: Verify gitee feed serves new version
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://gitee.com/zhang520zy/relay-desk-warehouse/raw/update-feed/latest.json"
+          VERSION="${GITHUB_REF_NAME#v}"
+          for i in $(seq 1 12); do
+            got=$(curl -fsSL "$URL" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)
+            [ "$got" = "$VERSION" ] && break
+            echo "attempt $i: feed 版本 '$got' ≠ '$VERSION'——等待 CDN 刷新"
+            sleep 10
+          done
+          if [ "$got" != "$VERSION" ]; then
+            echo "::error::gitee feed 未更新到 $VERSION（当前 '$got'）"
+            exit 1
+          fi
+          echo "gitee feed verified: $URL → $VERSION"
+
+      - name: Prune old gitee releases
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          API="https://gitee.com/api/v5/repos/zhang520zy/relay-desk-warehouse"
+          current="${GITHUB_REF_NAME}"
+          # gitee 免费仓库容量有限，附件随版本累积——与 github 同策略：只留当前 release。
+          curl -sS "$API/releases?access_token=$GITEE_TOKEN&per_page=100" \
+            | jq -r '.[] | [.id, .tag_name] | @tsv' 2>/dev/null | while read -r rid tag; do
+            if [ "$tag" != "$current" ]; then
+              echo "删除旧 gitee release: $tag (id=$rid)"
+              curl -sS -X DELETE "$API/releases/$rid?access_token=$GITEE_TOKEN" > /dev/null || true
+            fi
+          done

@@ -945,5 +945,9 @@
   "apiKeyRevokeTitle": "Delete key \"{{name}}\"?",
   "durationMissing": "Upstream did not report duration",
   "avgLatencyHeader": "Avg latency",
-  "viewAccount": "Account & settings"
+  "viewAccount": "Account & settings",
+  "updateSkipVersion": "Skip this version",
+  "updateLater": "Later",
+  "updateDownloadPercent": "Downloading {{percent}}%",
+  "updateBetaChannelHint": "installing switches to the stable build"
 }

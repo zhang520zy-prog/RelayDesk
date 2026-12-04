@@ -15,6 +15,7 @@ import {
   markAccountSeen,
 } from "./onboarding/OnboardingChecklist";
 import { OnboardingWizard } from "./onboarding/OnboardingWizard";
+import { UpdateBanner } from "./update/UpdateBanner";
 import { LoginPage } from "./auth/LoginPage";
 import { ApplyProgressDialog } from "./models/ApplyProgressDialog";
 import { useRelaySession } from "./state/useRelaySession";
@@ -301,6 +302,7 @@ export default function RelayDeskApp() {
         }
         logout={() => void session.logout()}
       >
+        <UpdateBanner />
         {showEnvironmentIntro && (
           <div className="rd-environment-onboarding">
             <span>{t("environmentOnboarding")}</span>

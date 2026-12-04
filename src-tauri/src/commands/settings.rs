@@ -197,11 +197,21 @@ const UPDATE_ENDPOINT: Option<&str> = option_env!("RELAYDESK_UPDATE_ENDPOINT");
 fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app.updater_builder();
     if let Some(endpoint) = UPDATE_ENDPOINT {
-        let url = endpoint
-            .parse()
+        // 逗号分隔的多端点：updater 按顺序逐个尝试，首个可用清单胜出。
+        // 发布构建烘焙 "gitee 镜像,github 主站"——国内用户命中 gitee，
+        // 镜像缺失/不可达时自动落回 github。
+        let urls = endpoint
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse())
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "update.endpoint_invalid".to_string())?;
+        if urls.is_empty() {
+            return Err("update.endpoint_invalid".to_string());
+        }
         builder = builder
-            .endpoints(vec![url])
+            .endpoints(urls)
             .map_err(|_| "update.endpoint_invalid".to_string())?;
     }
     // updater 插件用自己的 HTTP 客户端，不走 GlobalProxy——主动注入当前生效的代理，

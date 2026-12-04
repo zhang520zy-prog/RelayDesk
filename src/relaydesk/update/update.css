@@ -1,0 +1,37 @@
+.rd-update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--rd-accent-line, var(--rd-line));
+  background: var(--rd-soft);
+  border-radius: 10px;
+  margin-bottom: 16px;
+  font-size: var(--rd-font-caption);
+}
+.rd-update-banner-text {
+  flex: 1;
+  min-width: 180px;
+}
+.rd-update-banner-progress {
+  font-variant-numeric: tabular-nums;
+  color: var(--rd-muted, inherit);
+}
+.rd-update-banner-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.rd-update-banner-close:hover {
+  opacity: 1;
+  background: var(--rd-line);
+}
