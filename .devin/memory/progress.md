@@ -947,3 +947,11 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 重點複查：啟動 restore→takeover 為順序執行無競態；clippy 無
   dead_code；無調試殘留（println!/eprintln! 全在測試/live 腳本）
 - 已裝 beta 03a7c976（01:52），~/Applications 唯一副本
+
+## 2025-12-04 探測緩存歸屬修復（802b87b3）
+
+- 探測結果約 1h 消失根因：relay_health 按 access_token 歸屬——
+  JWT 定期 refresh 後 token 換新，merge 失配全跳過
+- RelayAccount::account_key()（base_url+user_id/username）跨
+  refresh 穩定，換帳號仍自然失效
+- 已裝 beta 802b87b3（15:16）
