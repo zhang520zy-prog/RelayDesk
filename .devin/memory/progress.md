@@ -974,3 +974,19 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 修法：深测结果落 settings 表（relay_health.<owner>.<group>），
   重启不丢；account_key 改 username 优先（唯一全程不变的身份）
 - AppState.relay_health 内存缓存字段已删（DB 即单一真相源）
+
+## 2025-12-04 上線前雙智能體交叉審計（b999b339）
+
+- 測試代理：lib 3201/集成 132/vitest 255/clippy 12 基線全綠；
+  強查登錄態/apply 鏈路/分組狀態主幹正確
+- 審核代理：逐 diff 審 10 個提交
+- 雙方共同抓到 2 個確定性 bug（已修）：
+  1. sweep_stale_probe_tokens 秒/毫秒雙錯→恒真→並發深測互刪令牌→
+     假 modelsDead 持久化。抽出 is_stale_probe_token 謂詞+單測
+  2. probed_at 寫毫秒前端按秒解析→tooltip 垃圾時間
+- 其餘修：create_probe_token 半成品泄漏+納秒命名、JoinSet 分母改
+  total 防漏測誤報、merge 補 noToken→ok、前端輪詢保留 checking、
+  refresh 持久化失敗改 warn、死代碼（relay_signed_out + 4 死 DAO）
+- 新增 2 個單測（sweep 謂詞 + account_key 填充時序）覆蓋原零測試區
+- 殘留（可接受）：settings 孤兒行無 GC、ensure_group_lane 無閘、
+  forget_login(None) 復活路徑、username 空填充時序邊緣
