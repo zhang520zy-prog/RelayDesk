@@ -990,3 +990,10 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 新增 2 個單測（sweep 謂詞 + account_key 填充時序）覆蓋原零測試區
 - 殘留（可接受）：settings 孤兒行無 GC、ensure_group_lane 無閘、
   forget_login(None) 復活路徑、username 空填充時序邊緣
+
+## 2026-12-04 11:15 — v3.25.0 发布：macos-14 退役根因已修
+- 根因：release.yml 用 `macos-14`，GitHub 于 2026-11-02 退役该 runner（两来源：changelog 2026-10-01 + runner-images #13518），job 排队秒取消、无日志、runner_name 空。
+- 修法：`macos-14`→`macos-15`（release.yml L29 唯一引用；ci.yml/test-build 已是 macos-latest）。提交 `0b2d0653`。
+- tag v3.25.0 已从 5e39c4f0 移到 0b2d0653 并 force-push 两端（release 未发布过，移 tag 无影响）。新 run 47322712049 五平台全部拿到 runner，in_progress。
+- 验证：ls-remote 两端三引用一致；CI 47322702430 在 0b2d0653 上 in_progress（前次 windows flake 由 7c01c127 修）。
+- 待办：等 run 47322712049 完成 → 核对 release 产物 5 平台 + latest.json；CI 转绿确认。
