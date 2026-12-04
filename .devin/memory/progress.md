@@ -965,3 +965,12 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   OpenAI 登錄非必需；auth.json 原樣保留供退出恢復
 - 已手工把 live config.toml 兩表 flag 翻 false（即時生效）
 - 已裝 beta 4efa36f4（15:44）
+
+## 2025-12-04 探测结果持久化（7ca07b43）
+
+- 用户反馈"约一小时后探测信息消失"：两轮根因
+  1. access_token 15min 轮换→归属键失配（802b87b3 已修）
+  2. user_id None→Some 填充时序→仍有失配路径 + 进程重启清内存缓存
+- 修法：深测结果落 settings 表（relay_health.<owner>.<group>），
+  重启不丢；account_key 改 username 优先（唯一全程不变的身份）
+- AppState.relay_health 内存缓存字段已删（DB 即单一真相源）
