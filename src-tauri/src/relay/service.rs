@@ -1038,40 +1038,84 @@ impl RelayService {
     /// 为第三方应用（CherryStudio、WorkBuddy 等只需 base_url + key 的客户端）
     /// 创建绑定分组的令牌，创建后立即取回完整 key 一次性展示。
     /// 与 ensure_group_token 不同：名字由用户自定义、可多把、不写入 group_tokens 缓存。
+    /// 用户面创建令牌：对齐中转站网页版创建窗口（过期/限额/批量/模型限制）。
+    /// 批量创建逐个循环（上游一次调用只建一把），count>1 时名称自动追加
+    /// 纳秒 hex 后缀防重名——与探测令牌同一命名手法。
     pub async fn create_api_token(
         state: &AppState,
-        name: &str,
-        group: &str,
-    ) -> Result<RelayCreatedToken, AppError> {
+        options: crate::relay::RelayTokenCreateOptions,
+    ) -> Result<Vec<RelayCreatedToken>, AppError> {
         let account = require_account(state)?;
-        let name = name.trim();
+        let name = options.name.trim();
         if name.is_empty() || name.chars().count() > 64 {
             return Err(AppError::Message("relay.token_name_invalid".into()));
         }
+        let group = options.group.trim().to_string();
+        if group.is_empty() {
+            return Err(AppError::Message("relay.token_group_invalid".into()));
+        }
+        let count = options.count.unwrap_or(1).clamp(1, 20);
+        let expired_time = options.expired_time.unwrap_or(-1);
+        let unlimited = options.unlimited_quota.unwrap_or(true);
+        if !unlimited && options.remain_quota.unwrap_or(0) <= 0 {
+            return Err(AppError::Message("relay.token_quota_invalid".into()));
+        }
+        if expired_time != -1 && expired_time <= now_ts() / 1000 {
+            return Err(AppError::Message("relay.token_expiry_invalid".into()));
+        }
+        let model_limits_enabled = options.model_limits_enabled.unwrap_or(false);
         let client = RelayClient::for_account(&account);
-        client
-            .create_token(name, group)
-            .await
-            .map_err(|error| authenticated_error(state, &account, error))?;
-        let token_id = client
-            .list_tokens()
-            .await
-            .map_err(|error| authenticated_error(state, &account, error))?
-            .into_iter()
-            .filter(|t| t.name == name && t.group == group)
-            .max_by_key(|t| t.created_time)
-            .map(|t| t.id)
-            .ok_or_else(|| AppError::Message(format!("创建令牌 {name} 后未找到")))?;
-        let key = client
-            .get_token_key(token_id)
-            .await
-            .map_err(|error| authenticated_error(state, &account, error))?;
-        Ok(RelayCreatedToken {
-            id: token_id,
-            name: name.to_string(),
-            group: group.to_string(),
-            key,
-        })
+        let mut created = Vec::new();
+        let mut collected_ids = std::collections::HashSet::new();
+        for i in 0..count {
+            let final_name = if count > 1 {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default();
+                format!("{name}-{:x}", nanos.wrapping_add(i as u128))
+            } else {
+                name.to_string()
+            };
+            let payload = serde_json::json!({
+                "name": final_name,
+                "expired_time": expired_time,
+                "unlimited_quota": unlimited,
+                "remain_quota": if unlimited { 0 } else { options.remain_quota.unwrap_or(0) },
+                "model_limits_enabled": model_limits_enabled,
+                // 上游 new-api 的 ModelLimits 是逗号分隔 string（不是数组）——发数组会被拒
+                "model_limits": if model_limits_enabled { options.model_limits.join(",") } else { String::new() },
+                "group": group,
+            });
+            client
+                .create_token(payload)
+                .await
+                .map_err(|error| authenticated_error(state, &account, error))?;
+            // 创建响应不含 id：按 名称+分组 找回，排除已收集的 id——
+            // 批量同秒创建时 created_time 并列也能分辨。
+            let token_id = client
+                .list_tokens()
+                .await
+                .map_err(|error| authenticated_error(state, &account, error))?
+                .into_iter()
+                .filter(|t| t.name == final_name && t.group == group)
+                .filter(|t| !collected_ids.contains(&t.id))
+                .max_by_key(|t| t.created_time)
+                .map(|t| t.id)
+                .ok_or_else(|| AppError::Message(format!("创建令牌 {final_name} 后未找到")))?;
+            collected_ids.insert(token_id);
+            let key = client
+                .get_token_key(token_id)
+                .await
+                .map_err(|error| authenticated_error(state, &account, error))?;
+            created.push(RelayCreatedToken {
+                id: token_id,
+                name: final_name,
+                group: group.clone(),
+                key,
+            });
+        }
+        Ok(created)
     }
 
     /// 取回某把令牌的完整 key（供复制到第三方应用）。
@@ -1474,7 +1518,7 @@ async fn ensure_group_token(
         Some(id) => id,
         None => {
             client
-                .create_token(&name, group)
+                .create_token(RelayClient::default_token_payload(&name, group))
                 .await
                 .map_err(|error| authenticated_error(state, account, error))?;
             client
@@ -1553,7 +1597,7 @@ async fn create_probe_token(
             .unwrap_or_default()
     );
     client
-        .create_token(&name, group)
+        .create_token(RelayClient::default_token_payload(&name, group))
         .await
         .map_err(|error| authenticated_error(state, account, error))?;
     let resolved = async {

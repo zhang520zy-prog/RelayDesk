@@ -949,5 +949,16 @@
   "updateSkipVersion": "Skip this version",
   "updateLater": "Later",
   "updateDownloadPercent": "Downloading {{percent}}%",
-  "updateBetaChannelHint": "installing switches to the stable build"
+  "updateBetaChannelHint": "installing switches to the stable build",
+  "expiry1h": "1 hour",
+  "expiry1d": "1 day",
+  "apiKeyCount": "Quantity",
+  "apiKeyCountHint": "A random suffix is added to each name when creating in batch",
+  "apiKeyUnlimited": "Unlimited quota",
+  "apiKeyQuotaAmount": "Quota ({{unit}})",
+  "apiKeyQuotaPlaceholder": "Enter quota amount",
+  "apiKeyAdvanced": "Advanced settings",
+  "apiKeyModelLimits": "Restrict models",
+  "apiKeyModelsEmpty": "No models available in this group",
+  "apiKeyCreateBatch": "Create {{count}} keys"
 }

@@ -849,19 +849,22 @@ impl RelayClient {
         Ok(tokens)
     }
 
-    /// `POST /api/token/` 创建绑定分组的专用令牌（创建响应不含完整 key）
-    pub async fn create_token(&self, name: &str, group: &str) -> Result<(), AppError> {
-        self.post(
-            "/api/token/",
-            serde_json::json!({
-                "name": name,
-                "expired_time": -1,
-                "unlimited_quota": true,
-                "model_limits_enabled": false,
-                "group": group,
-            }),
-        )
-        .await?;
+    /// 内部通道（分组 lane/探测）默认载荷：永不过期 + 无限配额 + 不限模型。
+    pub fn default_token_payload(name: &str, group: &str) -> Value {
+        serde_json::json!({
+            "name": name,
+            "expired_time": -1,
+            "unlimited_quota": true,
+            "model_limits_enabled": false,
+            "group": group,
+        })
+    }
+
+    /// `POST /api/token/` 创建令牌（创建响应不含完整 key）。
+    /// 载荷由调用方按需求组装——用户面创建支持过期/限额/模型限制，
+    /// 内部通道用 default_token_payload。
+    pub async fn create_token(&self, payload: Value) -> Result<(), AppError> {
+        self.post("/api/token/", payload).await?;
         Ok(())
     }
 

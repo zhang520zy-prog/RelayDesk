@@ -878,13 +878,14 @@ pub async fn relay_list_tokens(state: State<'_, AppState>) -> Result<Vec<RelayTo
 }
 
 /// 为仅需 base_url + key 的第三方应用创建绑定分组的令牌；完整 key 仅此一次返回。
+/// 对齐中转站网页版创建窗口：过期时间/额度限额/批量数量/模型限制；
+/// 批量时返回全部创建结果（逐把循环创建）。
 #[tauri::command]
 pub async fn relay_create_api_token(
     state: State<'_, AppState>,
-    name: String,
-    group: String,
-) -> Result<RelayCreatedToken, String> {
-    RelayService::create_api_token(state.inner(), &name, &group)
+    options: crate::relay::RelayTokenCreateOptions,
+) -> Result<Vec<RelayCreatedToken>, String> {
+    RelayService::create_api_token(state.inner(), options)
         .await
         .map_err(|e| safe_relay_error(&e, false))
 }

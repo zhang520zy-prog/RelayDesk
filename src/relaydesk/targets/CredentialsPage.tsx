@@ -12,12 +12,14 @@ export function CredentialsPage({
   loading,
   loadError,
   refresh,
+  currency,
 }: {
   baseUrl: string;
   groups: RelayGroup[];
   loading: boolean;
   loadError: boolean;
   refresh: () => void;
+  currency?: import("@/lib/api/relay").RelayCurrencyConfig;
 }) {
   const { t } = useTranslation("relaydesk");
   return (
@@ -35,7 +37,12 @@ export function CredentialsPage({
         )}
       </div>
       <CustomProviders program={null} />
-      <ApiKeysSection baseUrl={baseUrl} groups={groups} loading={loading} />
+      <ApiKeysSection
+        baseUrl={baseUrl}
+        groups={groups}
+        loading={loading}
+        currency={currency}
+      />
       <p className="rd-info-note">
         <Info size={17} />
         {t("credentialsNotice")}

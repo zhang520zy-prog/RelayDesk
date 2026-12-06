@@ -204,32 +204,101 @@ export function ApiKeysSection({
   baseUrl,
   groups,
   loading,
+  currency,
 }: {
   baseUrl: string;
   groups: RelayGroup[];
   loading?: boolean;
+  currency?: import("@/lib/api/relay").RelayCurrencyConfig;
 }) {
   const { t } = useTranslation("relaydesk");
   const queryClient = useQueryClient();
-  const [name, setName] = useState("");
-  const [group, setGroup] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [created, setCreated] = useState<RelayCreatedToken | null>(null);
+  const [created, setCreated] = useState<RelayCreatedToken[]>([]);
+
+  // 创建表单状态
+  const [name, setName] = useState("");
+  const [group, setGroup] = useState("");
+  const [expirySeconds, setExpirySeconds] = useState(-1);
+  const [count, setCount] = useState(1);
+  const [unlimited, setUnlimited] = useState(true);
+  const [quotaAmount, setQuotaAmount] = useState("");
+  const [modelLimitsOn, setModelLimitsOn] = useState(false);
+  const [modelLimits, setModelLimits] = useState<Set<string>>(new Set());
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const tokens = useQuery({
     queryKey: ["relaydesk", "apiTokens"],
     queryFn: () => relayApi.listTokens(),
   });
+  // 模型限制的可选项：与模型中心共用缓存（同 queryKey），按所选分组过滤
+  const modelsQuery = useQuery({
+    queryKey: ["relay", "models"],
+    queryFn: () => relayApi.listModels(),
+    staleTime: Infinity,
+  });
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: ["relaydesk", "apiTokens"] });
 
+  const effectiveGroup = group || groups[0]?.name || "";
+  const groupModels =
+    modelsQuery.data?.find((g) => g.group === effectiveGroup)?.models ?? [];
+
+  // ¥（显示单位）→ 上游 quota：formatRelayQuota 的逆运算
+  const currencyRate =
+    currency?.quotaDisplayType === "CUSTOM"
+      ? (currency?.customCurrencyExchangeRate ?? 1)
+      : 1;
+  const canConvert =
+    !!currency?.quotaPerUnit &&
+    Number.isFinite(currency.quotaPerUnit) &&
+    currency.quotaPerUnit > 0 &&
+    currencyRate > 0 &&
+    currency?.displayInCurrency !== false;
+  const quotaUnitLabel = canConvert
+    ? (currency?.currencySymbol ?? "¥")
+    : "quota";
+  const amountToQuota = (amount: number): number | null => {
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    if (!canConvert) return Math.round(amount);
+    return Math.round((amount / currencyRate) * currency!.quotaPerUnit!);
+  };
+
+  const resetForm = () => {
+    setName("");
+    setGroup("");
+    setExpirySeconds(-1);
+    setCount(1);
+    setUnlimited(true);
+    setQuotaAmount("");
+    setModelLimitsOn(false);
+    setModelLimits(new Set());
+    setAdvancedOpen(false);
+  };
+
   const create = useMutation({
-    mutationFn: () =>
-      relayApi.createApiToken(name.trim(), group || groups[0]?.name || ""),
+    mutationFn: () => {
+      const amount = Number.parseFloat(quotaAmount);
+      return relayApi.createApiToken({
+        name: name.trim(),
+        group: effectiveGroup,
+        expiredTime:
+          expirySeconds === -1
+            ? -1
+            : Math.floor(Date.now() / 1000) + expirySeconds,
+        unlimitedQuota: unlimited,
+        remainQuota: unlimited
+          ? undefined
+          : (amountToQuota(amount) ?? undefined),
+        modelLimitsEnabled: modelLimitsOn,
+        modelLimits: modelLimitsOn ? [...modelLimits] : [],
+        count,
+      });
+    },
     onSuccess: (result) => {
       setCreated(result);
-      setName("");
+      resetForm();
       setFormOpen(false);
       void invalidate();
     },
@@ -241,6 +310,18 @@ export function ApiKeysSection({
     onSuccess: () => void invalidate(),
     onError: () => toast.error(t("apiKeyRevokeFailed")),
   });
+
+  const quotaValid =
+    unlimited ||
+    (() => {
+      const amount = Number.parseFloat(quotaAmount);
+      return (
+        Number.isFinite(amount) && amount > 0 && amountToQuota(amount) != null
+      );
+    })();
+  const modelLimitsValid = !modelLimitsOn || modelLimits.size > 0;
+  const canSubmit =
+    !!name.trim() && quotaValid && modelLimitsValid && !create.isPending;
 
   const items = tokens.data ?? [];
   return (
@@ -259,15 +340,18 @@ export function ApiKeysSection({
         <CopyButton text={baseUrl} label={t("copy")} />
       </div>
 
-      {created && (
+      {created.length > 0 && (
         <div className="rd-apikeys-created" role="status">
           <span className="rd-apikeys-created-label">
             {t("apiKeysCreatedOnce")}
           </span>
-          <div className="rd-apikeys-created-key">
-            <code>{created.key}</code>
-            <CopyButton text={created.key} label={t("copyKey")} />
-          </div>
+          {created.map((token) => (
+            <div key={token.id} className="rd-apikeys-created-key">
+              <span className="rd-apikeys-created-name">{token.name}</span>
+              <code>{token.key}</code>
+              <CopyButton text={token.key} label={t("copyKey")} />
+            </div>
+          ))}
         </div>
       )}
 
@@ -342,43 +426,163 @@ export function ApiKeysSection({
 
       {formOpen ? (
         <form
-          className="rd-apikeys-form"
+          className="rd-apikeys-create"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!name.trim() || create.isPending) return;
+            if (!canSubmit) return;
             create.mutate();
           }}
         >
-          <Field
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={t("apiKeyNamePlaceholder")}
-            maxLength={64}
-            autoFocus
-          />
-          <select
-            className="rd-input rd-apikeys-group"
-            value={group || groups[0]?.name || ""}
-            onChange={(e) => setGroup(e.target.value)}
-            aria-label={t("apiKeyGroup")}
-            disabled={loading}
+          <div className="rd-apikeys-create-grid">
+            <label className="rd-apikeys-field rd-apikeys-span2">
+              <span>{t("apiKeyName")}</span>
+              <Field
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t("apiKeyNamePlaceholder")}
+                maxLength={64}
+                autoFocus
+              />
+            </label>
+            <label className="rd-apikeys-field">
+              <span>{t("apiKeyGroup")}</span>
+              <select
+                className="rd-input"
+                value={effectiveGroup}
+                onChange={(e) => {
+                  setGroup(e.target.value);
+                  setModelLimits(new Set());
+                }}
+                disabled={loading}
+              >
+                {groups.map((g) => (
+                  <option key={g.name} value={g.name}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="rd-apikeys-field">
+              <span>{t("apiKeyExpiry")}</span>
+              <select
+                className="rd-input"
+                value={String(expirySeconds)}
+                onChange={(e) => setExpirySeconds(Number(e.target.value))}
+              >
+                {CREATE_EXPIRY_OPTIONS.map((o) => (
+                  <option key={o.seconds} value={String(o.seconds)}>
+                    {t(o.key)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="rd-apikeys-field">
+              <span>{t("apiKeyCount")}</span>
+              <Field
+                type="number"
+                min={1}
+                max={20}
+                value={String(count)}
+                onChange={(e) =>
+                  setCount(
+                    Math.max(1, Math.min(20, Number(e.target.value) || 1)),
+                  )
+                }
+              />
+            </label>
+            {count > 1 && (
+              <span className="rd-muted rd-small rd-apikeys-span2">
+                {t("apiKeyCountHint")}
+              </span>
+            )}
+          </div>
+
+          <div className="rd-apikeys-quota">
+            <label className="rd-apikeys-toggle">
+              <Switch checked={unlimited} onCheckedChange={setUnlimited} />
+              <span>{t("apiKeyUnlimited")}</span>
+            </label>
+            {!unlimited && (
+              <label className="rd-apikeys-field rd-apikeys-quota-field">
+                <span>{t("apiKeyQuotaAmount", { unit: quotaUnitLabel })}</span>
+                <Field
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={quotaAmount}
+                  onChange={(e) => setQuotaAmount(e.target.value)}
+                  placeholder={t("apiKeyQuotaPlaceholder")}
+                />
+              </label>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="rd-link rd-apikeys-advanced-toggle"
+            onClick={() => setAdvancedOpen((v) => !v)}
           >
-            {groups.map((g) => (
-              <option key={g.name} value={g.name}>
-                {g.name}
-              </option>
-            ))}
-          </select>
-          <Action
-            primary
-            type="submit"
-            disabled={!name.trim() || create.isPending}
-          >
-            {t("apiKeyCreate")}
-          </Action>
-          <Action type="button" onClick={() => setFormOpen(false)}>
-            {t("cancel")}
-          </Action>
+            {t("apiKeyAdvanced")}
+            {advancedOpen ? " ▴" : " ▾"}
+          </button>
+          {advancedOpen && (
+            <div className="rd-apikeys-advanced">
+              <label className="rd-apikeys-toggle">
+                <Switch
+                  checked={modelLimitsOn}
+                  onCheckedChange={setModelLimitsOn}
+                />
+                <span>{t("apiKeyModelLimits")}</span>
+              </label>
+              {modelLimitsOn && (
+                <div className="rd-apikeys-models">
+                  {modelsQuery.isPending && (
+                    <span className="rd-muted rd-small">{t("loading")}</span>
+                  )}
+                  {modelsQuery.isSuccess && groupModels.length === 0 && (
+                    <span className="rd-muted rd-small">
+                      {t("apiKeyModelsEmpty")}
+                    </span>
+                  )}
+                  {groupModels.map((m) => (
+                    <label key={m.id} className="rd-apikeys-model">
+                      <input
+                        type="checkbox"
+                        checked={modelLimits.has(m.id)}
+                        onChange={(e) => {
+                          const next = new Set(modelLimits);
+                          if (e.target.checked) next.add(m.id);
+                          else next.delete(m.id);
+                          setModelLimits(next);
+                        }}
+                      />
+                      <span>{m.id}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="rd-apikeys-edit-actions">
+            <Action primary type="submit" disabled={!canSubmit}>
+              {create.isPending ? (
+                <Loader2 size={13} className="rd-spin" />
+              ) : null}
+              {count > 1
+                ? t("apiKeyCreateBatch", { count })
+                : t("apiKeyCreate")}
+            </Action>
+            <Action
+              type="button"
+              onClick={() => {
+                resetForm();
+                setFormOpen(false);
+              }}
+            >
+              {t("cancel")}
+            </Action>
+          </div>
         </form>
       ) : (
         <Action onClick={() => setFormOpen(true)}>
@@ -389,3 +593,12 @@ export function ApiKeysSection({
     </section>
   );
 }
+
+const CREATE_EXPIRY_OPTIONS = [
+  { seconds: -1, key: "expiryForever" },
+  { seconds: 3600, key: "expiry1h" },
+  { seconds: 86400, key: "expiry1d" },
+  { seconds: 7 * 86400, key: "expiry7d" },
+  { seconds: 30 * 86400, key: "expiry30d" },
+  { seconds: 90 * 86400, key: "expiry90d" },
+] as const;

@@ -225,6 +225,20 @@ export interface RelayToken {
 }
 
 /** 新建令牌结果：完整 key 仅此一次返回 */
+/** 创建令牌参数：对齐中转站网页版创建窗口。expiredTime 为 Unix 秒，-1 永不过期 */
+export interface RelayTokenCreateOptions {
+  name: string;
+  group: string;
+  expiredTime?: number;
+  unlimitedQuota?: boolean;
+  /** 仅 unlimitedQuota=false 时生效；单位是上游原始 quota（前端按 quotaPerUnit 换算） */
+  remainQuota?: number;
+  modelLimitsEnabled?: boolean;
+  modelLimits?: string[];
+  /** 批量数量，默认 1；>1 时服务端自动给名称加随机后缀 */
+  count?: number;
+}
+
 export interface RelayCreatedToken {
   id: number;
   name: string;
@@ -835,10 +849,9 @@ export const relayApi = {
   },
 
   async createApiToken(
-    name: string,
-    group: string,
-  ): Promise<RelayCreatedToken> {
-    return await invoke("relay_create_api_token", { name, group });
+    options: RelayTokenCreateOptions,
+  ): Promise<RelayCreatedToken[]> {
+    return await invoke("relay_create_api_token", { options });
   },
 
   async deleteApiToken(id: number): Promise<void> {

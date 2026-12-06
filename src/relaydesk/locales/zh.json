@@ -949,5 +949,16 @@
   "updateSkipVersion": "跳过此版本",
   "updateLater": "稍后提醒",
   "updateDownloadPercent": "下载中 {{percent}}%",
-  "updateBetaChannelHint": "安装后将切换为正式版"
+  "updateBetaChannelHint": "安装后将切换为正式版",
+  "expiry1h": "1 小时",
+  "expiry1d": "1 天",
+  "apiKeyCount": "数量",
+  "apiKeyCountHint": "批量创建时名称将自动添加随机后缀",
+  "apiKeyUnlimited": "无限配额",
+  "apiKeyQuotaAmount": "额度（{{unit}}）",
+  "apiKeyQuotaPlaceholder": "输入限额数量",
+  "apiKeyAdvanced": "高级设置",
+  "apiKeyModelLimits": "限制可用模型",
+  "apiKeyModelsEmpty": "该分组暂无可选模型",
+  "apiKeyCreateBatch": "创建 {{count}} 把"
 }

@@ -293,6 +293,26 @@ pub struct RelayCreatedToken {
     pub key: String,
 }
 
+/// 新建令牌参数：对齐中转站网页版创建窗口。
+/// expired_time 为 Unix 秒，-1 永不过期；remain_quota 仅在 unlimited_quota=false 时生效；
+/// count > 1 时批量创建，名称自动追加随机后缀。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayTokenCreateOptions {
+    pub name: String,
+    pub group: String,
+    /// None 视为 -1（永不过期）
+    pub expired_time: Option<i64>,
+    /// None 视为 true（保持旧行为：默认无限配额）
+    pub unlimited_quota: Option<bool>,
+    pub remain_quota: Option<i64>,
+    pub model_limits_enabled: Option<bool>,
+    #[serde(default)]
+    pub model_limits: Vec<String>,
+    /// None/0 视为 1；批量上限在 service 层裁剪
+    pub count: Option<u32>,
+}
+
 /// 令牌编辑补丁：None 字段保持原值。expired_time -1 表示永不过期，status 1=启用 2=禁用。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

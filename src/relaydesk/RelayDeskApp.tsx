@@ -385,6 +385,7 @@ export default function RelayDeskApp() {
           {page === "credentials" && (
             <CredentialsPage
               baseUrl={account.baseUrl}
+              currency={account}
               groups={session.groupsQuery.data ?? []}
               loading={session.groupsQuery.isPending}
               loadError={session.groupsQuery.isError}

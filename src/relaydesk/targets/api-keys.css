@@ -159,3 +159,91 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* 创建表单：对齐中转站网页版创建窗口的字段布局 */
+.rd-apikeys-create {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--rd-line);
+  border-radius: 10px;
+  background: var(--rd-soft);
+  margin-bottom: 12px;
+}
+.rd-apikeys-create-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.rd-apikeys-span2 {
+  grid-column: 1 / -1;
+}
+.rd-apikeys-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--rd-font-caption);
+}
+.rd-apikeys-field > span {
+  color: var(--rd-muted, inherit);
+  opacity: 0.8;
+}
+.rd-apikeys-quota {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.rd-apikeys-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--rd-font-caption);
+  cursor: pointer;
+  padding-bottom: 6px;
+}
+.rd-apikeys-quota-field {
+  flex: 1;
+  min-width: 160px;
+  max-width: 240px;
+}
+.rd-apikeys-advanced-toggle {
+  align-self: flex-start;
+  font-size: var(--rd-font-caption);
+}
+.rd-apikeys-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px dashed var(--rd-line);
+  border-radius: 8px;
+}
+.rd-apikeys-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 4px 12px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.rd-apikeys-model {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--rd-font-caption);
+  cursor: pointer;
+  overflow: hidden;
+}
+.rd-apikeys-model span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rd-apikeys-created-name {
+  font-size: var(--rd-font-caption);
+  color: var(--rd-muted, inherit);
+  min-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

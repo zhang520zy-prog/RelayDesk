@@ -18,7 +18,8 @@ pub use types::{
     RelayAccount, RelayAccountInfo, RelayAppliedModel, RelayApplyApps, RelayApplyProgress,
     RelayApplyResult, RelayCreatedToken, RelayCurrencyConfig, RelayGroup, RelayGroupHealth,
     RelayGroupModels, RelayGroupToken, RelayModelInfo, RelayModelProbe, RelayRechargeHistory,
-    RelayRechargeRecord, RelayToken, RelayTokenUpdate, RelayTopupAmountOption, RelayTopupHistory,
-    RelayTopupInfo, RelayTopupOrder, RelayTopupPaymentMethod, RelayTopupQuote, RelayUsageModelRow,
-    RelayUsageModels, RelayUsageQuery,
+    RelayRechargeRecord, RelayToken, RelayTokenCreateOptions, RelayTokenUpdate,
+    RelayTopupAmountOption, RelayTopupHistory, RelayTopupInfo, RelayTopupOrder,
+    RelayTopupPaymentMethod, RelayTopupQuote, RelayUsageModelRow, RelayUsageModels,
+    RelayUsageQuery,
 };
