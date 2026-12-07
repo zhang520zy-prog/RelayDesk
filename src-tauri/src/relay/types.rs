@@ -271,6 +271,12 @@ pub struct RelayGroupHealth {
     /// 深測完成時間（unix 秒）——供 UI 顯示「實測於 HH:MM」、判斷新鮮度
     #[serde(skip_serializing_if = "Option::is_none")]
     pub probed_at: Option<i64>,
+    /// 失敗原因機器分類（unreachable 時填充）：
+    /// `auth`=key 失效/無權限(401/403)、`rateLimit`=429、`server`=上游 5xx、
+    /// `timeout`=網絡超時、`network`=連接失敗——前端按此給可行動建議，
+    /// detail 保留原始報文供排障。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// 單個模型的實測結果（一次真實補全請求）

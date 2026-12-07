@@ -13,6 +13,7 @@ pub(crate) mod tool_registry;
 mod types;
 
 pub use restart::{RelayRestartCapability, RelayRestartProgress, RelayRestartResult};
+pub(crate) use service::classify_unreachable;
 pub use service::RelayService;
 pub use types::{
     RelayAccount, RelayAccountInfo, RelayAppliedModel, RelayApplyApps, RelayApplyProgress,

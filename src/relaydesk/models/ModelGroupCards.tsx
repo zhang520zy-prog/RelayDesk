@@ -37,8 +37,14 @@ function HealthChip({
 }) {
   const { t } = useTranslation("relaydesk");
   const key = `laneHealth${health.status[0].toUpperCase()}${health.status.slice(1)}`;
+  // 不可达原因：第一行给「怎么办」的可行动建议，第二行才是原始报文。
+  const reasonKey = health.reason
+    ? health.reason[0].toUpperCase() + health.reason.slice(1)
+    : "";
+  const advice = reasonKey ? t(`laneAdvice${reasonKey}`) : "";
   const title = [
-    health.detail,
+    advice,
+    advice !== health.detail ? health.detail : "",
     health.probedAt
       ? t("probedAt", {
           time: new Date(health.probedAt * 1000).toLocaleTimeString([], {
@@ -60,6 +66,9 @@ function HealthChip({
     >
       <i />
       {t(key)}
+      {health.status === "unreachable" && health.reason && (
+        <em className="rd-lane-reason">{t(`laneReason${reasonKey}`)}</em>
+      )}
       {health.modelCount != null && health.status === "ok" && (
         <em>{health.modelCount}</em>
       )}

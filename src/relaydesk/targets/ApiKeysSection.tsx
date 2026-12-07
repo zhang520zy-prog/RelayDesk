@@ -332,6 +332,13 @@ export function ApiKeysSection({
           <h2>{t("apiKeysTitle")}</h2>
           <span className="rd-muted rd-small">{t("apiKeysTagline")}</span>
         </div>
+        {/* 创建入口固定在头部——凭证列表变长后不用滚到底才能新建 */}
+        {!formOpen && (
+          <Action className="rd-apikeys-new" onClick={() => setFormOpen(true)}>
+            <Plus size={14} />
+            {t("apiKeyNew")}
+          </Action>
+        )}
       </div>
 
       <div className="rd-apikeys-url">
@@ -355,76 +362,7 @@ export function ApiKeysSection({
         </div>
       )}
 
-      <ul className="rd-apikeys-list">
-        {tokens.isPending && <li className="rd-muted">{t("loading")}</li>}
-        {items.map((token) =>
-          editingId === token.id ? (
-            <li key={token.id} className="rd-apikeys-item is-editing">
-              <TokenEditForm
-                token={token}
-                groups={groups}
-                onDone={() => setEditingId(null)}
-              />
-            </li>
-          ) : (
-            <li key={token.id} className="rd-apikeys-item">
-              <div className="rd-apikeys-item-main">
-                <strong>{token.name}</strong>
-                <span className="rd-muted">
-                  {token.group} · {token.key || "sk-***"} ·{" "}
-                  {formatCreated(token.createdTime)}
-                </span>
-              </div>
-              {/* 停用徽标列固定占位：保持尾部三个操作图标的横向对齐 */}
-              <span className="rd-apikeys-status rd-muted">
-                {token.status !== 1 ? t("apiKeyDisabled") : ""}
-              </span>
-              <CopyTokenKey id={token.id} />
-              <button
-                type="button"
-                className="rd-path-action"
-                title={t("apiKeyEdit")}
-                aria-label={t("apiKeyEdit")}
-                onClick={() => setEditingId(token.id)}
-              >
-                <Pencil size={14} />
-              </button>
-              <button
-                type="button"
-                className="rd-path-action rd-apikeys-revoke"
-                title={t("apiKeyRevoke")}
-                aria-label={t("apiKeyRevoke")}
-                disabled={revoke.isPending}
-                onClick={() => setRevoking(token)}
-              >
-                <Trash2 size={14} />
-              </button>
-            </li>
-          ),
-        )}
-        {tokens.isSuccess && items.length === 0 && (
-          <li className="rd-muted">{t("apiKeysEmpty")}</li>
-        )}
-      </ul>
-
-      <ConfirmDialog
-        open={revoking != null}
-        onOpenChange={(open) => {
-          if (!open) setRevoking(null);
-        }}
-        title={t("apiKeyRevokeTitle", { name: revoking?.name ?? "" })}
-        body={t("apiKeyRevokeWarning")}
-        confirmLabel={t("apiKeyRevoke")}
-        danger
-        busy={revoke.isPending}
-        onConfirm={() => {
-          const token = revoking;
-          setRevoking(null);
-          if (token) revoke.mutate(token.id);
-        }}
-      />
-
-      {formOpen ? (
+      {formOpen && (
         <form
           className="rd-apikeys-create"
           onSubmit={(e) => {
@@ -584,12 +522,76 @@ export function ApiKeysSection({
             </Action>
           </div>
         </form>
-      ) : (
-        <Action onClick={() => setFormOpen(true)}>
-          <Plus size={14} />
-          {t("apiKeyNew")}
-        </Action>
       )}
+
+      <ul className="rd-apikeys-list">
+        {tokens.isPending && <li className="rd-muted">{t("loading")}</li>}
+        {items.map((token) =>
+          editingId === token.id ? (
+            <li key={token.id} className="rd-apikeys-item is-editing">
+              <TokenEditForm
+                token={token}
+                groups={groups}
+                onDone={() => setEditingId(null)}
+              />
+            </li>
+          ) : (
+            <li key={token.id} className="rd-apikeys-item">
+              <div className="rd-apikeys-item-main">
+                <strong>{token.name}</strong>
+                <span className="rd-muted">
+                  {token.group} · {token.key || "sk-***"} ·{" "}
+                  {formatCreated(token.createdTime)}
+                </span>
+              </div>
+              {/* 停用徽标列固定占位：保持尾部三个操作图标的横向对齐 */}
+              <span className="rd-apikeys-status rd-muted">
+                {token.status !== 1 ? t("apiKeyDisabled") : ""}
+              </span>
+              <CopyTokenKey id={token.id} />
+              <button
+                type="button"
+                className="rd-path-action"
+                title={t("apiKeyEdit")}
+                aria-label={t("apiKeyEdit")}
+                onClick={() => setEditingId(token.id)}
+              >
+                <Pencil size={14} />
+              </button>
+              <button
+                type="button"
+                className="rd-path-action rd-apikeys-revoke"
+                title={t("apiKeyRevoke")}
+                aria-label={t("apiKeyRevoke")}
+                disabled={revoke.isPending}
+                onClick={() => setRevoking(token)}
+              >
+                <Trash2 size={14} />
+              </button>
+            </li>
+          ),
+        )}
+        {tokens.isSuccess && items.length === 0 && (
+          <li className="rd-muted">{t("apiKeysEmpty")}</li>
+        )}
+      </ul>
+
+      <ConfirmDialog
+        open={revoking != null}
+        onOpenChange={(open) => {
+          if (!open) setRevoking(null);
+        }}
+        title={t("apiKeyRevokeTitle", { name: revoking?.name ?? "" })}
+        body={t("apiKeyRevokeWarning")}
+        confirmLabel={t("apiKeyRevoke")}
+        danger
+        busy={revoke.isPending}
+        onConfirm={() => {
+          const token = revoking;
+          setRevoking(null);
+          if (token) revoke.mutate(token.id);
+        }}
+      />
     </section>
   );
 }

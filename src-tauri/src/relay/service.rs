@@ -918,6 +918,13 @@ impl RelayService {
                       detail: Option<String>,
                       count: Option<usize>,
                       probes: Option<Vec<RelayModelProbe>>| {
+            // unreachable 时把原始错误分类成机器可读原因——前端按原因
+            // 给「怎么办」而不是一行技术报文。
+            let reason = if status == "unreachable" {
+                detail.as_deref().map(classify_unreachable)
+            } else {
+                None
+            };
             RelayGroupHealth {
                 group: group.to_string(),
                 status: status.to_string(),
@@ -925,6 +932,7 @@ impl RelayService {
                 model_count: count,
                 probes,
                 probed_at: None,
+                reason,
             }
         };
         let client = RelayClient::for_account(&account);
@@ -2621,6 +2629,25 @@ fn now_ts() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// 把浅测失败的原始报文分类成机器可读原因——前端按原因给可行动建议。
+/// 顺序敏感：HTTP 状态优先于网络层关键字。
+pub(crate) fn classify_unreachable(detail: &str) -> String {
+    let d = detail.to_ascii_lowercase();
+    if d.contains("http 401") || d.contains("http 403") {
+        return "auth".into();
+    }
+    if d.contains("http 429") {
+        return "rateLimit".into();
+    }
+    if d.contains("http 5") {
+        return "server".into();
+    }
+    if d.contains("timed out") || d.contains("timeout") || d.contains("deadline") {
+        return "timeout".into();
+    }
+    "network".into()
+}
+
 fn extract_str(v: &serde_json::Value, key: &str) -> Option<String> {
     v.get(key)
         .and_then(|x| x.as_str())
@@ -3816,6 +3843,23 @@ mod recharge_merge_tests {
         let fresh = merged.items.iter().find(|r| r.ref_id == "FRESH").unwrap();
         assert_eq!(fresh.status, "pending");
         assert!(fresh.expires_at_ms.is_some());
+    }
+
+    #[test]
+    fn unreachable_classification_prefers_http_status() {
+        use super::classify_unreachable as c;
+        assert_eq!(c("HTTP 401: invalid token"), "auth");
+        assert_eq!(c("HTTP 403 Forbidden: no permission"), "auth");
+        assert_eq!(c("HTTP 429 too many requests"), "rateLimit");
+        assert_eq!(c("HTTP 500 internal error"), "server");
+        assert_eq!(c("HTTP 502 bad gateway"), "server");
+        assert_eq!(
+            c("Request failed: operation timed out"),
+            "timeout",
+            "reqwest 超时报文"
+        );
+        assert_eq!(c("Request failed: dns error"), "network");
+        assert_eq!(c("All candidates failed: HTTP 401: x"), "auth");
     }
 
     #[test]

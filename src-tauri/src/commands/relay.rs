@@ -291,13 +291,17 @@ pub async fn relay_check_groups_health(
         set.spawn(async move {
             RelayService::check_group_health(&state, &group, false)
                 .await
-                .unwrap_or_else(|e| RelayGroupHealth {
-                    group,
-                    status: "unreachable".into(),
-                    detail: Some(e.to_string()),
-                    model_count: None,
-                    probes: None,
-                    probed_at: None,
+                .unwrap_or_else(|e| {
+                    let detail = e.to_string();
+                    RelayGroupHealth {
+                        reason: Some(crate::relay::classify_unreachable(&detail)),
+                        group,
+                        status: "unreachable".into(),
+                        detail: Some(detail),
+                        model_count: None,
+                        probes: None,
+                        probed_at: None,
+                    }
                 })
         });
     }

@@ -247,3 +247,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* 新建入口钉在区块头右侧——长列表不用滚到底 */
+.rd-apikeys-new {
+  margin-left: auto;
+  flex-shrink: 0;
+}

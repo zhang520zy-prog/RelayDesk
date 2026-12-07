@@ -960,5 +960,15 @@
   "apiKeyAdvanced": "高级设置",
   "apiKeyModelLimits": "限制可用模型",
   "apiKeyModelsEmpty": "该分组暂无可选模型",
-  "apiKeyCreateBatch": "创建 {{count}} 把"
+  "apiKeyCreateBatch": "创建 {{count}} 把",
+  "laneReasonAuth": "·key 失效",
+  "laneReasonRateLimit": "·限流",
+  "laneReasonServer": "·上游故障",
+  "laneReasonTimeout": "·超时",
+  "laneReasonNetwork": "·网络",
+  "laneAdviceAuth": "分组 key 已失效或无权限——点右侧「使用」重新应用即可恢复。",
+  "laneAdviceRateLimit": "触发中转站限流——稍等片刻再点实测重试。",
+  "laneAdviceServer": "中转站服务异常（5xx）——稍后再试；持续不恢复请联系服务商。",
+  "laneAdviceTimeout": "连接超时——检查网络或代理后点实测重试。",
+  "laneAdviceNetwork": "连接失败——检查本地网络/代理；若多条线路同时不可达，多为本地网络或中转站整体故障。"
 }

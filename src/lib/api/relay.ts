@@ -158,6 +158,8 @@ export interface RelayGroupHealth {
     /** 仅前端：深测/浅测进行中（后端不会下发） */
     | "checking";
   detail?: string;
+  /** unreachable 的机器分类：auth/rateLimit/server/timeout/network */
+  reason?: string;
   modelCount?: number;
   probes?: RelayModelProbe[];
   /** 深测完成时间（unix 秒） */
