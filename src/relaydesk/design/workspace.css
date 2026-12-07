@@ -1374,7 +1374,7 @@
   /* grid 定列：名称 | 倍率(定宽右对齐) | 模型下拉(伸缩)+复制 | 应用按钮，
      各行控制列 x 坐标一致，不会因倍率位数不同而错位 */
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 60px minmax(0, 1.4fr) auto;
+  grid-template-columns: minmax(170px, 1.3fr) 52px minmax(0, 1.1fr) auto;
   align-items: center;
   gap: 16px;
   padding: 10px 16px;
@@ -1424,16 +1424,29 @@
   border-radius: 50%;
   background: var(--rd-muted);
 }
-.rd-lane-health.is-ok > i {
+.rd-lane-health.is-green {
+  color: var(--rd-ok, #22c55e);
+}
+.rd-lane-health.is-green > i {
   background: var(--rd-ok, #22c55e);
 }
-.rd-lane-health.is-empty > i,
-.rd-lane-health.is-modelsDead > i {
+.rd-lane-health.is-red {
+  color: var(--rd-danger, #ef4444);
+}
+.rd-lane-health.is-red > i {
   background: var(--rd-danger, #ef4444);
 }
-.rd-lane-health.is-unreachable > i,
-.rd-lane-health.is-partial > i {
+.rd-lane-health.is-yellow {
+  color: var(--rd-warn, #f59e0b);
+}
+.rd-lane-health.is-yellow > i {
   background: var(--rd-warn, #f59e0b);
+}
+.rd-lane-health.is-gray {
+  color: var(--rd-muted);
+}
+.rd-lane-health.is-checking {
+  color: var(--rd-muted);
 }
 .rd-lane-health.is-checking > i {
   animation: rd-onboarding-pulse 1.2s ease-in-out infinite;

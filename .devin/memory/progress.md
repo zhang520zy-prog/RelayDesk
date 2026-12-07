@@ -1005,3 +1005,11 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 已做：GITEE_TOKEN 写入 GitHub repo secrets（PyNaCl 加密）；update-feed 分支已建并含 v3.25.0 清单（暂指 github 资产）；手动镜像 v3.25.0 到 gitee 进行中（/tmp/gitee-mirror，端到端验证 workflow 逻辑）。
 - 验证：vitest 255/255（localeKeys 防漏键测试帮我抓到丢失事故）、typecheck 净、cargo check/fmt/clippy 净。
 - 待办：beta 构建完成装机；镜像上传完成后核对 feed 资产 URL 全部指向 gitee；下轮发布（v3.26.0）首次实战 mirror-gitee job。
+
+## 红绿灯重构 + key 自愈链路（本轮）
+- 用户三连问推动的重构：「key 失效是哪把 key」「组合状态矛盾」「为什么不用红绿灯」
+- 红绿灯单层语义（HealthChip 重写）：red 接入失效/不可用 · yellow 部分可用/连接异常 · green 可用/实测可用 · gray 未接入/检测中；接入层死=整行红灯，不再与模型层叠加组合
+- 文案明确三层归属：接入 key（RelayDesk 在站内建的令牌）≠ 本机凭据 ≠ 上游渠道；模型红=上游渠道故障需服务商修
+- **关键自愈断链修复**（原为空话）：①探测确认 lane key 失效(401/403)→本地丢弃缓存 ②ensure_group_lane 对已物化线路也 ensure_group_token 并轮换 key（原实现直接拿死 key 重同步）③站内复用跳过 status 2/3/4 禁用令牌
+- 测试重写：ensure_group_lane_rotates_key_on_existing_universal 替换旧的 no-network 断言
+- 名称列加宽 minmax(170px,1.3fr) + 实测钮图标化

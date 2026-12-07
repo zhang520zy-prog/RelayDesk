@@ -1021,6 +1021,21 @@ impl RelayService {
         // 结果自然失效）；access_token 轮换、user_id 填充时序均不影响。
         // probed_at 是 Unix 秒（前端 *1000 转 Date）——now_ts() 是毫秒。
         let mut result = result;
+        // 浅测确认接入 key 失效（401/403）且用的是缓存 lane key：本地
+        // 立即丢弃——否则 ensure_group_token 复用死 key，点「使用」永远
+        // 自愈不了（key 在站内被删/禁用后用户无任何恢复路径）。
+        if ephemeral_id.is_none()
+            && result.status == "unreachable"
+            && result.reason.as_deref() == Some("auth")
+        {
+            let cleared = Self::commit_session_update(state, &account, |current| {
+                current.group_tokens.remove(group);
+            });
+            match cleared {
+                Ok(_) => log::info!("[Relay] 分组 {group} 接入 key 失效，已丢弃缓存待重建"),
+                Err(e) => log::warn!("[Relay] 丢弃失效 key 失败 {group}: {e}"),
+            }
+        }
         if result.probes.as_ref().is_some_and(|p| !p.is_empty()) {
             result.probed_at = Some(now_ts() / 1000);
             let key = format!("relay_health.{}.{}", account.account_key(), group);
@@ -1450,17 +1465,28 @@ impl RelayService {
         app_type: AppType,
     ) -> Result<String, AppError> {
         let universal_id = format!("{UNIVERSAL_ID_PREFIX}{group}");
-        if state.db.get_universal_provider(&universal_id)?.is_none() {
-            let mut account = require_account(state)?;
-            let client = RelayClient::for_account(&account);
-            let key = ensure_group_token(state, &client, &mut account, group).await?;
-            let prepared = account.group_tokens.get(group).cloned();
-            let account = Self::commit_session_update(state, &account, |current| {
-                if let Some(token) = prepared {
-                    current.group_tokens.insert(group.to_string(), token);
-                }
-            })?;
+        // 无论线路是否已物化都先确保令牌：缓存命中零网络成本；key 在站内
+        // 被删/禁用（探测确认后本地已丢弃）时此处重建——已物化线路也必须
+        // 换上新 key，否则「点使用自愈」对已物化分组是空话。
+        let mut account = require_account(state)?;
+        let client = RelayClient::for_account(&account);
+        let key = ensure_group_token(state, &client, &mut account, group).await?;
+        let prepared = account.group_tokens.get(group).cloned();
+        let account = Self::commit_session_update(state, &account, |current| {
+            if let Some(token) = prepared {
+                current.group_tokens.insert(group.to_string(), token);
+            }
+        })?;
 
+        if let Some(mut existing) = state.db.get_universal_provider(&universal_id)? {
+            // 线路已存在：key 轮换（重建）后同步更新，base_url 以账号当前值为准
+            let changed = existing.api_key != key || existing.base_url != account.base_url;
+            if changed {
+                existing.api_key = key.clone();
+                existing.base_url = account.base_url.clone();
+                ProviderService::upsert_universal(state, existing)?;
+            }
+        } else {
             let mut universal = UniversalProvider::new(
                 universal_id.clone(),
                 format!("中转站 · {group}"),
@@ -1516,9 +1542,12 @@ async fn ensure_group_token(
         .list_tokens()
         .await
         .map_err(|error| authenticated_error(state, account, error))?;
+    // 只复用可用状态的令牌：2=禁用/3=过期/4=额度耗尽都不该再取——
+    // 否则拿到的还是死 key（0 兜底老版本不返回该字段的场景）。
+    let usable = |t: &crate::relay::RelayToken| t.status <= 1;
     let existing = tokens
         .iter()
-        .filter(|t| t.name == name)
+        .filter(|t| t.name == name && usable(t))
         .max_by_key(|t| t.created_time)
         .map(|t| t.id);
 
@@ -1534,7 +1563,7 @@ async fn ensure_group_token(
                 .await
                 .map_err(|error| authenticated_error(state, account, error))?
                 .iter()
-                .filter(|t| t.name == name)
+                .filter(|t| t.name == name && usable(t))
                 .max_by_key(|t| t.created_time)
                 .map(|t| t.id)
                 .ok_or_else(|| AppError::Message(format!("创建令牌 {name} 后未找到")))?
@@ -3717,8 +3746,10 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn ensure_group_lane_resyncs_existing_universal_without_network() {
-        // universal 已存在 → 只走 sync，不读会话、不触网（session 为空也能跑通）
+    async fn ensure_group_lane_rotates_key_on_existing_universal() {
+        // universal 已存在但 key 已轮换（探测确认失效后本地重建了新 key）：
+        // 已物化线路必须换上新 key 再同步——否则 key 失效后点「使用」
+        // 永远拿着死 key 重同步，自愈链路是断的。缓存命中时零网络成本。
         let temp = tempfile::tempdir().expect("isolated CLI home");
         let previous_test_home = std::env::var_os("RELAYDESK_TEST_HOME");
         std::env::set_var("RELAYDESK_TEST_HOME", temp.path());
@@ -3731,16 +3762,32 @@ mod tests {
             "中转站 · vip".into(),
             "newapi".into(),
             "https://relay.test".into(),
-            "sk-vip".into(),
+            "sk-dead".into(),
         );
         universal.apps.codex = true;
         ProviderService::upsert_universal(&state, universal).unwrap();
+
+        // 会话内 group_tokens 缓存新 key（重建后的）——ensure_group_token
+        // 命中缓存直接返回，不触网。
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = "https://relay.test".into();
+        account.group_tokens.insert(
+            "vip".into(),
+            RelayGroupToken {
+                token_id: 42,
+                key: "sk-new".into(),
+            },
+        );
+        *state.relay_session.write().unwrap() = Some(account);
 
         let child_id = crate::relay::RelayService::ensure_group_lane(&state, "vip", AppType::Codex)
             .await
             .unwrap();
         assert_eq!(child_id, "universal-codex-relay-vip");
         assert!(db.get_provider_by_id(&child_id, "codex").unwrap().is_some());
+        // 关键断言：线路上游供应商的 key 已被轮换为缓存中的新 key
+        let rotated = db.get_universal_provider("relay-vip").unwrap().unwrap();
+        assert_eq!(rotated.api_key, "sk-new");
 
         match previous_test_home {
             Some(value) => std::env::set_var("RELAYDESK_TEST_HOME", value),

@@ -36,12 +36,35 @@ function HealthChip({
   onProbe: () => void;
 }) {
   const { t } = useTranslation("relaydesk");
-  const key = `laneHealth${health.status[0].toUpperCase()}${health.status.slice(1)}`;
-  // 不可达原因：第一行给「怎么办」的可行动建议，第二行才是原始报文。
-  const reasonKey = health.reason
-    ? health.reason[0].toUpperCase() + health.reason.slice(1)
-    : "";
-  const advice = reasonKey ? t(`laneAdvice${reasonKey}`) : "";
+  // 红绿灯单层语义：一个分组同一时刻只有一种灯色，优先级——
+  // 接入层死(key 失效)=全灭红灯，不再与模型层状态叠加组合。
+  // green 可用/实测可用 · yellow 部分可用/连接异常 · red 接入失效/不可用 · gray 未接入/检测中
+  const deep = (health.probes?.length ?? 0) > 0;
+  const auth = health.reason === "auth";
+  const [light, labelKey, adviceKey]: [string, string, string] = (() => {
+    switch (health.status) {
+      case "checking":
+        return ["gray", "laneHealthChecking", ""];
+      case "noToken":
+        return ["gray", "laneHealthNoToken", ""];
+      case "ok":
+        return ["green", deep ? "laneHealthVerified" : "laneHealthOk", ""];
+      case "partial":
+        return ["yellow", "laneHealthPartial", "laneAdvicePartial"];
+      case "modelsDead":
+        return ["red", "laneHealthDead", "laneAdviceDead"];
+      case "empty":
+        return ["red", "laneHealthEmpty", "laneAdviceEmpty"];
+      case "unreachable":
+        return auth
+          ? ["red", "laneHealthKeyDead", "laneAdviceAuth"]
+          : ["yellow", "laneHealthConnErr", "laneAdviceConnErr"];
+      default:
+        return ["gray", "laneHealthNoToken", ""];
+    }
+  })();
+  // tooltip：第一行「是什么+怎么办」的大白话，第二行原始报文，随后逐模型失败明细。
+  const advice = adviceKey ? t(adviceKey) : "";
   const title = [
     advice,
     advice !== health.detail ? health.detail : "",
@@ -61,17 +84,11 @@ function HealthChip({
     .join("\n");
   return (
     <span
-      className={`rd-lane-health is-${health.status}`}
+      className={`rd-lane-health is-${light} ${health.status === "checking" ? "is-checking" : ""}`}
       title={title || undefined}
     >
       <i />
-      {t(key)}
-      {health.status === "unreachable" && health.reason && (
-        <em className="rd-lane-reason">{t(`laneReason${reasonKey}`)}</em>
-      )}
-      {health.modelCount != null && health.status === "ok" && (
-        <em>{health.modelCount}</em>
-      )}
+      {t(labelKey)}
       <button
         type="button"
         className="rd-lane-probe"
@@ -81,7 +98,6 @@ function HealthChip({
         onClick={onProbe}
       >
         <Activity size={11} />
-        {t("laneProbe")}
       </button>
     </span>
   );
