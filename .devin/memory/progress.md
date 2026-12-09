@@ -1013,3 +1013,9 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - **关键自愈断链修复**（原为空话）：①探测确认 lane key 失效(401/403)→本地丢弃缓存 ②ensure_group_lane 对已物化线路也 ensure_group_token 并轮换 key（原实现直接拿死 key 重同步）③站内复用跳过 status 2/3/4 禁用令牌
 - 测试重写：ensure_group_lane_rotates_key_on_existing_universal 替换旧的 no-network 断言
 - 名称列加宽 minmax(170px,1.3fr) + 实测钮图标化
+
+## defer_loading 协议净化 + RequestFault 启动崩溃（12-09 晚）
+- 用户报 502 defer_loading 错误。对照实验实锤：Codex 客户端发 defer_loading 工具但不带协议必需的 tool_search；直连官方后端兜底、走中转即暴露。RelayDesk 透传本身无损（defer+tool_search 过代理 200）
+- 修复1：prepare_upstream_request_body 前置 sanitize_deferred_tools——缺 tool_search 时剥 defer_loading 降级即时加载（比注入 tool_search 安全）
+- 修复2（更严重 latent bug）：rest.rs rebuild_failure 缺 RequestFault 守卫 → 重启重建休息表时击中 unreachable! panic → tokio worker 死、代理半初始化空回复。实验的 400 毒化了 30min 重建窗口，beta 重启即崩
+- 教训：grep -c 无匹配时退出码 1，&& 链会断——验证链用分号或独立步骤
