@@ -4469,7 +4469,51 @@ fn is_protected_local_proxy_override_header(name: &http::HeaderName) -> bool {
 }
 
 fn prepare_upstream_request_body(request_body: Value) -> Value {
-    canonicalize_value(filter_private_params_with_whitelist(request_body, &[]))
+    canonicalize_value(filter_private_params_with_whitelist(
+        sanitize_deferred_tools(request_body),
+        &[],
+    ))
+}
+
+/// Responses API 延迟加载协议净化：客户端发出带 `defer_loading` 的工具时，
+/// 协议要求同时声明 `tool_search` 工具（上游严格校验，缺了直接 400/502）。
+/// 官方后端会兜底注入，中转站/三方上游不会——直连官方能跑的客户端配置
+/// 经过中转就全线报错。缺 tool_search 时剥掉 defer_loading 降级为即时
+/// 加载：客户端对即时工具完全兼容，代价只是放弃懒加载优化。
+/// 不选注入 tool_search 的原因：不认识该工具类型的上游会把外来类型当错误，
+/// 而 defer_loading 缺 tool_search 本来就是无效载荷，剥掉不会更糟。
+fn sanitize_deferred_tools(request_body: Value) -> Value {
+    let Value::Object(mut map) = request_body else {
+        return request_body;
+    };
+    let Some(tools) = map.get("tools").and_then(|v| v.as_array()) else {
+        return Value::Object(map);
+    };
+    let has_search = tools
+        .iter()
+        .any(|t| t.get("type").and_then(|v| v.as_str()) == Some("tool_search"));
+    let has_deferred = tools
+        .iter()
+        .any(|t| t.get("defer_loading").and_then(|v| v.as_bool()) == Some(true));
+    if has_search || !has_deferred {
+        return Value::Object(map);
+    }
+    let stripped: Vec<Value> = tools
+        .iter()
+        .map(|t| {
+            let mut t = t.clone();
+            if let Value::Object(obj) = &mut t {
+                obj.remove("defer_loading");
+            }
+            t
+        })
+        .collect();
+    log::info!(
+        "[BodyFilter] 客户端未声明 tool_search，已剥离 {} 个工具的 defer_loading 降级即时加载",
+        stripped.len()
+    );
+    map.insert("tools".to_string(), Value::Array(stripped));
+    Value::Object(map)
 }
 
 fn log_prompt_cache_trace(
@@ -4906,6 +4950,38 @@ mod tests {
             short_value_hash(Some(&left)),
             short_value_hash(Some(&right))
         );
+    }
+
+    #[test]
+    fn sanitize_deferred_tools_strips_only_when_tool_search_missing() {
+        // 缺 tool_search：defer_loading 被剥离（降级即时加载）
+        let body = json!({
+            "model": "gpt-6-astra",
+            "tools": [
+                {"type": "function", "name": "a", "defer_loading": true},
+                {"type": "function", "name": "b"}
+            ]
+        });
+        let prepared = prepare_upstream_request_body(body);
+        assert!(prepared["tools"][0].get("defer_loading").is_none());
+        assert_eq!(prepared["tools"][0]["name"], "a");
+        assert!(prepared["tools"][1].get("defer_loading").is_none());
+
+        // 有 tool_search：协议完整，原样保留
+        let intact = json!({
+            "tools": [
+                {"type": "function", "name": "a", "defer_loading": true},
+                {"type": "tool_search"}
+            ]
+        });
+        let prepared = prepare_upstream_request_body(intact);
+        assert_eq!(prepared["tools"][0]["defer_loading"], true);
+        assert_eq!(prepared["tools"][1]["type"], "tool_search");
+
+        // 无 defer_loading：不碰
+        let plain = json!({"tools": [{"type": "function", "name": "a"}]});
+        let prepared = prepare_upstream_request_body(plain.clone());
+        assert_eq!(prepared["tools"], plain["tools"]);
     }
 
     #[test]
