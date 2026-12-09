@@ -1019,3 +1019,8 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 修复1：prepare_upstream_request_body 前置 sanitize_deferred_tools——缺 tool_search 时剥 defer_loading 降级即时加载（比注入 tool_search 安全）
 - 修复2（更严重 latent bug）：rest.rs rebuild_failure 缺 RequestFault 守卫 → 重启重建休息表时击中 unreachable! panic → tokio worker 死、代理半初始化空回复。实验的 400 毒化了 30min 重建窗口，beta 重启即崩
 - 教训：grep -c 无匹配时退出码 1，&& 链会断——验证链用分号或独立步骤
+
+## v3.25.1 发布（12-09）——CI 镜像教训
+- GitHub Actions 当天有 incident（mac runner 容量），macos-15 首次排队 15min 被取消，rerun 后成功；mac universal 编译步本身就要 ~40min
+- **mirror-gitee job 从 US runner 传资产到 gitee 极慢/疑似卡死**（25min 只传 2 个小文件）——v3.25.1 是自动镜像首飞即暴露。已取消 CI 改本机手动镜像（368MB 几分钟完）。下版本前需优化：并发上传、或接受慢但调大超时、或保持手动
+- 手动镜像流程已验证可重复：下载 github 资产 → gitee 幂等上传（先删同名）→ 重写 latest.json URL → 推 update-feed 分支
