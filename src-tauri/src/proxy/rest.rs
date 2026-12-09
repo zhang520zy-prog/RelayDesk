@@ -366,6 +366,12 @@ impl RestTable {
     /// 休息条目。已过期的跳过（调用方先按 30 分钟窗过滤）。
     /// `age` 为失败距现在的时长，用于把 epoch 时间换算成 Instant。
     pub fn rebuild_failure(&self, key: RestKey, class: FailClass, age: Duration, now: Instant) {
+        // 与 record_failure 一致：RequestFault 是客户端自身请求问题，
+        // 不代表线路健康状况，永不入休息表——否则重建路径会击中
+        // compute_rest 的 unreachable! 直接 panic（启动即崩）。
+        if class == FailClass::RequestFault {
+            return;
+        }
         let failure = ClassifiedFailure {
             class,
             retry_after: None,
@@ -950,6 +956,21 @@ mod tests {
         t.note_slow_start(&mkey("sol"), now);
         let later = now + Duration::from_secs(1900);
         assert_eq!(t.note_slow_start(&mkey("sol"), later), 1);
+    }
+
+    // 回归：RequestFault 重建不得 panic——客户端自身请求问题不入休息表。
+    // 曾因此击中 compute_rest 的 unreachable!，重启即崩（tokio worker panic）。
+    #[test]
+    fn rebuild_failure_skips_request_fault_without_panic() {
+        let t = RestTable::new();
+        let now = Instant::now();
+        t.rebuild_failure(
+            mkey("sol"),
+            FailClass::RequestFault,
+            Duration::from_secs(60),
+            now,
+        );
+        assert!(!t.is_resting(&mkey("sol"), now));
     }
 
     // §5.1 r2 重建：30min 前失败重建仍休息；31min 前的被调用方窗口排除后无记录
