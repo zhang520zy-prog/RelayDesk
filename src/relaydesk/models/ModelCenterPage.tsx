@@ -21,6 +21,7 @@ import {
 } from "@/lib/api/relay";
 import { Action, Field } from "../ui";
 import type { ApplyReport } from "../state/useRelayApply";
+import { relayErrorKey } from "../state/relayErrors";
 import { CurrentModelCard } from "./CurrentModelCard";
 import { CustomProviders } from "./CustomProviders";
 import { ModelGroupCards } from "./ModelGroupCards";
@@ -125,10 +126,25 @@ export function ModelCenterPage({
     return relayApi
       .checkGroupHealth(group, true)
       .then((res) => setHealth((prev) => ({ ...prev, [group]: res })))
-      .catch(() =>
+      .catch((err) =>
+        // 命令级失败（会话过期/建探测令牌失败等）也是 unreachable，但绝不能
+        // 吞掉后端错误串——没有 detail 的 tooltip 只剩一句正确的废话，
+        // 用户无法分辨是网络问题还是账号问题。
         setHealth((prev) => ({
           ...prev,
-          [group]: { group, status: "unreachable" },
+          [group]: {
+            group,
+            status: "unreachable",
+            detail: (() => {
+              const raw =
+                typeof err === "string"
+                  ? err
+                  : ((err as Error)?.message ?? String(err));
+              // 命令错误多为 i18n 键（relay.session_expired 等）——翻成人话，
+              // 否则 tooltip 里一串英文键名等于没说。
+              return raw.startsWith("relay.") ? t(relayErrorKey(raw)) : raw;
+            })(),
+          },
         })),
       );
   };
