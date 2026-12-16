@@ -713,6 +713,16 @@ jobs:
               echo
               echo "> \`.tar.gz\` 为 Tauri updater 自动更新专用，无需手动下载。"
               echo
+              echo "### 系统要求"
+              echo
+              echo "| 平台 | 最低版本 | 说明 |"
+              echo "|---|---|---|"
+              echo "| macOS | **12.0 (Monterey) 及以上** | 单个 universal 包通吃 Intel 与 Apple Silicon |"
+              echo "| Windows | **Windows 10 (1809+) / 11** | 依赖 WebView2（Win11 自带；Win10 缺失时安装器自动引导）|"
+              echo "| Linux | glibc ≥ 2.35（**Ubuntu 22.04+** / Debian 12+ / Fedora 36+ 等）| 需 webkit2gtk-4.1；服务器无桌面环境不可用 |"
+              echo
+              echo "> macOS 12.x/13.x 均可正常使用；低于 12.0 的系统（11 Big Sur 及更早）无法启动。"
+              echo
               echo "### ⚠️ macOS 安装说明（未签名版本）"
               echo
               echo "当前 macOS 包未经过 Apple 签名和公证，首次打开可能提示 \`\"RelayDesk\" 已损坏，无法打开\` 或 \`无法验证开发者\`。任选一种方式解决："
@@ -907,21 +917,40 @@ jobs:
         shell: bash
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           API="https://gitee.com/api/v5/repos/zhang520zy/relay-desk-warehouse"
           TAG="${GITHUB_REF_NAME}"
           existing=$(curl -sS "$API/releases/tags/$TAG" | jq -r '.id // empty' 2>/dev/null || true)
           if [ -n "$existing" ]; then
-            echo "gitee release 已存在: id=$existing（重跑场景复用）"
+            echo "gitee release 已存在: id=$existing（重跑场景复用，仍同步正文）"
+            gh_body=$(curl -sS -H "Authorization: Bearer $GITHUB_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+              | jq -r '.body // ""')
+            if [ -n "$gh_body" ]; then
+              # gitee PATCH 是全字段校验——缺 tag_name/name 直接 400
+              curl -sS -X PATCH -H 'Content-Type: application/json' \
+                -d "$(jq -n --arg t "$GITEE_TOKEN" --arg b "$gh_body" --arg tag "$TAG" --arg name "RelayDesk $TAG" \
+                  '{access_token:$t, body:$b, tag_name:$tag, name:$name}')" \
+                "$API/releases/$existing" -o /dev/null
+            fi
             echo "release_id=$existing" >> "$GITHUB_ENV"
             exit 0
+          fi
+          # 复制 GitHub release 的真实正文（下载指引+系统要求），
+          # 让 gitee 用户同样按系统对号入座——占位行等于没封装。
+          gh_body=$(curl -sS -H "Authorization: Bearer $GITHUB_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+            | jq -r '.body // ""')
+          if [ -z "$gh_body" ]; then
+            gh_body="RelayDesk $TAG（镜像自 GitHub Release）"
           fi
           body=$(jq -n \
             --arg token "$GITEE_TOKEN" \
             --arg tag "$TAG" \
             --arg name "RelayDesk $TAG" \
-            --arg body "RelayDesk $TAG（镜像自 GitHub Release，内容一致）" \
+            --arg body "$gh_body" \
             '{access_token:$token, tag_name:$tag, name:$name, body:$body, target_commitish:"main"}')
           resp=$(curl -sS -X POST -H 'Content-Type: application/json' -d "$body" "$API/releases")
           rid=$(echo "$resp" | jq -r '.id // empty')
