@@ -2,6 +2,26 @@
 
 RelayDesk 是一个独立的桌面客户端：登录你自营的 new-api 中转站后，可以查看余额与用量、浏览分组与模型，并一键把所选模型应用（同步配置）到 Claude Code、OpenAI Codex 与 Gemini CLI，同时自动创建对应分组的 API Key。
 
+## 下载安装
+
+> 无需克隆仓库——直接在发行版页面下载对应系统的安装包即可。
+
+- **Gitee（国内推荐）**：<https://gitee.com/zhang520zy/relay-desk-warehouse/releases/latest>
+- **GitHub**：<https://github.com/zhang520zy-prog/RelayDesk/releases/latest>
+
+进入页面后按系统选择文件：
+
+| 系统 | 下载哪个文件 | 最低系统版本 |
+|---|---|---|
+| macOS（Intel / Apple Silicon 通用） | `RelayDesk-x.y.z-macOS.dmg` | macOS **12.0 (Monterey)** 及以上 |
+| Windows x64 | `RelayDesk-x.y.z-Windows-setup.exe`（安装版）或 `-Windows-Portable.zip`（绿色版） | Windows 10 (1809+) / 11 |
+| Windows ARM64 | `RelayDesk-x.y.z-Windows-arm64-setup.exe` 或 `-arm64-Portable.zip` | Windows 10 (1809+) / 11 |
+| Linux x64 | `RelayDesk-x.y.z-Linux-x86_64.AppImage`（免安装）/ `.deb` / `.rpm` | Ubuntu 22.04+ / Debian 12+ / Fedora 36+ |
+| Linux ARM64 | `RelayDesk-x.y.z-Linux-arm64.AppImage` / `.deb` / `.rpm` | 同上 |
+
+> `.tar.gz` / `.sig` 是应用内自动更新专用文件，手动下载请忽略。
+> macOS 首次打开如提示"已损坏/无法验证开发者"：终端执行 `xattr -cr /Applications/RelayDesk.app` 一次即可（未做 Apple 公证所致，与更新签名校验无关）。
+
 ## 功能
 
 - **中转站账号**：登录、余额/累计消费、近 7 天用量统计
