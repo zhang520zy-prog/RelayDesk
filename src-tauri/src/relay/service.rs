@@ -638,20 +638,35 @@ impl RelayService {
             // 无刷新凭据（PAT 登录）：没有续期手段，user_self 的裁决即终审
             false
         } else {
-            match Self::try_refresh_credentials(&expected.base_url, &expected.session_cookie).await
-            {
-                Ok((jwt, cookie)) => {
-                    Self::apply_refreshed_credentials(state, &expected, jwt, cookie);
-                    false
-                }
-                Err(e) if is_auth_error(&e) => false,
-                Err(e) => !matches!(
-                    e,
-                    AppError::HttpStatus {
-                        status: 404 | 405 | 501,
-                        ..
+            // 续期必须在 auth 闸门内串行：rotation cookie 是一次性消耗品，
+            // 并发续期拿同一代旧 cookie 互相踩踏——服务端旋转后旧代即死，
+            // 回写顺序不定的败者把死代写进 vault，下次恢复整条链作废。
+            let _permit = state
+                .relay_auth_gate
+                .lock()
+                .await;
+            // 闸门内重读：等锁期间可能已被并发路径换新——token 变了就直接用新代，
+            // 绝不能再拿旧代 cookie 去刷（会顶死刚写回的新链）。
+            let current = require_account(state)?;
+            if current.access_token != expected.access_token {
+                false
+            } else {
+                match Self::try_refresh_credentials(&expected.base_url, &expected.session_cookie)
+                    .await
+                {
+                    Ok((jwt, cookie)) => {
+                        Self::apply_refreshed_credentials(state, &expected, jwt, cookie);
+                        false
                     }
-                ),
+                    Err(e) if is_auth_error(&e) => false,
+                    Err(e) => !matches!(
+                        e,
+                        AppError::HttpStatus {
+                            status: 404 | 405 | 501,
+                            ..
+                        }
+                    ),
+                }
             }
         };
         let expected = require_account(state)?;
@@ -3481,6 +3496,57 @@ mod tests {
         RelayService::ensure_fresh_session(&state).await;
         // 会话存活、凭据未动
         assert!(state.relay_session.read().unwrap().is_some());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_refresh_account_consumes_cookie_generation_only_once() {
+        // 回归：rotation cookie 是一次性消耗品。两个并发 refresh_account
+        // 不得各拿旧代 cookie 各刷一次——败者回写死代进 vault 即"掉账号"。
+        use axum::{routing::get, routing::post, Json, Router};
+        let refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = refreshes.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route("/api/user/auth/refresh", post(move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // 拖慢响应放大竞态窗口
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    (
+                        axum::http::StatusCode::OK,
+                        [("set-cookie", "session=rotated; Path=/api/user/auth; HttpOnly")],
+                        Json(json!({"success":true,"data":{"access_token":"fresh-jwt","session":{"sid":"s1"}}})),
+                    )
+                }
+            }))
+            .route("/api/user/self", get(|| async {
+                Json(json!({"success":true,"data":{"id":7,"username":"tester","quota":42,"used_quota":3}}))
+            }))
+            .route("/api/status", get(|| async { Json(json!({"success":true,"data":{"quota_per_unit":500000}})) }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let state = Arc::new(AppState::new(Arc::new(Database::memory().unwrap())));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.access_token = "stale-jwt".into();
+        account.session_cookie = "session=old-refresh".into();
+        RelayService::set_session(&state, Some(account)).unwrap();
+        let (first, second) = {
+            let a = state.clone();
+            let b = state.clone();
+            tokio::join!(
+                async move { RelayService::refresh_account(&a).await },
+                async move { RelayService::refresh_account(&b).await },
+            )
+        };
+        assert!(first.is_ok() && second.is_ok());
+        assert_eq!(
+            refreshes.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "并发刷新不得重复消耗 cookie 代"
+        );
         server.abort();
     }
 

@@ -1049,3 +1049,12 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 决策与理由：三层防护 ①`ensure_fresh_session` 机会性静默续期（JWT exp 解析，临期 240s 内用 session cookie 换新，失败不传播交响应式链路；非 JWT 形态=长效令牌不续）②lib.rs 后台 60s 保活巡检 ③apply_model 入口 pre-flight 续期 + 前端 useRelayApply pending 后等 2.8s 自动重试一次（新 requestId）
 - 验证：relay::service 51/51（新增 jwt_expiry/session_needs_renewal/ensure_fresh×3）；applyRetry.test.tsx 3/3
 - 待办：全量 lib+vitest+clippy → beta 打包装机 → 提交推送
+
+## 2026-12-18 04:00 — 掉账号根因=rotation 竞态；环境自查根因=失效半径误伤
+- 目标：①记住登录不再掉 ②环境部署页 AI 工具自查不再频繁触发
+- 已确认事实（一手证据）：
+  ①try_refresh_credentials 在 refresh_account 中无闸门调用（login/restore/ensure_fresh 都有 relay_auth_gate）——rotation cookie 一次性消耗，并发续期拿同代旧 cookie 互踩，败者把死代回写 vault → 下次恢复 401 → saved_login_expired"掉账号"；beta 日志 12-02 14:23 JWT 401→续期→14:27 重启恢复即被拒，时间线吻合；vault 回写零失败记录排除持久化问题
+  ②环境页查询本身已 refetchOnWindowFocus:false+staleTime:Infinity，但 useRelaySession refreshAccount 成功后 invalidateQueries(refetchType:"active") 误伤本机探测类查询（environment/codex-image 与会话无关）——15min JWT 死一次切窗回来就触发一次全量重查
+- 决策与理由：①refresh_account 续期收进 relay_auth_gate（lock().await 非 try——并发者等锁后双检 token 变了就跳过，绝不能拿旧代 cookie 再刷）；无重入路径（activate_access_token/ensure_fresh 不回调 refresh_account），无死锁 ②失效断言排除 environment/codex-image/dataPath/env-fix-plan——满足"首启自查+手动重查"
+- 验证：新增并发单次消耗回归测试（计数器 fixture，80ms 延迟放大竞态窗口）
+- 待办：全量验证 → 打 beta → 提交推送（91e3264a 已在本地）

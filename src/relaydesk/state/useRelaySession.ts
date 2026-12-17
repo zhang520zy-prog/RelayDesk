@@ -142,10 +142,18 @@ export function useRelaySession() {
         setError(null);
         // 会话换新成功：把此前因 401/pending 失败的激活查询统一重取，
         // 页面数据静默恢复（账号数据刚写过，跳过自身）。
+        // 本机探测类查询（环境部署/工具安装/镜像状态）与中继会话无关，
+        // 被误伤会让用户每次切窗回来都看一遍"正在检查"——排除在失效半径外。
         void client.invalidateQueries({
           refetchType: "active",
           predicate: (q) =>
-            !(q.queryKey[0] === "relay" && q.queryKey[1] === "account"),
+            !(q.queryKey[0] === "relay" && q.queryKey[1] === "account") &&
+            !(
+              q.queryKey[0] === "relaydesk" &&
+              ["environment", "codex-image", "dataPath", "env-fix-plan"].includes(
+                String(q.queryKey[1]),
+              )
+            ),
         });
         return true;
       }
