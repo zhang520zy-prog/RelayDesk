@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="RD Probe" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<title>RD PWA Probe</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 0; padding: 20px; background: #f4f8f7; color: #213730; }
+  h1 { font-size: 20px; } h2 { font-size: 15px; margin: 22px 0 8px; }
+  .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 10px; box-shadow: 0 1px 2px rgba(25,62,47,.06); }
+  button { min-height: 44px; padding: 0 16px; border-radius: 10px; border: none; background: #126555; color: #fff; font-size: 15px; margin: 4px 4px 4px 0; }
+  button.secondary { background: #e8f2ee; color: #213730; }
+  pre { font-size: 12px; background: #f2f7f5; padding: 10px; border-radius: 8px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow-y: auto;}
+  .ok { color: #16704e; font-weight: 600; } .bad { color: #ba3449; font-weight: 600; } .warn { color: #8b571b; }
+  .kv { font-size: 13px; margin: 3px 0; }
+</style>
+</head>
+<body>
+<h1>RelayDesk PWA 通道探测（B-S1）</h1>
+
+<div class="card">
+  <div class="kv">UA: <span id="ua"></span></div>
+  <div class="kv">standalone 模式: <b id="standalone"></b></div>
+  <div class="kv">打开来源参数: <b id="srcref"></b></div>
+  <div class="kv">iOS 版本(推测): <b id="iosver"></b></div>
+</div>
+
+<h2>① Service Worker</h2>
+<div class="card">
+  <button onclick="regSW()">注册 SW</button>
+  <pre id="swlog">未注册</pre>
+</div>
+
+<h2>② 存储连续性（Safari ↔ 主屏应用）</h2>
+<div class="card">
+  <button onclick="writeStorage()">写入测试值</button>
+  <button class="secondary" onclick="readStorage()">读取</button>
+  <pre id="storagelog">—</pre>
+  <div class="kv warn">流程：Safari 里写入 → 添加到主屏幕 → 主屏应用里读取，比对是否一致</div>
+</div>
+
+<h2>③ 推送</h2>
+<div class="card">
+  <button onclick="subscribePush()">申请权限并订阅</button>
+  <button class="secondary" onclick="sendTestPush()">发一条测试推送</button>
+  <pre id="pushlog">—</pre>
+  <div class="kv warn">点通知后应打开 /?from=notification，顶部「打开来源参数」应显示 from=notification</div>
+</div>
+
+<h2>④ 事件流（SSE）断开与重连</h2>
+<div class="card">
+  <button onclick="startSSE()">连接事件流</button>
+  <button class="secondary" onclick="stopSSE()">断开</button>
+  <pre id="sselog">—</pre>
+  <div class="kv warn">切后台再回来、Wi-Fi 切蜂窝，观察：是否断线、重连耗时、游标是否连续（有无跳号/重号）</div>
+</div>
+
+<script src="/probe.js"></script>
+</body>
+</html>
