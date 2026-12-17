@@ -685,11 +685,57 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           NOTES_FILE="docs/releases/${TAG}.md"
+          # 下载指引+系统要求块：每个版本强制附带——封装信息不可缺失。
+          # 两条路径（版本日志/回退生成）共用此块。
+          cat > download-block.md <<'DLBLOCK'
+
+          ---
+
+          ### 下载
+
+          - **macOS**: `RelayDesk-${TAG}-macOS.dmg`（推荐）或 `.zip`（解压即用）
+          - **Windows (x86_64)**: `RelayDesk-${TAG}-Windows-setup.exe`（安装版）或 `-Portable.zip`（绿色版）
+          - **Windows (ARM64)**: `RelayDesk-${TAG}-Windows-arm64-setup.exe` 或 `-Portable.zip`
+          - **Linux (x86_64)**: `RelayDesk-${TAG}-Linux-x86_64.AppImage` / `.deb` / `.rpm`
+          - **Linux (ARM64)**: `RelayDesk-${TAG}-Linux-arm64.AppImage` / `.deb` / `.rpm`
+
+          > `.tar.gz` 为 Tauri updater 自动更新专用，无需手动下载。
+
+          ### 系统要求
+
+          | 平台 | 最低版本 | 说明 |
+          |---|---|---|
+          | macOS | **12.0 (Monterey) 及以上** | 单个 universal 包通吃 Intel 与 Apple Silicon |
+          | Windows | **Windows 10 (1809+) / 11** | 依赖 WebView2（Win11 自带；Win10 缺失时安装器自动引导） |
+          | Linux | glibc ≥ 2.35（**Ubuntu 22.04+** / Debian 12+ / Fedora 36+ 等） | 需 webkit2gtk-4.1；服务器无桌面环境不可用 |
+
+          > macOS 12.x/13.x 均可正常使用；低于 12.0 的系统（11 Big Sur 及更早）无法启动。
+
+          ### ⚠️ macOS 安装说明（未签名版本）
+
+          当前 macOS 包未经过 Apple 签名和公证，首次打开可能提示 `"RelayDesk" 已损坏，无法打开` 或 `无法验证开发者`。任选一种方式解决：
+
+          **方法 A（推荐）**：终端执行一次
+          ```bash
+          xattr -cr /Applications/RelayDesk.app
+          ```
+
+          **方法 B**：右键点击 RelayDesk → `打开` → 弹窗中再点 `打开`
+
+          **方法 C**：系统设置 → 隐私与安全性 → 安全性 → 点击 `仍要打开`
+
+          > 上述提示来自 Gatekeeper 对未签名应用的默认拦截，与热更新签名无关（Tauri updater 另有 .sig 校验）。
+          DLBLOCK
+          sed -i "s/\${TAG}/$TAG/g" download-block.md
+
           if [ -f "$NOTES_FILE" ]; then
-            # 优先使用随版本提交的更新日志；正文文件已含下载指引
+            # 版本日志为正文主体；下载指引+系统要求若缺失则强制补齐
             cp "$NOTES_FILE" release-body.md
+            if ! grep -q '### 系统要求' release-body.md; then
+              cat download-block.md >> release-body.md
+            fi
           else
-            # 无日志文件时回退：从上一个 tag 生成变更摘要 + 通用下载指引
+            # 无日志文件时回退：从上一个 tag 生成变更摘要
             {
               echo "## RelayDesk ${TAG}"
               echo
@@ -701,43 +747,8 @@ jobs:
               else
                 git log -20 --pretty='- %s' --no-merges || true
               fi
-              echo
-              echo "---"
-              echo "### 下载"
-              echo
-              echo "- **macOS**: \`RelayDesk-${TAG}-macOS.dmg\`（推荐）或 \`.zip\`（解压即用）"
-              echo "- **Windows (x86_64)**: \`RelayDesk-${TAG}-Windows-setup.exe\`（安装版）或 \`-Portable.zip\`（绿色版）"
-              echo "- **Windows (ARM64)**: \`RelayDesk-${TAG}-Windows-arm64-setup.exe\` 或 \`-Portable.zip\`"
-              echo "- **Linux (x86_64)**: \`RelayDesk-${TAG}-Linux-x86_64.AppImage\` / \`.deb\` / \`.rpm\`"
-              echo "- **Linux (ARM64)**: \`RelayDesk-${TAG}-Linux-arm64.AppImage\` / \`.deb\` / \`.rpm\`"
-              echo
-              echo "> \`.tar.gz\` 为 Tauri updater 自动更新专用，无需手动下载。"
-              echo
-              echo "### 系统要求"
-              echo
-              echo "| 平台 | 最低版本 | 说明 |"
-              echo "|---|---|---|"
-              echo "| macOS | **12.0 (Monterey) 及以上** | 单个 universal 包通吃 Intel 与 Apple Silicon |"
-              echo "| Windows | **Windows 10 (1809+) / 11** | 依赖 WebView2（Win11 自带；Win10 缺失时安装器自动引导）|"
-              echo "| Linux | glibc ≥ 2.35（**Ubuntu 22.04+** / Debian 12+ / Fedora 36+ 等）| 需 webkit2gtk-4.1；服务器无桌面环境不可用 |"
-              echo
-              echo "> macOS 12.x/13.x 均可正常使用；低于 12.0 的系统（11 Big Sur 及更早）无法启动。"
-              echo
-              echo "### ⚠️ macOS 安装说明（未签名版本）"
-              echo
-              echo "当前 macOS 包未经过 Apple 签名和公证，首次打开可能提示 \`\"RelayDesk\" 已损坏，无法打开\` 或 \`无法验证开发者\`。任选一种方式解决："
-              echo
-              echo "**方法 A（推荐）**：终端执行一次"
-              echo '```bash'
-              echo "xattr -cr /Applications/RelayDesk.app"
-              echo '```'
-              echo
-              echo "**方法 B**：右键点击 RelayDesk → \`打开\` → 弹窗中再点 \`打开\`"
-              echo
-              echo "**方法 C**：系统设置 → 隐私与安全性 → 安全性 → 点击 \`仍要打开\`"
-              echo
-              echo "> 上述提示来自 Gatekeeper 对未签名应用的默认拦截，与热更新签名无关（Tauri updater 另有 .sig 校验）。"
             } > release-body.md
+            cat download-block.md >> release-body.md
           fi
           echo "=== release body ===" && cat release-body.md
 
