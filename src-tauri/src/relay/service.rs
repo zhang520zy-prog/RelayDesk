@@ -597,6 +597,38 @@ impl RelayService {
         }
     }
 
+    /// 机会性静默续期：JWT 临期且有刷新凭据时直接换新，让 15 分钟过期
+    /// 对用户不可见。纯择优——失败（网络抖动/凭据已死）不传播，调用方
+    /// 继续用现有凭据，生死由响应式链路（refresh_account）权威裁决。
+    pub async fn ensure_fresh_session(state: &AppState) {
+        let Ok(mut expected) = require_account(state) else {
+            return;
+        };
+        if !session_needs_renewal(&expected, chrono::Utc::now().timestamp()) {
+            return;
+        }
+        // 与登录/恢复互斥，但不等待——并发时一个续期就够了
+        let Ok(_permit) = state.relay_auth_gate.try_lock() else {
+            return;
+        };
+        // 拿到闸门后重新确认：可能刚被并发路径换新
+        if let Ok(fresh) = require_account(state) {
+            expected = fresh;
+        }
+        if !session_needs_renewal(&expected, chrono::Utc::now().timestamp()) {
+            return;
+        }
+        match Self::try_refresh_credentials(&expected.base_url, &expected.session_cookie).await {
+            Ok((jwt, cookie)) => {
+                Self::apply_refreshed_credentials(state, &expected, jwt, cookie);
+                log::info!("[Relay] 会话凭据到期前静默续期完成");
+            }
+            Err(error) => {
+                log::info!("[Relay] 静默续期不可用（{error}），保持现状交响应式链路裁决");
+            }
+        }
+    }
+
     /// 刷新额度与账号信息
     pub async fn refresh_account(state: &AppState) -> Result<RelayAccountInfo, AppError> {
         let expected = require_account(state)?;
@@ -1390,6 +1422,9 @@ impl RelayService {
         progress: impl Fn(&str, Option<&str>) + Send + Sync + 'static,
     ) -> Result<Vec<RelayApplyResult>, AppError> {
         let _permit = apply_gate().try_enter()?;
+        // 应用前先机会性续期：JWT 临期时在这里换新，避免同步链第一跳
+        // 就撞 401——mutation 不像查询能静默重取，失败就是用户可见的"应用失败"。
+        Self::ensure_fresh_session(state).await;
         let mut account = require_account(state)?;
         resolve_apply_targets(&account.apply_apps, target_apps)?;
         let client = RelayClient::for_account(&account);
@@ -1956,6 +1991,34 @@ fn require_account(state: &AppState) -> Result<RelayAccount, AppError> {
 
 fn session_expired_error() -> AppError {
     AppError::Message("relay.session_expired".to_string())
+}
+
+/// 到期前多少秒触发机会性续期。JWT 服务端 TTL 15min，后台巡检 60s 一轮，
+/// margin 必须大于巡检周期，令牌才能保证在到期前被换掉。
+const SESSION_RENEW_MARGIN_SECS: i64 = 240;
+
+/// 解析 JWT payload 的 exp（秒级 unix）。非三段式/无 exp 的令牌
+/// （系统访问令牌、PAT）返回 None——那些是长效凭据，不需要续期。
+fn jwt_expiry_ts(token: &str) -> Option<i64> {
+    use base64::Engine;
+    let payload = token.split('.').nth(1)?;
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
+    let value: Value = serde_json::from_slice(&decoded).ok()?;
+    value.get("exp")?.as_i64()
+}
+
+/// JWT 在 margin 秒内到期（或已到期）且有刷新凭据 => 值得机会性续期。
+fn session_needs_renewal(account: &RelayAccount, now_secs: i64) -> bool {
+    if account.session_cookie.trim().is_empty() || account.access_token.is_empty() {
+        return false;
+    }
+    match jwt_expiry_ts(&account.access_token) {
+        Some(exp) => exp - now_secs < SESSION_RENEW_MARGIN_SECS,
+        // 非 JWT 形态 = 长效凭据（系统令牌/PAT），无需续期
+        None => false,
+    }
 }
 
 fn same_active_session(left: &RelayAccount, right: &RelayAccount) -> bool {
@@ -3312,6 +3375,112 @@ mod tests {
         assert_eq!(saved.access_token, "fresh-jwt");
         assert!(saved.session_cookie.contains("session=rotated-refresh"));
         assert!(saved.session_cookie.contains("hint=1"));
+        server.abort();
+    }
+
+    fn jwt_with_exp(exp: i64) -> String {
+        use base64::Engine;
+        let enc = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let header = enc.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = enc.encode(format!(r#"{{"exp":{exp},"sub":"u"}}"#));
+        format!("{header}.{payload}.sig")
+    }
+
+    #[test]
+    fn jwt_expiry_ts_reads_exp_and_ignores_opaque_tokens() {
+        let token = jwt_with_exp(1_700_000_000);
+        assert_eq!(jwt_expiry_ts(&token), Some(1_700_000_000));
+        assert_eq!(jwt_expiry_ts("sk-opaque-pat"), None);
+        assert_eq!(jwt_expiry_ts(""), None);
+        assert_eq!(jwt_expiry_ts("a.b.c"), None);
+    }
+
+    #[test]
+    fn session_needs_renewal_only_for_expiring_jwt_with_cookie() {
+        let now = chrono::Utc::now().timestamp();
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.session_cookie = "session=refresh".into();
+        // 新鲜 JWT：不续
+        account.access_token = jwt_with_exp(now + 900);
+        assert!(!session_needs_renewal(&account, now));
+        // 临期 JWT（margin 内）：续
+        account.access_token = jwt_with_exp(now + 60);
+        assert!(session_needs_renewal(&account, now));
+        // 已过期：续
+        account.access_token = jwt_with_exp(now - 5);
+        assert!(session_needs_renewal(&account, now));
+        // 无刷新凭据：不续（没有续期手段）
+        account.session_cookie.clear();
+        assert!(!session_needs_renewal(&account, now));
+        // 长效不透明令牌（系统令牌/PAT）：不续
+        account.session_cookie = "session=refresh".into();
+        account.access_token = "opaque-system-token".into();
+        assert!(!session_needs_renewal(&account, now));
+    }
+
+    #[tokio::test]
+    async fn ensure_fresh_session_silently_renews_expiring_jwt() {
+        let (base, server) =
+            refresh_model_fixture(axum::http::StatusCode::OK, axum::http::StatusCode::OK).await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.access_token = jwt_with_exp(chrono::Utc::now().timestamp() + 30);
+        account.session_cookie = "session=old-refresh".into();
+        RelayService::set_session(&state, Some(account)).unwrap();
+        RelayService::ensure_fresh_session(&state).await;
+        let session = state.relay_session.read().unwrap().clone().unwrap();
+        assert_eq!(session.access_token, "fresh-jwt");
+        assert!(session.session_cookie.contains("session=rotated-refresh"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ensure_fresh_session_leaves_fresh_or_opaque_tokens_untouched() {
+        let (base, server) =
+            refresh_model_fixture(axum::http::StatusCode::OK, axum::http::StatusCode::OK).await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.session_cookie = "session=old-refresh".into();
+        // 新鲜 JWT：原样保留（不应产生任何续期请求）
+        let fresh = jwt_with_exp(chrono::Utc::now().timestamp() + 900);
+        account.access_token = fresh.clone();
+        RelayService::set_session(&state, Some(account.clone())).unwrap();
+        RelayService::ensure_fresh_session(&state).await;
+        assert_eq!(
+            state.relay_session.read().unwrap().clone().unwrap().access_token,
+            fresh
+        );
+        // 不透明长效令牌：同样原样保留
+        account.access_token = "opaque-system-token".into();
+        RelayService::set_session(&state, Some(account)).unwrap();
+        RelayService::ensure_fresh_session(&state).await;
+        assert_eq!(
+            state.relay_session.read().unwrap().clone().unwrap().access_token,
+            "opaque-system-token"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ensure_fresh_session_swallows_renewal_failure() {
+        // 续期端点 401（凭据真死）：不传播错误、不销毁会话——
+        // 生死裁决权在响应式链路，不在机会性续期。
+        let (base, server) = refresh_model_fixture(
+            axum::http::StatusCode::UNAUTHORIZED,
+            axum::http::StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.access_token = jwt_with_exp(chrono::Utc::now().timestamp() + 30);
+        account.session_cookie = "session=dead".into();
+        RelayService::set_session(&state, Some(account)).unwrap();
+        RelayService::ensure_fresh_session(&state).await;
+        // 会话存活、凭据未动
+        assert!(state.relay_session.read().unwrap().is_some());
         server.abort();
     }
 

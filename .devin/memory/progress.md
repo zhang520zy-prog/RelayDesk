@@ -1032,3 +1032,20 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - v3.25.1 两端正文已 live 修补；README 加下载区置顶（releases/latest 直达+按系统对号入座表）
 - gitee 平台限制：匿名浏览器下载可能弹验证码/登录墙，直链程序化下载畅通（不影响 updater）
 - yaml 陷阱：heredoc 内容在 yaml 块标量里必须统一缩进，否则 --- 会被当成新文档
+
+## 2025-12-18 — Mobile 远控调研完成，产品方向已定（待 MVP 范围决策）
+- 目标：评估"手机远程控制 PC 上 AI 会话"可行性，调研 dsh-Go/dsh-remote 竞品
+- 方向（用户拍板）：手机=控制端只做监控/审批/追问/切线路；不做远程桌面、不做手机本机执行、不管其他 PC 远控需求
+- 交付：`mobile/dsh-remote-products-research.md`（竞品逻辑+不足+对比表）、`mobile/handoff.md`（接续文档：现有资产、三层能力分层、安全红线、5个待决策问题）
+- 关键判断：RelayDesk 差异化=代理层在流量路径上（session↔线路/错误/token 关联），竞品全部强绑 DSH 生态；许可证坑 dsh-Go=AGPL、mrRisega=PolyForm-NC 不可抄
+- 能力分层共识：①远程观察→②CLI resume 追问→③PTY 托管任务，不跳级；任意会话=只读+推断状态，托管会话=精确控制
+- 安全红线：15721 代理端口绝不暴露；远程 Host=独立服务/端口/配对/幂等 mutation 禁重放；launch_session_terminal 的任意命令执行不得暴露给手机
+- 待用户决策：MVP 范围(观察+通知 vs 含追问)、PWA vs 原生、通知方案(后台 WS 不可靠)、网络模式(LAN/Tailscale vs relay)
+
+## 2026-12-18 03:35 — 会话 15min 过期导致「应用失败」根治（进行中：验证）
+- 目标：消除切换分组时"会话已过期，正在自动续期，请稍后重试"的反复出现
+- 已确认事实：站 www.shenlanqaq.com 对 /api/user/token 恒返回 `HTTP 403 insufficient privileges`（beta 日志多次）→ 长效系统令牌不可得，会话只能靠 15min JWT 存活；401 到期是常态（service.rs 注释自述）；查询类错误前端可静默自愈，但 apply 等 mutation 失败即用户可见，须手动重试（useRelaySession.ts heal 链只 invalidateQueries 不重放 mutation）
+- 已排除：修复系统令牌交换——服务端权限拒绝，客户端无解
+- 决策与理由：三层防护 ①`ensure_fresh_session` 机会性静默续期（JWT exp 解析，临期 240s 内用 session cookie 换新，失败不传播交响应式链路；非 JWT 形态=长效令牌不续）②lib.rs 后台 60s 保活巡检 ③apply_model 入口 pre-flight 续期 + 前端 useRelayApply pending 后等 2.8s 自动重试一次（新 requestId）
+- 验证：relay::service 51/51（新增 jwt_expiry/session_needs_renewal/ensure_fresh×3）；applyRetry.test.tsx 3/3
+- 待办：全量 lib+vitest+clippy → beta 打包装机 → 提交推送

@@ -134,10 +134,29 @@ export function useRelayApply(
         },
       );
       if (!isCurrent()) return;
-      const returned = await relayApi.applyModel(group, model, {
-        requestId,
-        targetApps: selected,
-      });
+      const attempt = (reqId: string) =>
+        relayApi.applyModel(group, model, {
+          requestId: reqId,
+          targetApps: selected,
+        });
+      let returned;
+      try {
+        returned = await attempt(requestId);
+      } catch (first) {
+        if (relayErrorKey(first) !== "sessionRefreshPending" || !isCurrent())
+          throw first;
+        // JWT 15min 到期是常态——续期由 useRelaySession 的订阅自动触发，
+        // 等它完成后静默重试一次。mutation 不像查询能自动重取，
+        // 没有这层兜底用户只能眼睁睁看着"应用失败"再手动点一遍。
+        await new Promise((resolve) => setTimeout(resolve, 2800));
+        if (!isCurrent()) return;
+        const retryId = crypto.randomUUID();
+        active.current = retryId;
+        setReport((old) =>
+          old ? { ...old, operationId: retryId, phase: "preparing" } : old,
+        );
+        returned = await attempt(retryId);
+      }
       if (!isCurrent()) return;
       // Missing results are failures, never infer success from an empty response.
       const results = [

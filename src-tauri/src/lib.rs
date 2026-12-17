@@ -1314,6 +1314,26 @@ pub fn run() {
                     }
                 });
 
+                // 中转站会话保活巡检：部分站点禁用系统访问令牌（403），会话只能靠
+                // 15min JWT 存活。每 60s 检查一次，临期即机会性静默续期——
+                // 让用户切换分组/同步配置不再撞"会话已过期"。函数内部自带
+                // 早退（无会话/凭据长效/JWT 尚新鲜），空转成本为零。
+                {
+                    let keepalive_handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        const SESSION_KEEPALIVE_INTERVAL_SECS: u64 = 60;
+                        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+                            SESSION_KEEPALIVE_INTERVAL_SECS,
+                        ));
+                        loop {
+                            interval.tick().await;
+                            let state = keepalive_handle.state::<AppState>();
+                            crate::relay::RelayService::ensure_fresh_session(state.inner())
+                                .await;
+                        }
+                    });
+                }
+
                 // Session log usage sync: 启动时同步一次，之后每 60 秒检查
                 let db_for_session_sync = state.db.clone();
                 tauri::async_runtime::spawn(async move {
