@@ -1,0 +1,101 @@
+/* RelayDesk mobile design tokens — copied from desktop src/relaydesk/design/tokens.css.
+   Brand primitive palette and semantic colors must stay in sync with desktop. */
+
+@font-face {
+  font-family: "RelayDesk Inter";
+  src: url("/fonts/inter-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --rd-teal-50: #f0faf7;
+  --rd-teal-100: #ddf3ec;
+  --rd-teal-200: #b8e5d9;
+  --rd-teal-300: #82d2bd;
+  --rd-teal-400: #53bea5;
+  --rd-teal-500: #138b78;
+  --rd-teal-600: #107866;
+  --rd-teal-700: #126555;
+  --rd-teal-800: #184c42;
+  --rd-teal-900: #173a33;
+  --rd-teal-950: #102a25;
+
+  --rd-font-ui:
+    "RelayDesk Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Microsoft YaHei", sans-serif;
+  --rd-font-code: ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --rd-control-radius: 10px;
+  --rd-panel-radius: 18px;
+  --rd-motion-micro: 120ms;
+  --rd-motion-panel: 220ms;
+  --rd-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --rd-action: var(--rd-teal-700);
+  --rd-action-hover: var(--rd-teal-800);
+  --rd-on-action: #ffffff;
+  --rd-focus: var(--rd-teal-600);
+
+  --rd-bg: #f4f8f7;
+  --rd-surface: #ffffff;
+  --rd-raised: #f2f7f5;
+  --rd-hover: #e8f2ee;
+  --rd-text: #213730;
+  --rd-muted: #536b62;
+  --rd-line: #d5e3dc;
+  --rd-teal: var(--rd-teal-700);
+  --rd-brand: var(--rd-teal-500);
+  --rd-soft: var(--rd-teal-100);
+  --rd-success: #16704e;
+  --rd-warning: #8b571b;
+  --rd-danger: #ba3449;
+
+  --rd-success-soft: #ddf2e6;
+  --rd-warning-soft: #f8ecd6;
+  --rd-danger-soft: #f9e1e5;
+  --rd-info-soft: #dceef8;
+
+  --rd-text-dim: color-mix(in srgb, var(--rd-muted) 80%, transparent);
+  --rd-text-faint: color-mix(in srgb, var(--rd-muted) 62%, transparent);
+
+  --rd-card-edge:
+    0 0 0 1px rgb(25 62 47 / 5%), 0 1px 2px rgb(25 62 47 / 5%);
+  --rd-shadow-md: 0 8px 28px rgb(25 62 47 / 6%);
+  --rd-shadow-lg: 0 24px 64px rgb(12 42 31 / 16%);
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --rd-action: #80d7bb;
+  --rd-action-hover: #a8e6d0;
+  --rd-on-action: #102a23;
+  --rd-focus: #a8e6d0;
+
+  --rd-bg: #101b18;
+  --rd-surface: #192a23;
+  --rd-raised: #20342b;
+  --rd-hover: #2a4035;
+  --rd-text: #e4eee8;
+  --rd-muted: #a3b9ad;
+  --rd-line: #334d40;
+  --rd-teal: #80d7bb;
+  --rd-soft: var(--rd-teal-950);
+  --rd-success: #81d3a6;
+  --rd-warning: #efbb72;
+  --rd-danger: #f194a0;
+
+  --rd-success-soft: #16382b;
+  --rd-warning-soft: #3a2d1a;
+  --rd-danger-soft: #3e2229;
+  --rd-info-soft: #1c3343;
+
+  --rd-card-edge:
+    inset 0 0 0 1px rgb(196 242 215 / 7%), inset 0 1px 0 rgb(196 242 215 / 4%);
+  --rd-shadow-md: 0 8px 28px rgb(0 0 0 / 14%);
+  --rd-shadow-lg: 0 24px 64px rgb(0 0 0 / 36%);
+
+  color-scheme: dark;
+}

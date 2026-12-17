@@ -1,0 +1,139 @@
+{
+  "sessions": [
+    {
+      "sid": "s-login-fix",
+      "agent": "codex",
+      "title": "修复登录超时",
+      "projectDir": "/Users/example/work/shop-app",
+      "lastActiveAt": 1766000000000,
+      "proxyLinked": true,
+      "status": {
+        "state": "error",
+        "confidence": "high",
+        "reason": {
+          "code": "failover_in_progress",
+          "params": { "from": "线路A", "to": "线路B", "httpStatus": 504 }
+        }
+      },
+      "attention": "error",
+      "model": { "requested": "gpt-5.6", "effective": "gpt-5.6-luna", "effort": "high", "overridden": true },
+      "route": { "name": "线路B" },
+      "usage": { "totalTokens": 12400 },
+      "actions": {
+        "followup": { "enabled": false, "reason": "session_busy" },
+        "resumeOnHost": { "enabled": true },
+        "modelOverride": { "enabled": true }
+      }
+    },
+    {
+      "sid": "s-payment-refactor",
+      "agent": "claude",
+      "title": "重构支付模块",
+      "projectDir": "/Users/example/work/shop-app",
+      "lastActiveAt": 1765999990000,
+      "proxyLinked": true,
+      "status": {
+        "state": "running",
+        "confidence": "high",
+        "reason": { "code": "streaming", "params": {} }
+      },
+      "attention": "none",
+      "model": { "requested": "claude-opus-4-6", "effective": "claude-opus-4-6", "effort": "high", "overridden": false },
+      "route": { "name": "稳定-主线路" },
+      "usage": { "totalTokens": 45200 },
+      "actions": {
+        "followup": { "enabled": false, "reason": "session_busy" },
+        "resumeOnHost": { "enabled": true },
+        "modelOverride": { "enabled": true }
+      }
+    },
+    {
+      "sid": "s-api-docs",
+      "agent": "gemini",
+      "title": "接口文档生成",
+      "projectDir": "/Users/example/work/docs-site",
+      "lastActiveAt": 1765999800000,
+      "proxyLinked": true,
+      "status": {
+        "state": "running",
+        "confidence": "low",
+        "reason": { "code": "process_alive_no_traffic", "params": { "minutes": 3 } }
+      },
+      "attention": "none",
+      "model": { "requested": "gemini-3-pro", "effective": "gemini-3-pro", "overridden": false },
+      "route": { "name": "线路A" },
+      "usage": { "totalTokens": 8100 },
+      "actions": {
+        "followup": { "enabled": false, "reason": "session_busy" },
+        "resumeOnHost": { "enabled": true },
+        "modelOverride": { "enabled": true }
+      }
+    },
+    {
+      "sid": "s-sidebar-bug",
+      "agent": "claude",
+      "title": "侧边栏错位排查",
+      "projectDir": "/Users/example/work/shop-app",
+      "lastActiveAt": 1765997000000,
+      "proxyLinked": true,
+      "status": {
+        "state": "idle",
+        "confidence": "high",
+        "reason": { "code": "idle", "params": {} }
+      },
+      "attention": "none",
+      "model": { "requested": "claude-sonnet-4-6", "effective": "claude-sonnet-4-6", "effort": "medium", "overridden": false },
+      "route": { "name": "稳定-主线路" },
+      "usage": { "totalTokens": 23800 },
+      "actions": {
+        "followup": { "enabled": true },
+        "resumeOnHost": { "enabled": true },
+        "modelOverride": { "enabled": true }
+      }
+    },
+    {
+      "sid": "s-devin-local",
+      "agent": "codex",
+      "title": "本地脚本整理（未走代理）",
+      "projectDir": "/Users/example/work/scripts",
+      "lastActiveAt": 1765990000000,
+      "proxyLinked": false,
+      "status": {
+        "state": "unknown",
+        "confidence": "low",
+        "reason": { "code": "no_signal", "params": {} }
+      },
+      "attention": "none",
+      "model": null,
+      "route": null,
+      "usage": null,
+      "actions": {
+        "followup": { "enabled": false, "reason": "not_proxy_linked" },
+        "resumeOnHost": { "enabled": false, "reason": "not_proxy_linked" },
+        "modelOverride": { "enabled": false, "reason": "not_proxy_linked" }
+      }
+    },
+    {
+      "sid": "s-readme-polish",
+      "agent": "gemini",
+      "title": "README 润色",
+      "projectDir": "/Users/example/work/docs-site",
+      "lastActiveAt": 1765980000000,
+      "proxyLinked": true,
+      "status": {
+        "state": "idle",
+        "confidence": "high",
+        "reason": { "code": "idle", "params": {} }
+      },
+      "attention": "followup_done",
+      "model": { "requested": "gemini-3-flash", "effective": "gemini-3-flash", "overridden": false },
+      "route": { "name": "线路A" },
+      "usage": { "totalTokens": 5200 },
+      "actions": {
+        "followup": { "enabled": true },
+        "resumeOnHost": { "enabled": true },
+        "modelOverride": { "enabled": true }
+      }
+    }
+  ]
+}

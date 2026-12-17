@@ -1,0 +1,8 @@
+{
+  "deviceId": "dev_example01",
+  "deviceName": "iPhone",
+  "hostId": "host_example01",
+  "hostName": "MacBook-Pro",
+  "pairedAt": 1765900000000,
+  "capabilities": ["followup", "modelOverride", "push"]
+}

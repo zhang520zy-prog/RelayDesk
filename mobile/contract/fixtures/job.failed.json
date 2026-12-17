@@ -1,0 +1,8 @@
+{
+  "jobId": "job_example01",
+  "sid": "s-login-fix",
+  "state": "failed",
+  "error": { "code": "upstream_error", "message": "upstream returned 504" },
+  "startedAt": 1766000001000,
+  "finishedAt": 1766000009000
+}

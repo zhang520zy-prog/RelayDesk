@@ -1,0 +1,23 @@
+{
+  "current": {
+    "requested": "gpt-5.6",
+    "effective": "gpt-5.6-luna",
+    "effort": "high",
+    "overridden": true,
+    "scope": "session",
+    "routeName": "线路B"
+  },
+  "applyTiming": "next_request",
+  "models": [
+    { "id": "gpt-5.6", "label": "gpt-5.6", "available": true, "efforts": ["low", "medium", "high"], "contextWarning": false },
+    { "id": "gpt-5.6-luna", "label": "gpt-5.6-luna", "available": true, "efforts": ["low", "medium", "high"], "contextWarning": false },
+    { "id": "gpt-5.6-mini", "label": "gpt-5.6-mini", "available": true, "efforts": [], "contextWarning": false },
+    {
+      "id": "claude-opus-4-6",
+      "label": "claude-opus-4-6",
+      "available": false,
+      "unavailableReason": { "code": "route_cannot_serve" },
+      "efforts": []
+    }
+  ]
+}
