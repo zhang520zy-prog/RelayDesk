@@ -1024,3 +1024,11 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - GitHub Actions 当天有 incident（mac runner 容量），macos-15 首次排队 15min 被取消，rerun 后成功；mac universal 编译步本身就要 ~40min
 - **mirror-gitee job 从 US runner 传资产到 gitee 极慢/疑似卡死**（25min 只传 2 个小文件）——v3.25.1 是自动镜像首飞即暴露。已取消 CI 改本机手动镜像（368MB 几分钟完）。下版本前需优化：并发上传、或接受慢但调大超时、或保持手动
 - 手动镜像流程已验证可重复：下载 github 资产 → gitee 幂等上传（先删同名）→ 重写 latest.json URL → 推 update-feed 分支
+
+## 发布封装强制化（12-16）
+- 用户要求：今后每个版本都要封装+写明支持系统版本
+- release.yml Prepare-release-body 重构：下载指引+系统要求表抽为共用 download-block.md，版本日志/回退两条路径都强制附带（日志缺了自动补齐）
+- gitee 镜像复制 GitHub 真实正文（含 PATCH 全字段陷阱：缺 tag_name/name 会 400）
+- v3.25.1 两端正文已 live 修补；README 加下载区置顶（releases/latest 直达+按系统对号入座表）
+- gitee 平台限制：匿名浏览器下载可能弹验证码/登录墙，直链程序化下载畅通（不影响 updater）
+- yaml 陷阱：heredoc 内容在 yaml 块标量里必须统一缩进，否则 --- 会被当成新文档
