@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CircleHelp, Loader2, RotateCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -16,11 +16,12 @@ import {
   type RelayRestartStage,
   type RelayTarget,
 } from "@/lib/api/relay";
+import { type ApplyReport, targetLabels } from "../state/useRelayApply";
 import {
-  type ApplyReport,
-  targetLabels,
-  targetTechLabels,
-} from "../state/useRelayApply";
+  desktopConsumesRelayConfig,
+  readClaudeWriteSurface,
+  type ClaudeWriteSurface,
+} from "./surfacePolicy";
 import { Action } from "../ui";
 import "./restart.css";
 
@@ -42,6 +43,74 @@ function restartErrorKey(error: unknown): string {
   if (text.includes("relay.restart_expired")) return "restartErrExpired";
   if (text.includes("relay.restart_busy")) return "restartErrBusy";
   return "restartErrGeneric";
+}
+
+type RestartSurface = "desktop" | "cli";
+
+interface RestartSurfaceRow {
+  key: string;
+  app: RelayTarget;
+  surface: RestartSurface;
+  displayName: string;
+  capability?: RelayRestartCapability;
+}
+
+const CLI_DISPLAY_NAMES: Partial<Record<RelayTarget, string>> = {
+  claude: "Claude Code CLI",
+  codex: "Codex CLI",
+  gemini: "Gemini CLI",
+  grok: "Grok CLI",
+};
+
+function cliSurfaceWritten(app: RelayTarget, claudeWrite: ClaudeWriteSurface) {
+  return app !== "claude" || claudeWrite !== "desktop";
+}
+
+function desktopSurfaceWritten(
+  app: RelayTarget,
+  claudeWrite: ClaudeWriteSurface,
+) {
+  if (!desktopConsumesRelayConfig(app)) return false;
+  return app !== "claude" || claudeWrite !== "cli";
+}
+
+function buildRestartSurfaceRows(
+  targets: RelayTarget[],
+  capabilities: RelayRestartCapability[] | null,
+  claudeWrite: ClaudeWriteSurface,
+): RestartSurfaceRow[] {
+  const rows: RestartSurfaceRow[] = [];
+  for (const app of targets) {
+    const appCapabilities = (capabilities ?? []).filter(
+      (cap) => cap.app === app,
+    );
+    if (desktopSurfaceWritten(app, claudeWrite)) {
+      for (const capability of appCapabilities.filter(
+        (cap) => cap.targetKind === "desktop" && cap.installed,
+      )) {
+        rows.push({
+          key: capability.targetId ?? `${app}:desktop`,
+          app,
+          surface: "desktop",
+          displayName: capability.displayName ?? `${app} desktop`,
+          capability,
+        });
+      }
+    }
+    const cliCapability = appCapabilities.find(
+      (cap) => cap.targetKind === "cli",
+    );
+    if (cliSurfaceWritten(app, claudeWrite) && cliCapability?.installed) {
+      rows.push({
+        key: `${app}:cli`,
+        app,
+        surface: "cli",
+        displayName: CLI_DISPLAY_NAMES[app] ?? `${app} CLI`,
+        capability: cliCapability,
+      });
+    }
+  }
+  return rows;
 }
 
 const RESTART_STAGES: RelayRestartStage[] = [
@@ -67,7 +136,10 @@ export function RestartToolsAction({
     RelayRestartCapability[] | null
   >(null);
   const [capsFailed, setCapsFailed] = useState(false);
-  const succeeded = succeededTargets(report, pending);
+  const succeeded = useMemo(
+    () => succeededTargets(report, pending),
+    [report, pending],
+  );
 
   // 本次确有成功目标时才查询真实重启能力；IPC 失败与“不支持”分开表示。
   useEffect(() => {
@@ -93,20 +165,27 @@ export function RestartToolsAction({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [report?.operationId, pending]);
 
-  const restartable = succeeded.some(
-    (app) => capabilities?.find((cap) => cap.app === app)?.supported,
+  const surfaceRows = useMemo(
+    () =>
+      buildRestartSurfaceRows(
+        succeeded,
+        capabilities,
+        report?.claudeWriteSurface ?? readClaudeWriteSurface(),
+      ),
+    [succeeded, capabilities, report?.claudeWriteSurface],
   );
-  const desktopTargets = succeeded.flatMap((app) => {
-    const capability = capabilities?.find((cap) => cap.app === app);
-    if (
-      !capability?.supported ||
-      !capability.targetId ||
-      capability.targetKind !== "desktop"
-    ) {
-      return [];
-    }
-    return [capability.displayName ?? targetTechLabels[app]];
-  });
+  const restartable = surfaceRows.some(
+    (row) =>
+      row.surface === "cli" ||
+      Boolean(row.capability?.supported && row.capability.targetId),
+  );
+  const desktopTargets = surfaceRows.flatMap((row) =>
+    row.surface === "desktop" &&
+    row.capability?.supported &&
+    row.capability.targetId
+      ? [row.displayName]
+      : [],
+  );
 
   // 主按钮是唯一执行入口，按真实状态启用：
   // 应用中 → 禁用；无成功 → 禁用；检测中 → 禁用；检测失败 → 禁用且如实标注；
@@ -221,9 +300,14 @@ function RestartExecuteDialog({
   openDeployment: () => void;
 }) {
   const { t } = useTranslation("relaydesk");
-  const succeeded = succeededTargets(report, pending);
+  const succeeded = useMemo(
+    () => succeededTargets(report, pending),
+    [report, pending],
+  );
   const operationId = report?.operationId;
-  const [tool, setTool] = useState<RelayTarget | null>(null);
+  const [selectedRow, setSelectedRow] = useState<RestartSurfaceRow | null>(
+    null,
+  );
   const [capabilities, setCapabilities] = useState<
     RelayRestartCapability[] | null
   >(null);
@@ -284,22 +368,33 @@ function RestartExecuteDialog({
     };
   }, []);
 
-  const capability = tool
-    ? capabilities?.find((cap) => cap.app === tool)
-    : undefined;
-  const displayName =
-    capability?.displayName ?? (tool && targetTechLabels[tool]);
+  const rows = buildRestartSurfaceRows(
+    succeeded,
+    capabilities,
+    report?.claudeWriteSurface ?? readClaudeWriteSurface(),
+  );
+  const capability = selectedRow?.capability;
+  const displayName = selectedRow?.displayName;
 
   async function confirmRestart() {
     const targetId = capability?.targetId;
-    if (!tool || !targetId || !operationId || !succeeded.includes(tool)) return;
-    activeRestart.current = { operationId, app: tool };
+    const app = selectedRow?.app;
+    if (
+      selectedRow?.surface !== "desktop" ||
+      !app ||
+      !targetId ||
+      !operationId ||
+      !succeeded.includes(app)
+    ) {
+      return;
+    }
+    activeRestart.current = { operationId, app };
     setStage("checking");
     setResult(null);
     setInvokeError(null);
     setPhase("running");
     try {
-      const outcome = await relayApi.restartTarget(tool, targetId, operationId);
+      const outcome = await relayApi.restartTarget(app, targetId, operationId);
       setResult(outcome);
     } catch (error) {
       setInvokeError(restartErrorKey(error));
@@ -333,36 +428,45 @@ function RestartExecuteDialog({
             </p>
             <p className="rd-restart-hint">{t("restartAppliedSeparate")}</p>
             <ul className="rd-restart-targets">
-              {succeeded.map((app) => {
-                const cap = capabilities?.find((item) => item.app === app);
-                const supported = Boolean(cap?.supported && cap?.targetId);
-                const name = cap?.displayName ?? targetLabels[app];
+              {rows.map((row) => {
+                const cap = row.capability;
+                const supported = Boolean(
+                  row.surface === "desktop" && cap?.supported && cap?.targetId,
+                );
                 return (
-                  <li key={app} className="rd-restart-target">
+                  <li key={row.key} className="rd-restart-target">
                     <div>
-                      <strong>{name}</strong>
+                      <strong>{row.displayName}</strong>
                       <span className="rd-restart-target-state">
                         {capabilities === null
                           ? t("restartCapsLoading")
-                          : supported
-                            ? t("restartReadyTarget", {
-                                target: name,
-                                state: t(
-                                  cap?.running
-                                    ? "restartStateRunning"
-                                    : "restartStateStopped",
-                                ),
-                              })
-                            : t(
-                                `restartReason_${cap?.reason ?? "unsupported"}`,
-                              )}
+                          : row.surface === "cli"
+                            ? t("restartCliManualDesc")
+                            : supported
+                              ? t("restartReadyTarget", {
+                                  target: row.displayName,
+                                  state: t(
+                                    cap?.running
+                                      ? "restartStateRunning"
+                                      : "restartStateStopped",
+                                  ),
+                                })
+                              : t(
+                                  `restartReason_${cap?.reason ?? "unsupported"}`,
+                                )}
                       </span>
+                      {row.surface === "cli" && capabilities !== null && (
+                        <ol className="rd-restart-steps rd-restart-inline-steps">
+                          <li>{t(`restartExit_cli_${row.app}`)}</li>
+                          <li>{t(`restartReopen_cli_${row.app}`)}</li>
+                        </ol>
+                      )}
                     </div>
                     {supported && (
                       <Action
                         primary
                         onClick={() => {
-                          setTool(app);
+                          setSelectedRow(row);
                           setResult(null);
                           setInvokeError(null);
                           setPhase("confirm");
@@ -370,8 +474,10 @@ function RestartExecuteDialog({
                       >
                         <RotateCw size={15} />
                         {cap?.running
-                          ? t("restartTarget", { target: name })
-                          : t("restartStartAction", { target: name })}
+                          ? t("restartTarget", { target: row.displayName })
+                          : t("restartStartAction", {
+                              target: row.displayName,
+                            })}
                       </Action>
                     )}
                   </li>
@@ -381,7 +487,7 @@ function RestartExecuteDialog({
           </div>
         )}
 
-        {phase === "confirm" && tool && (
+        {phase === "confirm" && selectedRow && (
           <div className="rd-restart-body">
             <p className="rd-alert warning" role="status">
               {t(
@@ -402,9 +508,12 @@ function RestartExecuteDialog({
             {capability?.running && (
               <p className="rd-restart-hint">{t("restartConfirmRisk")}</p>
             )}
-            {tool === "claude" && (
-              <p className="rd-restart-hint">{t("restartClaudeDistinction")}</p>
-            )}
+            {selectedRow.app === "claude" &&
+              selectedRow.surface === "desktop" && (
+                <p className="rd-restart-hint">
+                  {t("restartClaudeDistinction")}
+                </p>
+              )}
           </div>
         )}
 
@@ -517,6 +626,7 @@ function RestartHelpDialog({
               ["claude", "Claude Code CLI"],
               ["claudeDesktop", "Claude.app"],
               ["gemini", "Gemini CLI"],
+              ["grok", "Grok CLI"],
             ] as const
           ).map(([tool, title]) => (
             <section className="rd-restart-manual-section" key={tool}>

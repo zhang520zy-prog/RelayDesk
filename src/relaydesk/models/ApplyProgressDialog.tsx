@@ -175,6 +175,7 @@ export function ApplyProgressDialog({
             busy={busy}
             onDismiss={() => onOpenChange(false)}
             openEnvironment={openEnvironment}
+            claudeWriteSurface={report.claudeWriteSurface}
           />
         )}
         {report.error && (

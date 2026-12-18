@@ -72,6 +72,12 @@ const capCodexStopped: RelayRestartCapability = {
   running: false,
 };
 
+const capCodexCli: RelayRestartCapability = {
+  ...capClaudeCli,
+  app: "codex",
+  displayName: "Codex CLI",
+};
+
 const capGemini: RelayRestartCapability = {
   app: "gemini",
   supported: false,
@@ -80,6 +86,11 @@ const capGemini: RelayRestartCapability = {
   targetKind: "cli",
   readsCliConfig: true,
   reason: "cli_session_unsafe",
+};
+
+const capGrok: RelayRestartCapability = {
+  ...capGemini,
+  app: "grok",
 };
 
 function deferred<T>() {
@@ -111,6 +122,7 @@ function restartResult(
 beforeEach(async () => {
   installRelayTranslations();
   await i18n.changeLanguage("zh");
+  localStorage.clear();
   vi.spyOn(relayApi, "launchTarget").mockResolvedValue();
   vi.spyOn(relayApi, "getRestartCapabilities").mockResolvedValue([
     capClaudeCli,
@@ -129,7 +141,13 @@ beforeEach(async () => {
 
 describe("restart entry button states", () => {
   it("surfaces verified Codex and Claude desktop targets beside the main restart entry", async () => {
-    mockCapabilities([capClaudeDesktop, capCodexRunning, capGemini]);
+    mockCapabilities([
+      capClaudeDesktop,
+      capClaudeCli,
+      capCodexRunning,
+      capCodexCli,
+      capGemini,
+    ]);
     const report: ApplyReport = {
       ...codexSuccess,
       targets: ["claude", "codex"],
@@ -169,7 +187,7 @@ describe("restart entry button states", () => {
   });
 
   it("stays disabled while applying and while capabilities are loading", async () => {
-    mockCapabilities([capClaudeCli, capCodexRunning, capGemini]);
+    mockCapabilities([capClaudeCli, capCodexRunning, capCodexCli, capGemini]);
     vi.mocked(relayApi.getRestartCapabilities).mockReturnValue(
       new Promise(() => {}),
     );
@@ -211,7 +229,34 @@ describe("restart entry button states", () => {
     expect(entry).toHaveAttribute("title", "重启能力检测失败");
   });
 
-  it("stays disabled when the only succeeded target supports manual restart only", async () => {
+  it("enables guided restart when the only succeeded target is a CLI surface", async () => {
+    const user = userEvent.setup();
+    render(
+      <RestartToolsAction
+        report={claudeSuccess}
+        pending={false}
+        openDeployment={() => {}}
+      />,
+    );
+    const entry = await screen.findByRole("button", { name: "重启工具" });
+    expect(entry).toBeEnabled();
+    await user.click(entry);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Claude Code CLI")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/不会强制结束终端会话/),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/重新运行 claude/)).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: /重启 Claude Code CLI/ }),
+    ).not.toBeInTheDocument();
+    expect(relayApi.restartTarget).not.toHaveBeenCalled();
+  });
+
+  it("stays disabled when neither a supported desktop nor an installed CLI exists", async () => {
+    mockCapabilities([
+      { ...capClaudeCli, installed: false, reason: "not_installed" },
+    ]);
     render(
       <RestartToolsAction
         report={claudeSuccess}
@@ -223,7 +268,7 @@ describe("restart entry button states", () => {
     expect(entry).toBeDisabled();
     expect(entry).toHaveAttribute(
       "title",
-      "本次目标仅支持手动重启，请查看使用说明",
+      "本次目标没有可自动或引导重启的入口",
     );
   });
 });
@@ -243,7 +288,7 @@ describe("restart execute dialog", () => {
   }
 
   it("enables restart for a supported Codex target and shows the exact detected app name", async () => {
-    mockCapabilities([capClaudeCli, capCodexRunning, capGemini]);
+    mockCapabilities([capClaudeCli, capCodexRunning, capCodexCli, capGemini]);
     const { dialog } = await openExecute();
     const restart = await within(dialog).findByRole("button", {
       name: "重启 ChatGPT (Codex)",
@@ -256,7 +301,7 @@ describe("restart execute dialog", () => {
   });
 
   it("requires a second confirmation and cancel never calls the backend", async () => {
-    mockCapabilities([capClaudeCli, capCodexRunning, capGemini]);
+    mockCapabilities([capClaudeCli, capCodexRunning, capCodexCli, capGemini]);
     const { user, dialog } = await openExecute();
     await user.click(
       await within(dialog).findByRole("button", {
@@ -278,7 +323,7 @@ describe("restart execute dialog", () => {
   });
 
   it("drives the real progress stages and reports an actual restart", async () => {
-    mockCapabilities([capClaudeCli, capCodexRunning, capGemini]);
+    mockCapabilities([capClaudeCli, capCodexRunning, capCodexCli, capGemini]);
     const pendingRestart = deferred<RelayRestartResult>();
     vi.mocked(relayApi.restartTarget).mockReturnValue(pendingRestart.promise);
     const { user, dialog } = await openExecute();
@@ -345,7 +390,7 @@ describe("restart execute dialog", () => {
   });
 
   it("ignores progress events from a stale operationId or other app", async () => {
-    mockCapabilities([capClaudeCli, capCodexRunning, capGemini]);
+    mockCapabilities([capClaudeCli, capCodexRunning, capCodexCli, capGemini]);
     const pendingRestart = deferred<RelayRestartResult>();
     vi.mocked(relayApi.restartTarget).mockReturnValue(pendingRestart.promise);
     const { user, dialog } = await openExecute();
@@ -450,7 +495,7 @@ describe("restart execute dialog", () => {
   ])(
     "reports $status honestly without changing the apply success",
     async ({ status, text }) => {
-      mockCapabilities([capClaudeCli, capCodexRunning, capGemini]);
+      mockCapabilities([capClaudeCli, capCodexRunning, capCodexCli, capGemini]);
       vi.mocked(relayApi.restartTarget).mockResolvedValue(
         restartResult(status),
       );
@@ -476,7 +521,7 @@ describe("restart execute dialog", () => {
   );
 
   it("maps an expired restart ticket to a user-facing message", async () => {
-    mockCapabilities([capClaudeCli, capCodexRunning, capGemini]);
+    mockCapabilities([capClaudeCli, capCodexRunning, capCodexCli, capGemini]);
     vi.mocked(relayApi.restartTarget).mockRejectedValue(
       "relay.restart_expired",
     );
@@ -493,7 +538,13 @@ describe("restart execute dialog", () => {
   });
 
   it("enables restart for a supported Claude desktop target", async () => {
-    mockCapabilities([capClaudeDesktop, capCodexStopped, capGemini]);
+    mockCapabilities([
+      capClaudeDesktop,
+      capClaudeCli,
+      capCodexStopped,
+      capCodexCli,
+      capGemini,
+    ]);
     const user = userEvent.setup();
     render(
       <RestartToolsAction
@@ -520,8 +571,141 @@ describe("restart execute dialog", () => {
     );
   });
 
+  it("lists Claude desktop and CLI as separate restart surfaces", async () => {
+    mockCapabilities([
+      capClaudeDesktop,
+      capClaudeCli,
+      capCodexStopped,
+      capCodexCli,
+      capGemini,
+    ]);
+    const user = userEvent.setup();
+    render(
+      <RestartToolsAction
+        report={claudeSuccess}
+        pending={false}
+        openDeployment={() => {}}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "重启工具" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      await within(dialog).findByRole("button", {
+        name: "重启 Claude desktop",
+      }),
+    ).toBeEnabled();
+    expect(within(dialog).getByText("Claude Code CLI")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/退出 Claude Code CLI 会话/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: /重启 Claude Code CLI/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("honors the selected Claude write surface when listing restart surfaces", async () => {
+    mockCapabilities([
+      capClaudeDesktop,
+      capClaudeCli,
+      capCodexStopped,
+      capCodexCli,
+      capGemini,
+    ]);
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <RestartToolsAction
+        report={{ ...claudeSuccess, claudeWriteSurface: "desktop" }}
+        pending={false}
+        openDeployment={() => {}}
+      />,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "重启工具" }));
+    let dialog = screen.getByRole("dialog");
+    expect(
+      await within(dialog).findByRole("button", {
+        name: "重启 Claude desktop",
+      }),
+    ).toBeEnabled();
+    expect(
+      within(dialog).queryByText("Claude Code CLI"),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    render(
+      <RestartToolsAction
+        report={{ ...claudeSuccess, claudeWriteSurface: "cli" }}
+        pending={false}
+        openDeployment={() => {}}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "重启工具" }));
+    dialog = screen.getByRole("dialog");
+    expect(
+      await within(dialog).findByText("Claude Code CLI"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: "重启 Claude desktop" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("lists Codex desktop and CLI as separate restart surfaces", async () => {
+    mockCapabilities([capClaudeCli, capCodexRunning, capCodexCli, capGemini]);
+    const user = userEvent.setup();
+    render(
+      <RestartToolsAction
+        report={codexSuccess}
+        pending={false}
+        openDeployment={() => {}}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "重启工具" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      await within(dialog).findByRole("button", {
+        name: "重启 ChatGPT (Codex)",
+      }),
+    ).toBeEnabled();
+    expect(within(dialog).getByText("Codex CLI")).toBeInTheDocument();
+    expect(within(dialog).getByText(/退出 Codex CLI 会话/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["gemini", capGemini, "Gemini CLI", /重新运行 gemini/],
+    ["grok", capGrok, "Grok CLI", /重新运行 grok/],
+  ] as const)(
+    "guides manual restart for the %s CLI surface",
+    async (app, capability, displayName, reopenStep) => {
+      mockCapabilities([capability]);
+      const user = userEvent.setup();
+      render(
+        <RestartToolsAction
+          report={{
+            ...codexSuccess,
+            targets: [app],
+            launchTargets: [app],
+            results: [{ app, ok: true }],
+          }}
+          pending={false}
+          openDeployment={() => {}}
+        />,
+      );
+      await user.click(await screen.findByRole("button", { name: "重启工具" }));
+      const dialog = screen.getByRole("dialog");
+      expect(await within(dialog).findByText(displayName)).toBeInTheDocument();
+      expect(within(dialog).getByText(reopenStep)).toBeInTheDocument();
+      expect(relayApi.restartTarget).not.toHaveBeenCalled();
+    },
+  );
+
   it("lists multiple succeeded targets with independent capabilities", async () => {
-    mockCapabilities([capClaudeDesktop, capCodexRunning, capGemini]);
+    mockCapabilities([
+      capClaudeDesktop,
+      capClaudeCli,
+      capCodexRunning,
+      capCodexCli,
+      capGemini,
+    ]);
     const report: ApplyReport = {
       ...codexSuccess,
       targets: ["claude", "codex"],
@@ -602,6 +786,7 @@ describe("restart help dialog", () => {
       "Claude Code CLI",
       "Claude.app",
       "Gemini CLI",
+      "Grok CLI",
     ]) {
       expect(screen.getByRole("heading", { name })).toBeInTheDocument();
     }
@@ -630,6 +815,7 @@ describe("restart help dialog", () => {
       "Claude Code CLI",
       "Claude.app",
       "Gemini CLI",
+      "Grok CLI",
     ]) {
       expect(within(dialog).getByRole("heading", { name })).toBeInTheDocument();
     }

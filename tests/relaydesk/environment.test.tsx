@@ -283,6 +283,8 @@ describe("environment health", () => {
       screen.queryByRole("button", { name: "Open desktop app" }),
     ).not.toBeInTheDocument();
     expect(canLaunchDesktop("linux-server")).toBe(false);
+    expect(canLaunchDesktop("windows")).toBe(true);
+    expect(canLaunchDesktop("macos")).toBe(true);
     expect(getRuntimePlatform("Linux x86_64")).toBe("linux-unknown");
   });
   it("offers one-click install for a missing system dependency", async () => {

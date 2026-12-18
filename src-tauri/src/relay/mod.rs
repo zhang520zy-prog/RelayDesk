@@ -11,6 +11,8 @@ pub(crate) mod restart;
 mod service;
 pub(crate) mod tool_registry;
 mod types;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows_desktop;
 
 pub use restart::{RelayRestartCapability, RelayRestartProgress, RelayRestartResult};
 pub(crate) use service::classify_unreachable;

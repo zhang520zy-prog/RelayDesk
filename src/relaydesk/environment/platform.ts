@@ -18,5 +18,5 @@ export function getRuntimePlatform(
 }
 
 export function canLaunchDesktop(platform: EnvironmentPlatform) {
-  return platform === "macos"; // Current desktop detection/launch backend support.
+  return platform === "macos" || platform === "windows";
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -29,6 +29,11 @@ import {
 } from "../state/useRelayApply";
 import { TOOL_VENDORS } from "../environment/toolIcons";
 import { GroupRouting } from "./GroupRouting";
+import {
+  readClaudeWriteSurface,
+  rememberClaudeWriteSurface,
+  type ClaudeWriteSurface,
+} from "../models/surfacePolicy";
 
 const targetIcons: Record<RelayTarget, typeof Bot> = {
   claude: Bot,
@@ -85,6 +90,9 @@ function TargetCard({
     }
   };
   const result = report?.results.find((r) => r.app === app);
+  const [claudeSurface, setClaudeSurface] = useState<ClaudeWriteSurface>(
+    readClaudeWriteSurface,
+  );
   const Icon = targetIcons[app];
   const cardRef = useRef<HTMLElement>(null);
   // 只在聚焦状态变更时滚动一次；ref 回调写法会让任意重渲染都把用户拽回来。
@@ -117,6 +125,26 @@ function TargetCard({
           />
         </label>
       </div>
+      {app === "claude" && (
+        <div className="rd-target-write-surface">
+          <span>{t("writeSurface")}</span>
+          <select
+            className="rd-select"
+            aria-label={t("writeSurface")}
+            value={claudeSurface}
+            disabled={busy}
+            onChange={(event) => {
+              const value = event.target.value as ClaudeWriteSurface;
+              setClaudeSurface(value);
+              rememberClaudeWriteSurface(value);
+            }}
+          >
+            <option value="both">{t("writeSurfaceBoth")}</option>
+            <option value="cli">{t("writeSurfaceCli")}</option>
+            <option value="desktop">{t("writeSurfaceDesktop")}</option>
+          </select>
+        </div>
+      )}
       <div className="rd-target-path">
         <span>{t("configPath")}</span>
         {path.data && (

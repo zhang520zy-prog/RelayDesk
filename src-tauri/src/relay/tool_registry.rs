@@ -75,8 +75,8 @@ pub fn builtin_registry() -> ToolRegistry {
                         // profile（deploymentMode=3p + inferenceGateway*）直通中转站，
                         // 全新安装的桌面端免登录即用。
                         requires_login: false,
-                        // Windows 版为 Electron 安装包：卸载登记名 "Claude"，
-                        // 安装目录 %LOCALAPPDATA%\AnthropicClaude。
+                        // Windows 版可能为 Store/MSIX（Claude_*）或经典安装包；
+                        // 检测覆盖 Appx、卸载登记名 "Claude" 与安装目录 %LOCALAPPDATA%\AnthropicClaude。
                         windows_names: vec!["Claude".to_string(), "AnthropicClaude".to_string()],
                     }],
                 },

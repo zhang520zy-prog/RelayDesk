@@ -4961,6 +4961,48 @@ wire_api = "responses"
             );
         });
     }
+
+    #[test]
+    #[serial]
+    fn sync_universal_to_app_without_live_projection_preserves_live_config() {
+        with_test_home(|state, _home| {
+            let mut universal = UniversalProvider::new(
+                "surface".to_string(),
+                "Surface Relay".to_string(),
+                "custom".to_string(),
+                "https://api.new.example".to_string(),
+                "new-key".to_string(),
+            );
+            universal.apps.claude = true;
+            universal.models.claude = Some(ClaudeModelConfig {
+                model: Some("claude-sonnet-4".to_string()),
+                ..Default::default()
+            });
+            state.db.save_universal_provider(&universal).unwrap();
+            let child = universal.to_claude_provider().unwrap();
+            state.db.save_provider("claude", &child).unwrap();
+            state.db.set_current_provider("claude", &child.id).unwrap();
+            crate::settings::set_current_provider(&AppType::Claude, Some(&child.id)).unwrap();
+            let mut old_live = child.settings_config.clone();
+            old_live["env"]["ANTHROPIC_BASE_URL"] =
+                Value::String("https://api.old.example".to_string());
+            write_json_file(&get_claude_settings_path(), &old_live).unwrap();
+
+            ProviderService::sync_universal_to_app_with_live_projection(
+                state,
+                "surface",
+                AppType::Claude,
+                false,
+            )
+            .unwrap();
+
+            let live: Value = read_json_file(&get_claude_settings_path()).unwrap();
+            assert_eq!(
+                live["env"]["ANTHROPIC_BASE_URL"].as_str(),
+                Some("https://api.old.example")
+            );
+        });
+    }
 }
 
 impl ProviderService {
@@ -7920,6 +7962,19 @@ impl ProviderService {
         id: &str,
         app_type: AppType,
     ) -> Result<String, AppError> {
+        Self::sync_universal_to_app_with_live_projection(state, id, app_type, true)
+    }
+
+    /// Materialize one universal-provider child. `project_current_live` controls
+    /// whether an already-current child is also reprojected into the tool's live
+    /// config; Relay desktop-only writes must be able to refresh the lane without
+    /// touching the CLI live config.
+    pub(crate) fn sync_universal_to_app_with_live_projection(
+        state: &AppState,
+        id: &str,
+        app_type: AppType,
+        project_current_live: bool,
+    ) -> Result<String, AppError> {
         let universal = state
             .db
             .get_universal_provider(id)?
@@ -7967,12 +8022,15 @@ impl ProviderService {
             }
             state.db.save_provider(app_type.as_str(), &child)?;
 
-            let current = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
-            if current.as_deref() == Some(child.id.as_str()) {
-                // Relay applies own only the provider model projection. MCP lives in
-                // a separate maintenance domain; a malformed MCP file must not turn
-                // an already-successful live model write into a failed Relay result.
-                live::sync_live_for_provider_respecting_takeover(state, &app_type, &child)?;
+            if project_current_live {
+                let current =
+                    crate::settings::get_effective_current_provider(&state.db, &app_type)?;
+                if current.as_deref() == Some(child.id.as_str()) {
+                    // Relay applies own only the provider model projection. MCP lives in
+                    // a separate maintenance domain; a malformed MCP file must not turn
+                    // an already-successful live model write into a failed Relay result.
+                    live::sync_live_for_provider_respecting_takeover(state, &app_type, &child)?;
+                }
             }
 
             // R1：应用已接管时把缺失的 key 线路补入队尾（幂等，已在队列的跳过）。

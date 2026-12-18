@@ -261,6 +261,7 @@ impl Drop for GatePermit {
 
 // ── 平台操作抽象（可注入测试替身）───────────────────────────────────────
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RestartOpError {
     /// 目标拒绝了正常退出请求。
@@ -269,6 +270,7 @@ pub(crate) enum RestartOpError {
     Failed,
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub(crate) trait RestartOps: Send + Sync {
     /// 在受信任位置定位候选 .app 目录。
     fn find_app(&self, identity: &TrustedDesktopIdentity) -> Option<PathBuf>;
@@ -502,6 +504,7 @@ enum DesktopProbe {
     Unverified,
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 struct DesktopCandidate {
     identity: TrustedDesktopIdentity,
     target_id: String,
@@ -666,36 +669,159 @@ fn desktop_capability(
     }
 }
 
-fn capability_for(
+#[cfg(target_os = "windows")]
+const WINDOWS_CLAUDE_PACKAGE_FAMILY: &str = "Claude_pzs8sxrjxfjjc";
+
+#[cfg(target_os = "windows")]
+fn windows_msix_target_id(app: &str, package_family: &str) -> String {
+    let slug: String = package_family
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("{app}:desktop:msix:{slug}")
+}
+
+#[cfg(target_os = "windows")]
+fn find_windows_claude_msix(
+    registry: &ToolRegistry,
+) -> Option<crate::relay::windows_desktop::WindowsMsixApp> {
+    // 官方 Store 包优先；家庭哈希稳定且避免 wildcard 误中同名侧载包。
+    if let Some(app) =
+        crate::relay::windows_desktop::find_msix_app_by_family(WINDOWS_CLAUDE_PACKAGE_FAMILY)
+    {
+        return Some(app);
+    }
+    // 非商店签名/侧载包没有固定 family hash：复用注册表 windows_names 动态解析，
+    // 与 launch 检测链路保持同一身份来源。
+    let names = registry
+        .tools
+        .get("claude")
+        .and_then(|tool| tool.desktop_apps.first())
+        .map(|desktop| desktop.windows_names.clone())
+        .unwrap_or_default();
+    for name in names {
+        if let Some(family) = crate::relay::windows_desktop::find_msix_package_family_by_name(&name)
+        {
+            if let Some(app) = crate::relay::windows_desktop::find_msix_app_by_family(&family) {
+                return Some(app);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn windows_desktop_capability_impl(
+    app: &str,
+    registry: &ToolRegistry,
+) -> Option<RelayRestartCapability> {
+    if app != "claude" {
+        return None;
+    }
+    let install = find_windows_claude_msix(registry)?;
+    let registry_desktop = registry
+        .tools
+        .get(app)
+        .and_then(|tool| tool.desktop_apps.first());
+    let reads_cli_config = registry_desktop
+        .map(|desktop| desktop.reads_cli_config)
+        .unwrap_or(true);
+    let display_name = registry_desktop.map(|desktop| desktop.display_name.clone());
+    let running =
+        crate::relay::windows_desktop::running_msix_pid(&install.install_location).is_some();
+    let target_id = windows_msix_target_id(app, &install.package_family);
+    if !reads_cli_config {
+        return Some(RelayRestartCapability {
+            app: app.to_string(),
+            supported: false,
+            installed: true,
+            running: Some(running),
+            target_kind: "desktop",
+            target_id: Some(target_id),
+            display_name,
+            reads_cli_config: false,
+            reason: Some("config_not_shared".to_string()),
+        });
+    }
+    if install.app_id.is_none() {
+        return Some(RelayRestartCapability {
+            app: app.to_string(),
+            supported: false,
+            installed: true,
+            running: Some(running),
+            target_kind: "desktop",
+            target_id: None,
+            display_name,
+            reads_cli_config: true,
+            reason: Some("identity_unverified".to_string()),
+        });
+    }
+    Some(RelayRestartCapability {
+        app: app.to_string(),
+        supported: true,
+        installed: true,
+        running: Some(running),
+        target_kind: "desktop",
+        target_id: Some(target_id),
+        display_name,
+        reads_cli_config: true,
+        reason: None,
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_desktop_capability_impl(
+    _app: &str,
+    _registry: &ToolRegistry,
+) -> Option<RelayRestartCapability> {
+    None
+}
+
+fn surface_capabilities_for(
     app: &str,
     registry: &ToolRegistry,
     ops: &dyn RestartOps,
-) -> RelayRestartCapability {
+) -> Vec<RelayRestartCapability> {
+    let cli = cli_capability(app, registry);
+    if cfg!(target_os = "windows") {
+        let mut capabilities = Vec::new();
+        if let Some(capability) = windows_desktop_capability_impl(app, registry) {
+            capabilities.push(capability);
+        }
+        capabilities.push(cli);
+        return capabilities;
+    }
     if cfg!(target_os = "macos") {
         let probes = probe_desktops(app, registry, ops);
         if !probes.is_empty() {
-            return desktop_capability(app, registry, probes);
+            return vec![desktop_capability(app, registry, probes), cli];
         }
-        // 桌面入口未安装：codex 的重启目标就是桌面端 → not_installed；
-        // claude/gemini 的主入口是 CLI → 回退手动指引。
+        // 桌面入口未安装：codex 的桌面 surface 仍如实报告 not_installed；
+        // CLI surface 独立返回，调用方不再靠“有无桌面端”推断它是否存在。
         if app == "codex" {
-            return desktop_shell_capability(app, registry, false, None, "not_installed");
+            return vec![
+                desktop_shell_capability(app, registry, false, None, "not_installed"),
+                cli,
+            ];
         }
-        return cli_capability(app, registry);
+        return vec![cli];
     }
-    if app == "codex" {
-        return desktop_shell_capability(app, registry, false, None, "platform_unsupported");
-    }
-    cli_capability(app, registry)
+    vec![cli]
 }
 
 pub(crate) fn capabilities_with(
     registry: &ToolRegistry,
     ops: &dyn RestartOps,
 ) -> Vec<RelayRestartCapability> {
-    ["claude", "codex", "gemini"]
+    ["claude", "codex", "gemini", "grok"]
         .iter()
-        .map(|app| capability_for(app, registry, ops))
+        .flat_map(|app| surface_capabilities_for(app, registry, ops))
         .collect()
 }
 
@@ -748,7 +874,7 @@ pub(crate) fn run_restart(
     operation_id: &str,
     emit: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<RelayRestartResult, String> {
-    if !matches!(app, "claude" | "codex" | "gemini") {
+    if !matches!(app, "claude" | "codex" | "gemini" | "grok") {
         return Err("relay.invalid_target".to_string());
     }
     emit("checking");
@@ -761,6 +887,26 @@ pub(crate) fn run_restart(
 }
 
 fn restart_exec(
+    registry: &ToolRegistry,
+    ops: &dyn RestartOps,
+    timing: RestartTiming,
+    app: &str,
+    target_id: &str,
+    emit: &(dyn Fn(&str) + Send + Sync),
+) -> Result<RelayRestartResult, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = ops;
+        windows_restart_exec(registry, app, target_id, timing, emit)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        restart_exec_desktop(registry, ops, timing, app, target_id, emit)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn restart_exec_desktop(
     registry: &ToolRegistry,
     ops: &dyn RestartOps,
     timing: RestartTiming,
@@ -875,6 +1021,103 @@ fn restart_exec(
     }
 }
 
+#[cfg(target_os = "windows")]
+fn windows_restart_exec(
+    registry: &ToolRegistry,
+    app: &str,
+    target_id: &str,
+    timing: RestartTiming,
+    emit: &(dyn Fn(&str) + Send + Sync),
+) -> Result<RelayRestartResult, String> {
+    use crate::relay::windows_desktop as windows;
+
+    if app != "claude" {
+        emit("failed");
+        return restart_outcome(
+            app,
+            target_id,
+            "unsupported",
+            Some("platform_unsupported"),
+            false,
+            false,
+        );
+    }
+    let Some(install) = find_windows_claude_msix(registry) else {
+        emit("failed");
+        return restart_outcome(app, target_id, "not_installed", None, false, false);
+    };
+    let expected_target = windows_msix_target_id(app, &install.package_family);
+    if expected_target != target_id {
+        return Err("relay.invalid_target".to_string());
+    }
+    let Some(app_id) = install.app_id.clone() else {
+        emit("failed");
+        return restart_outcome(
+            app,
+            target_id,
+            "unsupported",
+            Some("identity_unverified"),
+            false,
+            false,
+        );
+    };
+
+    let launch_and_wait = |emit: &(dyn Fn(&str) + Send + Sync)| {
+        emit("starting");
+        if windows::launch_msix_app(&app_id).is_err() {
+            return false;
+        }
+        let deadline = Instant::now() + timing.launch_timeout;
+        while Instant::now() < deadline {
+            if windows::running_msix_pid(&install.install_location).is_some() {
+                return true;
+            }
+            std::thread::sleep(timing.poll_interval);
+        }
+        false
+    };
+
+    match windows::running_msix_pid(&install.install_location) {
+        None => {
+            if launch_and_wait(emit) {
+                emit("done");
+                restart_outcome(app, target_id, "not_running_started", None, false, true)
+            } else {
+                emit("failed");
+                restart_outcome(app, target_id, "launch_failed", None, false, false)
+            }
+        }
+        Some(pid) => {
+            emit("requesting_exit");
+            if windows::request_graceful_quit(pid).is_err() {
+                emit("failed");
+                return restart_outcome(app, target_id, "exit_refused", None, false, false);
+            }
+            emit("waiting_for_exit");
+            let deadline = Instant::now() + timing.exit_timeout;
+            while Instant::now() < deadline {
+                if !windows::pid_alive(pid) {
+                    break;
+                }
+                std::thread::sleep(timing.poll_interval);
+            }
+            if windows::pid_alive(pid) {
+                // 超时即放弃：绝不使用 /F 强杀，也不提前启动第二实例。
+                emit("failed");
+                return restart_outcome(app, target_id, "exit_timeout", None, false, false);
+            }
+            if launch_and_wait(emit) {
+                emit("done");
+                restart_outcome(app, target_id, "restarted", None, true, true)
+            } else {
+                emit("failed");
+                restart_outcome(app, target_id, "launch_failed", None, true, false)
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 fn wait_for_running(
     ops: &dyn RestartOps,
     timing: RestartTiming,
@@ -1161,6 +1404,62 @@ mod tests {
         assert_eq!(claude.target_kind, "desktop");
         assert_eq!(claude.target_id.as_deref(), Some("claude:desktop:claude"));
         assert_eq!(claude.running, Some(false));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn capabilities_expose_desktop_and_cli_as_independent_surfaces() {
+        let mut ops = FakeOps::default();
+        ops.install("Claude.app", Some("com.anthropic.claudefordesktop"));
+        let caps = capabilities_with(&builtin_registry(), &ops);
+        let desktop = caps
+            .iter()
+            .find(|cap| cap.app == "claude" && cap.target_kind == "desktop")
+            .expect("desktop surface capability");
+        let cli = caps
+            .iter()
+            .find(|cap| cap.app == "claude" && cap.target_kind == "cli")
+            .expect("cli surface capability");
+        assert!(desktop.supported);
+        assert_eq!(desktop.target_id.as_deref(), Some("claude:desktop:claude"));
+        assert!(!cli.supported);
+        assert_eq!(
+            cli.reason.as_deref(),
+            Some(if cli.installed {
+                "cli_session_unsafe"
+            } else {
+                "not_installed"
+            })
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codex_reports_missing_desktop_without_hiding_the_cli_surface() {
+        let ops = FakeOps::default();
+        let caps = capabilities_with(&builtin_registry(), &ops);
+        let desktop = caps
+            .iter()
+            .find(|cap| cap.app == "codex" && cap.target_kind == "desktop")
+            .expect("desktop surface capability");
+        let cli = caps
+            .iter()
+            .find(|cap| cap.app == "codex" && cap.target_kind == "cli")
+            .expect("cli surface capability");
+        assert!(!desktop.installed);
+        assert_eq!(desktop.reason.as_deref(), Some("not_installed"));
+        assert!(!cli.supported);
+    }
+
+    #[test]
+    fn grok_is_included_as_a_cli_surface() {
+        let ops = FakeOps::default();
+        let caps = capabilities_with(&builtin_registry(), &ops);
+        let grok = caps
+            .iter()
+            .find(|cap| cap.app == "grok" && cap.target_kind == "cli")
+            .expect("grok cli surface capability");
+        assert!(!grok.supported);
     }
 
     #[test]
@@ -2003,6 +2302,7 @@ mod tests {
                 &group,
                 &model,
                 Some(&[target_app.clone()]),
+                None,
                 emit_apply,
             )
             .await

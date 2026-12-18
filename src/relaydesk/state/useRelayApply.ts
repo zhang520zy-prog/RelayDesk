@@ -11,6 +11,10 @@ import {
   type RelayTarget,
 } from "@/lib/api/relay";
 import { relayErrorKey } from "./relayErrors";
+import {
+  readClaudeWriteSurface,
+  type ClaudeWriteSurface,
+} from "../models/surfacePolicy";
 
 /** 部署页可检测/安装但不接中转站写入的工具（Devin 走自有账号体系） */
 export const deployOnlyIds = ["devin"] as const;
@@ -51,6 +55,7 @@ export interface ApplyReport extends RelayAppliedModel {
   /** Only targets that succeeded in the latest request may be offered for launch. */
   launchTargets?: RelayTarget[];
   operationId?: string;
+  claudeWriteSurface?: ClaudeWriteSurface;
 }
 export function useRelayApply(
   account: RelayAccountInfo | null | undefined,
@@ -105,6 +110,7 @@ export function useRelayApply(
     const isCurrent = () =>
       mounted.current && generation.current === operationEpoch;
     const requestId = crypto.randomUUID();
+    const claudeWriteSurface = readClaudeWriteSurface();
     active.current = requestId;
     const previous =
       targetApp && report?.group === group && report.model === model
@@ -123,6 +129,7 @@ export function useRelayApply(
       phase: "preparing",
       launchTargets: [],
       operationId: requestId,
+      claudeWriteSurface,
     });
     try {
       subscription.current = await listen<RelayApplyProgress>(
@@ -138,6 +145,7 @@ export function useRelayApply(
         relayApi.applyModel(group, model, {
           requestId: reqId,
           targetApps: selected,
+          claudeSurface: claudeWriteSurface,
         });
       let returned;
       try {
@@ -183,6 +191,7 @@ export function useRelayApply(
         phase,
         launchTargets,
         operationId: requestId,
+        claudeWriteSurface,
       });
       if (returned.some((r) => selected.includes(r.app as RelayTarget) && r.ok))
         await applied({ group, model });
@@ -199,6 +208,7 @@ export function useRelayApply(
         error,
         launchTargets: [],
         operationId: requestId,
+        claudeWriteSurface,
       });
     } finally {
       subscription.current?.();

@@ -19,6 +19,13 @@ import { targetLabels, targetTechLabels } from "../state/useRelayApply";
 import { InstallToolDialog } from "../environment/InstallToolDialog";
 import { ToolInstallGuide } from "../environment/ToolInstallGuide";
 import { canLaunchDesktop, getRuntimePlatform } from "../environment/platform";
+import {
+  desktopConsumesRelayConfig,
+  preferredLaunchSurface,
+  rememberLaunchSurface,
+  type ClaudeWriteSurface,
+  type RelaySurface,
+} from "./surfacePolicy";
 import "./launch.css";
 
 type Detection =
@@ -31,11 +38,13 @@ export function LaunchChoices({
   busy,
   onDismiss,
   openEnvironment,
+  claudeWriteSurface = "both",
 }: {
   targets: RelayTarget[];
   busy: boolean;
   onDismiss: () => void;
   openEnvironment?: () => void;
+  claudeWriteSurface?: ClaudeWriteSurface;
 }) {
   const { t } = useTranslation("relaydesk");
   const [detection, setDetection] = useState<Detection>({ phase: "checking" });
@@ -74,6 +83,7 @@ export function LaunchChoices({
 
   async function launch(app: RelayTarget, mode: "desktop" | "cli") {
     if (busy || launching.current || installApp) return;
+    rememberLaunchSurface(app, mode);
     launching.current = true;
     setLaunchBusy(`${app}:${mode}`);
     setLaunchResults((old) => ({ ...old, [app]: undefined }));
@@ -111,8 +121,19 @@ export function LaunchChoices({
       <p className="rd-launch-hint">{t("launchAppliedHint")}</p>
       {targets.map((app) => {
         const installed = installations.find((item) => item.app === app);
-        const hasDesktop = desktopAllowed && Boolean(installed?.desktopApp);
-        const hasCli = Boolean(installed?.cliPath);
+        const hasDesktop =
+          desktopAllowed &&
+          desktopConsumesRelayConfig(app) &&
+          Boolean(installed?.desktopApp) &&
+          (app !== "claude" || claudeWriteSurface !== "cli");
+        const hasCli =
+          Boolean(installed?.cliPath) &&
+          (app !== "claude" || claudeWriteSurface !== "desktop");
+        const availableSurfaces = [
+          ...(hasDesktop ? ["desktop" as RelaySurface] : []),
+          ...(hasCli ? ["cli" as RelaySurface] : []),
+        ];
+        const preferredSurface = preferredLaunchSurface(app, availableSurfaces);
         const unknown =
           detection.phase === "failed" ||
           (detection.phase === "ready" && !installed);
@@ -145,7 +166,7 @@ export function LaunchChoices({
                 <div className="rd-launch-choice-actions">
                   {hasDesktop && (
                     <Action
-                      primary
+                      primary={preferredSurface === "desktop"}
                       disabled={disabled}
                       onClick={() => void launch(app, "desktop")}
                     >
@@ -163,7 +184,7 @@ export function LaunchChoices({
                   )}
                   {hasCli && (
                     <Action
-                      primary={!hasDesktop}
+                      primary={preferredSurface === "cli"}
                       disabled={disabled}
                       onClick={() => void launch(app, "cli")}
                     >

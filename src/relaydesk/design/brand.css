@@ -683,6 +683,18 @@ code {
 .rd-target-toggle button[data-state="checked"] {
   background: var(--rd-brand);
 }
+.rd-target-write-surface {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  font-size: var(--rd-font-caption);
+  color: var(--rd-muted);
+}
+.rd-target-write-surface .rd-select {
+  width: auto;
+  min-width: 180px;
+}
 .rd-target-path {
   display: flex;
   gap: 16px;

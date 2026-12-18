@@ -15,6 +15,7 @@ export type RelayTarget = keyof RelayApplyApps;
 export interface RelayApplyOptions {
   requestId?: string;
   targetApps?: RelayTarget[];
+  claudeSurface?: "cli" | "desktop" | "both";
 }
 export interface RelayApplyProgress {
   requestId: string;

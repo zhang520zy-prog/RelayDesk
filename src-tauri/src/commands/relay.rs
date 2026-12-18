@@ -355,6 +355,7 @@ pub async fn relay_apply_model(
     model: String,
     request_id: Option<String>,
     target_apps: Option<Vec<String>>,
+    claude_surface: Option<String>,
 ) -> Result<Vec<RelayApplyResult>, String> {
     let request_id = request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let ticket_operation = request_id.clone();
@@ -364,6 +365,7 @@ pub async fn relay_apply_model(
         &group,
         &model,
         target_apps.as_deref(),
+        claude_surface.as_deref(),
         move |stage, target| {
             let _ = app.emit(
                 "relay-apply-progress",
@@ -637,8 +639,8 @@ fn find_desktop_app(
 }
 
 /// Windows 桌面端探测：依次尝试常见安装目录 → 卸载注册表 DisplayName 子串 →
-/// MSIX/Store 包（Get-AppxPackage）。任一命中即返回；返回的路径仅作为
-/// "已安装"证据展示，启动桌面端目前仍仅限 macOS。
+/// MSIX/Store 包（Get-AppxPackage）。任一命中即返回；启动阶段会优先把
+/// MSIX 路径解析成 shell:AppsFolder AppId，经典安装版再解析真实 exe。
 #[cfg(target_os = "windows")]
 fn find_desktop_app(
     app: &str,
@@ -680,6 +682,21 @@ fn find_windows_desktop_dir(name: &str) -> Option<std::path::PathBuf> {
 /// 卸载注册表扫描：HKCU/HKLM 的 Uninstall 子键里 DisplayName 含 name 即视为已装。
 /// 命中时优先返回 InstallLocation，其次 DisplayIcon（可能是 exe 路径）。
 #[cfg(target_os = "windows")]
+fn windows_uninstall_entry_is_cli(display: &str) -> bool {
+    let lower = display.to_ascii_lowercase();
+    [
+        "claude code",
+        "claudecode",
+        "openai codex",
+        "codex cli",
+        "gemini cli",
+        "grok build",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+#[cfg(target_os = "windows")]
 fn find_windows_uninstall_entry(name: &str) -> Option<std::path::PathBuf> {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     let needle = name.to_ascii_lowercase();
@@ -707,7 +724,8 @@ fn find_windows_uninstall_entry(name: &str) -> Option<std::path::PathBuf> {
             let display = key
                 .get_value::<String, _>("DisplayName")
                 .unwrap_or_default();
-            if !display.to_ascii_lowercase().contains(&needle) {
+            let display_lower = display.to_ascii_lowercase();
+            if !display_lower.contains(&needle) || windows_uninstall_entry_is_cli(&display) {
                 continue;
             }
             for field in ["InstallLocation", "DisplayIcon"] {
@@ -726,29 +744,68 @@ fn find_windows_uninstall_entry(name: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Store/MSIX 应用（如 ChatGPT 桌面端）不出现在经典安装目录；用 Appx 查询兜底。
-/// windows_names 已过滤通配符，`-Name '*name*'` 是子串匹配的安全用法。
+/// windows_names 已过滤通配符/引号，`-Name '*name*'` 是子串匹配的安全用法。
 #[cfg(target_os = "windows")]
 fn find_windows_msix_package(name: &str) -> Option<std::path::PathBuf> {
-    use std::os::windows::process::CommandExt;
-    let output = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!(
-                "Get-AppxPackage -Name '*{name}*' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty InstallLocation"
-            ),
-        ])
-        .stdin(std::process::Stdio::null())
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .output()
-        .ok()?;
-    if !output.status.success() {
+    crate::relay::windows_desktop::find_msix_install_location_by_name(name)
+}
+
+#[cfg(target_os = "windows")]
+fn is_windowsapps_msix_path(path: &std::path::Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("windowsapps")
+    })
+}
+
+/// 经典安装版桌面端：从安装目录/卸载表路径解析真正的 exe。
+#[cfg(target_os = "windows")]
+fn resolve_windows_desktop_executable(
+    path: &std::path::Path,
+    desktop: &DesktopToolDefinition,
+) -> Option<std::path::PathBuf> {
+    if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("exe") {
+        return Some(path.to_path_buf());
+    }
+    if !path.is_dir() {
         return None;
     }
-    let location = crate::commands::decode_command_output(&output.stdout);
-    let location = location.trim().trim_matches('"');
-    (!location.is_empty()).then(|| std::path::PathBuf::from(location))
+    let mut names: Vec<String> = desktop.windows_names.clone();
+    names.push(desktop.app_name.trim_end_matches(".app").to_string());
+    names.push(desktop.display_name.clone());
+    names.sort();
+    names.dedup();
+    for name in &names {
+        for candidate_name in [name.to_string(), name.replace(' ', "")] {
+            let candidate = path.join(format!("{candidate_name}.exe"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    // 最后兜底：根目录只有一个业务 exe 时使用它；卸载器/更新器不参与。
+    let exes: Vec<std::path::PathBuf> = std::fs::read_dir(path)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|candidate| {
+            candidate.is_file()
+                && candidate.extension().and_then(|ext| ext.to_str()) == Some("exe")
+                && candidate
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| {
+                        let lower = name.to_ascii_lowercase();
+                        !lower.contains("uninstall")
+                            && !lower.contains("update")
+                            && !lower.contains("squirrel")
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    (exes.len() == 1).then(|| exes[0].clone())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -770,7 +827,42 @@ fn launch_desktop_app(app: &str, registry: &ToolRegistry) -> Result<(), String> 
         .map_err(|e| format!("relay.launch_failed: {e}"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn launch_desktop_app(app: &str, registry: &ToolRegistry) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let (path, desktop) =
+        find_desktop_app(app, registry).ok_or("relay.desktop_not_found".to_string())?;
+
+    // Store/MSIX：必须通过 shell:AppsFolder\<PackageFamily!App> 激活；
+    // 直接运行 WindowsApps 里的 exe 可能因包激活上下文失败。
+    for name in &desktop.windows_names {
+        if let Some(app_id) = crate::relay::windows_desktop::find_msix_start_app_id_by_name(name) {
+            log::info!("[Launch] {app} desktop msix -> {app_id}");
+            return crate::relay::windows_desktop::launch_msix_app(&app_id);
+        }
+    }
+
+    // 经典安装版：从安装目录/卸载表路径解析真实 exe 后直接拉起。
+    // WindowsApps 下的 MSIX exe 不能绕过包激活上下文直接执行；找不到
+    // AppId 时宁可诚实报 desktop_not_found，也不制造“进程 spawn 但应用失败”。
+    if !is_windowsapps_msix_path(&path) {
+        if let Some(exe) = resolve_windows_desktop_executable(&path, &desktop) {
+            log::info!("[Launch] {app} desktop exe -> {}", exe.display());
+            return std::process::Command::new(exe)
+                .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("relay.launch_failed: {e}"));
+        }
+    }
+    log::warn!(
+        "[Launch] {app} desktop detected but no launchable exe/app id: {}",
+        path.display()
+    );
+    Err("relay.desktop_not_found".to_string())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn launch_desktop_app(_app: &str, _registry: &ToolRegistry) -> Result<(), String> {
     Err("relay.desktop_not_found".to_string())
 }
@@ -802,7 +894,7 @@ fn launch_target_cli(app: &str) -> Result<(), String> {
     // 外层 cmd 只负责 start 转交，其自身控制台会闪——CREATE_NO_WINDOW 抑制；
     // start 出来的目标终端窗口不受影响
     std::process::Command::new("cmd")
-        .args(["/c", "start", "RelayDesk", "cmd", "/k"])
+        .args(["/c", "start", "", "cmd", "/k"])
         .arg(&path)
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .spawn()

@@ -87,11 +87,18 @@
   justify-content: space-between;
   padding: 10px 12px;
 }
+.rd-restart-target > div {
+  flex: 1;
+  min-width: 0;
+}
 .rd-restart-target-state {
   color: var(--rd-muted);
   display: block;
   font-size: var(--rd-font-caption);
   margin-top: 2px;
+}
+.rd-restart-inline-steps {
+  margin-top: 8px;
 }
 .rd-restart-subtitle {
   font-size: var(--rd-font-control);

@@ -65,6 +65,7 @@ function deferred<T>() {
 }
 beforeEach(async () => {
   vi.restoreAllMocks();
+  localStorage.clear();
   installRelayTranslations();
   await i18n.changeLanguage("zh");
   Object.defineProperty(navigator, "platform", {
@@ -377,6 +378,46 @@ describe("model application launch choices", () => {
     ).toBeInTheDocument();
     expect(document.body.textContent).not.toContain("secret-token");
     expect(screen.getByText("已应用")).toBeInTheDocument();
+  });
+
+  it("remembers the last launch surface as the primary choice without auto-launching", async () => {
+    localStorage.setItem(
+      "relaydesk.launchSurface",
+      JSON.stringify({ codex: "cli" }),
+    );
+    vi.mocked(relayApi.detectTargetInstallations).mockResolvedValue([
+      { ...cli, ...desktop },
+    ]);
+    mount();
+    const cliButton = await screen.findByRole("button", { name: "命令行启动" });
+    const desktopButton = await screen.findByRole("button", {
+      name: "打开桌面端",
+    });
+    expect(cliButton.className).toContain("rd-primary");
+    expect(desktopButton.className).not.toContain("rd-primary");
+    expect(relayApi.launchTarget).not.toHaveBeenCalled();
+  });
+
+  it("limits Claude launch choices to the selected write surface", async () => {
+    vi.mocked(relayApi.detectTargetInstallations).mockResolvedValue([
+      {
+        app: "claude",
+        cliPath: "/bin/claude",
+        desktopApp: "/Applications/Claude.app",
+      },
+    ]);
+    mount({
+      ...successful,
+      targets: ["claude"],
+      results: [{ app: "claude", ok: true }],
+      claudeWriteSurface: "desktop",
+    });
+    expect(
+      await screen.findByRole("button", { name: "打开桌面端" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /终端|命令行启动/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("hides desktop launching when Linux desktop capability is unknown", async () => {

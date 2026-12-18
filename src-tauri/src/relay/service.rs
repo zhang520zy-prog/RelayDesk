@@ -112,6 +112,32 @@ fn resolve_apply_targets(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClaudeWriteSurface {
+    Both,
+    Cli,
+    Desktop,
+}
+
+impl ClaudeWriteSurface {
+    fn parse(value: Option<&str>) -> Result<Self, AppError> {
+        match value.unwrap_or("both") {
+            "both" => Ok(Self::Both),
+            "cli" => Ok(Self::Cli),
+            "desktop" => Ok(Self::Desktop),
+            _ => Err(AppError::Message("relay.invalid_target".to_string())),
+        }
+    }
+
+    fn writes_cli(self) -> bool {
+        !matches!(self, Self::Desktop)
+    }
+
+    fn writes_desktop(self) -> bool {
+        !matches!(self, Self::Cli)
+    }
+}
+
 fn run_target_plan(
     account: &mut RelayAccount,
     targets: Vec<AppType>,
@@ -1434,8 +1460,10 @@ impl RelayService {
         group: &str,
         model: &str,
         target_apps: Option<&[String]>,
+        claude_surface: Option<&str>,
         progress: impl Fn(&str, Option<&str>) + Send + Sync + 'static,
     ) -> Result<Vec<RelayApplyResult>, AppError> {
+        let claude_surface = ClaudeWriteSurface::parse(claude_surface)?;
         let _permit = apply_gate().try_enter()?;
         // 应用前先机会性续期：JWT 临期时在这里换新，避免同步链第一跳
         // 就撞 401——mutation 不像查询能静默重取，失败就是用户可见的"应用失败"。
@@ -1498,6 +1526,7 @@ impl RelayService {
                 &key,
                 targets,
                 group_models,
+                claude_surface,
                 &progress,
             )
         })
@@ -1793,6 +1822,7 @@ fn apply_model_blocking(
     key: &str,
     targets: Vec<AppType>,
     group_models: Vec<String>,
+    claude_surface: ClaudeWriteSurface,
     progress: &(dyn Fn(&str, Option<&str>) + Send + Sync),
 ) -> Result<Vec<RelayApplyResult>, AppError> {
     let universal_id = format!("{UNIVERSAL_ID_PREFIX}{group}");
@@ -1861,6 +1891,7 @@ fn apply_model_blocking(
     let expected_session = account.clone();
     let results = run_target_plan(account, targets, group, model, |app_type| {
         let app = relay_app_id(&app_type).to_string();
+        let write_cli = app_type != AppType::Claude || claude_surface.writes_cli();
         progress("syncing", Some(relay_app_id(&app_type)));
         let attempt = (|| {
             let latest = require_account(state)?;
@@ -1869,10 +1900,14 @@ fn apply_model_blocking(
             }
             resolve_apply_targets(&latest.apply_apps, Some(std::slice::from_ref(&app)))?;
             let app_str = app_type.as_str().to_string();
-            let child_id =
-                ProviderService::sync_universal_to_app(state, &universal_id, app_type.clone())?;
+            let child_id = ProviderService::sync_universal_to_app_with_live_projection(
+                state,
+                &universal_id,
+                app_type.clone(),
+                write_cli,
+            )?;
             let current = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
-            if current.as_deref() != Some(child_id.as_str()) {
+            if write_cli && current.as_deref() != Some(child_id.as_str()) {
                 ProviderService::switch(state, app_type, &child_id)?;
             }
             // R1：应用已接管时把本次 apply 的分组 provider 置顶入队——
@@ -1887,33 +1922,38 @@ fn apply_model_blocking(
 
         match attempt {
             Ok(child_id) => {
+                let mut surface_ok = true;
                 if app == "claude" {
-                    // 复刻 cc-switch 的"跳过登录"门卡并补强：primaryApiKey 同时写
-                    // ~/.claude/config.json（cc-switch 旧位置）与 ~/.claude.json
-                    // （新版 Claude Code 的实际读取点），再加 hasCompletedOnboarding。
-                    // 均为增量写入，保留用户其它字段；失败不阻断应用结果。
-                    if let Err(e) = crate::claude_plugin::write_claude_config() {
-                        log::warn!("[Relay] claude config.json seed failed: {e}");
+                    if write_cli {
+                        // 复刻 cc-switch 的"跳过登录"门卡并补强：primaryApiKey 同时写
+                        // ~/.claude/config.json（cc-switch 旧位置）与 ~/.claude.json
+                        // （新版 Claude Code 的实际读取点），再加 hasCompletedOnboarding。
+                        // 均为增量写入，保留用户其它字段；失败不阻断应用结果。
+                        if let Err(e) = crate::claude_plugin::write_claude_config() {
+                            log::warn!("[Relay] claude config.json seed failed: {e}");
+                        }
+                        if let Err(e) = crate::claude_mcp::set_primary_api_key() {
+                            log::warn!("[Relay] claude .claude.json key seed failed: {e}");
+                        }
+                        if let Err(e) = crate::claude_mcp::set_has_completed_onboarding() {
+                            log::warn!("[Relay] claude onboarding-skip seed failed: {e}");
+                        }
                     }
-                    if let Err(e) = crate::claude_mcp::set_primary_api_key() {
-                        log::warn!("[Relay] claude .claude.json key seed failed: {e}");
+                    if claude_surface.writes_desktop() {
+                        surface_ok = seed_claude_desktop_gateway(
+                            state,
+                            group,
+                            &group_models,
+                            &expected_session.base_url,
+                            key,
+                        );
                     }
-                    if let Err(e) = crate::claude_mcp::set_has_completed_onboarding() {
-                        log::warn!("[Relay] claude onboarding-skip seed failed: {e}");
-                    }
-                    seed_claude_desktop_gateway(
-                        state,
-                        group,
-                        &group_models,
-                        &expected_session.base_url,
-                        key,
-                    );
                 }
                 RelayApplyResult {
                     app,
-                    ok: true,
-                    provider_id: Some(child_id),
-                    error: None,
+                    ok: surface_ok,
+                    provider_id: surface_ok.then_some(child_id),
+                    error: (!surface_ok).then(|| "relay.sync_failed".to_string()),
                 }
             }
             Err(_) => {
@@ -1954,7 +1994,7 @@ fn seed_claude_desktop_gateway(
     models: &[String],
     base_url: &str,
     key: &str,
-) {
+) -> bool {
     // cc-switch 等价行为：/v1/models 按 key 返回真正可服务集合——pricing 里的
     // 模型名上游可能路由不通（Kiro 组的 haiku-4.5），写入必炸 Desktop 校验。
     // spawn_blocking 线程没有 tokio 上下文，必须用 tauri 的 runtime block_on。
@@ -1982,9 +2022,13 @@ fn seed_claude_desktop_gateway(
             log::info!(
                 "[Relay] claude desktop 3p gateway profile written ({} models)",
                 models.len()
-            )
+            );
+            true
         }
-        Err(e) => log::warn!("[Relay] claude desktop profile write failed: {e}"),
+        Err(e) => {
+            log::warn!("[Relay] claude desktop profile write failed: {e}");
+            false
+        }
     }
 }
 
@@ -3866,6 +3910,7 @@ mod tests {
             "sk-synthetic-relay",
             vec![AppType::Claude],
             vec!["fixture-new-model".to_string()],
+            ClaudeWriteSurface::Both,
             &|_, _| {},
         )
         .unwrap();
