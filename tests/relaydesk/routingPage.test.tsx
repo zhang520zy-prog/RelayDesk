@@ -109,6 +109,13 @@ beforeEach(async () => {
       });
       return HttpResponse.json(null);
     }),
+    post("set_proxy_takeover_for_app", async ({ request }) => {
+      calls.push({
+        cmd: "set_proxy_takeover_for_app",
+        body: await request.json(),
+      });
+      return HttpResponse.json(null);
+    }),
     post("set_failover_paused", async ({ request }) => {
       calls.push({ cmd: "set_failover_paused", body: await request.json() });
       return HttpResponse.json(null);
@@ -180,6 +187,33 @@ describe("RoutingPage queue management", () => {
     expect(
       calls.find((c) => c.cmd === "set_auto_failover_enabled")!.body,
     ).toMatchObject({ appType: "codex", enabled: true });
+  });
+
+  it("taken-over app can disable routing and restores live takeover", async () => {
+    const taken: RoutingView = {
+      strategy: "order",
+      failoverEnabled: true,
+      takenOver: true,
+      strategyActive: true,
+      candidates: [],
+    };
+    server.use(
+      post("get_routing_view", async ({ request }) => {
+        const { appType } = (await request.json()) as { appType: string };
+        return HttpResponse.json(appType === "codex" ? taken : emptyView);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<RoutingPage />, { wrapper });
+    await user.click(await screen.findByRole("tab", { name: /ChatGPT/ }));
+    await user.click(await screen.findByRole("button", { name: "关闭路由" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls.map((c) => c.cmd)).toEqual([
+      "set_auto_failover_enabled",
+      "set_proxy_takeover_for_app",
+    ]);
+    expect(calls[0].body).toMatchObject({ appType: "codex", enabled: false });
+    expect(calls[1].body).toMatchObject({ appType: "codex", enabled: false });
   });
 
   it("adds an available provider to the queue", async () => {
@@ -806,9 +840,7 @@ describe("RoutingPage status strip", () => {
       post("get_routing_view", async ({ request }) => {
         const { appType } = (await request.json()) as { appType: string };
         return HttpResponse.json(
-          appType === "claude"
-            ? { ...claudeView, enabledLanes: 2 }
-            : emptyView,
+          appType === "claude" ? { ...claudeView, enabledLanes: 2 } : emptyView,
         );
       }),
     );
@@ -853,17 +885,17 @@ describe("RoutingPage status strip", () => {
       }),
     );
     render(<RoutingPage />, { wrapper });
-    expect(await screen.findByRole("tab", { name: /Claude/ })).toHaveTextContent(
-      "未接入",
-    );
+    expect(
+      await screen.findByRole("tab", { name: /Claude/ }),
+    ).toHaveTextContent("未接入");
     // claude 之后接管+自动切换：等卡片 5s 轮询真实拉一轮上报
     //（不用 fake timers——setInterval 挂载时已绑真实计时器）
     claudeTaken = true;
     await waitFor(
       () =>
-        expect(
-          screen.getByRole("tab", { name: /Claude/ }),
-        ).toHaveTextContent("条线路"),
+        expect(screen.getByRole("tab", { name: /Claude/ })).toHaveTextContent(
+          "条线路",
+        ),
       { timeout: 8000 },
     );
   }, 10000);

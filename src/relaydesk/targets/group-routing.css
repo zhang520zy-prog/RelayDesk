@@ -313,3 +313,10 @@
 .rd-group-chip__x:hover {
   color: var(--rd-bad);
 }
+.rd-group-chip.is-state-disabled {
+  opacity: 0.58;
+  text-decoration: line-through;
+}
+.rd-tool-group--disabled .rd-tool-group__name {
+  color: var(--rd-muted);
+}

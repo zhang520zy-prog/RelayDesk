@@ -534,6 +534,18 @@ function AppRoutingCard({
           </button>
         </p>
       )}
+      {view?.takenOver !== false && view && (
+        <p className="rd-routing-state">
+          {t("routingTakenOverOn", { app: appDisplayName(app) })}{" "}
+          <button
+            type="button"
+            className="rd-sunk-badge"
+            onClick={() => void write(() => relayApi.disableRoutingForApp(app))}
+          >
+            {t("routingDisable")}
+          </button>
+        </p>
+      )}
       {actionError && (
         <p className="rd-routing-error" role="alert">
           {actionError}

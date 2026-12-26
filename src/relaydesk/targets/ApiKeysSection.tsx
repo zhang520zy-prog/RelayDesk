@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  formatRelayQuota,
   relayApi,
   type RelayCreatedToken,
   type RelayGroup,
@@ -81,40 +82,106 @@ function CopyTokenKey({ id }: { id: number }) {
   );
 }
 
-const EXPIRY_OPTIONS = [
-  { days: -1, key: "expiryForever" },
-  { days: 90, key: "expiry90d" },
-  { days: 30, key: "expiry30d" },
-  { days: 7, key: "expiry7d" },
-] as const;
+type CurrencyConfig = import("@/lib/api/relay").RelayCurrencyConfig | undefined;
+
+function quotaConversion(currency: CurrencyConfig) {
+  const currencyRate =
+    currency?.quotaDisplayType === "CUSTOM"
+      ? (currency?.customCurrencyExchangeRate ?? 1)
+      : 1;
+  const hasCurrencyLabel = !!(
+    currency?.currencySymbol?.trim() || currency?.currencyCode?.trim()
+  );
+  const canConvert =
+    !!currency?.quotaPerUnit &&
+    Number.isFinite(currency.quotaPerUnit) &&
+    currency.quotaPerUnit > 0 &&
+    currencyRate > 0 &&
+    currency?.displayInCurrency !== false &&
+    currency?.quotaDisplayType !== "TOKENS" &&
+    hasCurrencyLabel;
+  const quotaUnitLabel = canConvert
+    ? (currency?.currencySymbol?.trim() ??
+      currency?.currencyCode?.trim() ??
+      "quota")
+    : "quota";
+  const amountToQuota = (amount: number): number | null => {
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    if (!canConvert) return Math.round(amount);
+    return Math.round((amount / currencyRate) * currency!.quotaPerUnit!);
+  };
+  const quotaToAmount = (quota: number): string => {
+    if (!quota) return "";
+    if (!canConvert) return String(quota);
+    const amount = (quota / currency!.quotaPerUnit!) * currencyRate;
+    return String(Number(amount.toFixed(6)));
+  };
+  return { canConvert, quotaUnitLabel, amountToQuota, quotaToAmount };
+}
+
+function formatExpiry(ts: number, foreverLabel: string): string {
+  if (!ts || ts === -1) return foreverLabel;
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
 
 function TokenEditForm({
   token,
   groups,
+  currency,
   onDone,
 }: {
   token: RelayToken;
   groups: RelayGroup[];
+  currency: CurrencyConfig;
   onDone: () => void;
 }) {
   const { t } = useTranslation("relaydesk");
   const queryClient = useQueryClient();
+  const conversion = quotaConversion(currency);
   const [name, setName] = useState(token.name);
   const [group, setGroup] = useState(token.group);
   const [enabled, setEnabled] = useState(token.status === 1);
-  const [expiry, setExpiry] = useState("-1");
+  const [expiry, setExpiry] = useState("keep");
+  const [unlimited, setUnlimited] = useState(token.unlimitedQuota);
+  const [quotaAmount, setQuotaAmount] = useState(() =>
+    conversion.quotaToAmount(token.remainQuota),
+  );
+  const [modelLimitsOn, setModelLimitsOn] = useState(token.modelLimitsEnabled);
+  const [modelLimits, setModelLimits] = useState<Set<string>>(
+    () => new Set(token.modelLimits),
+  );
+  const [advancedOpen, setAdvancedOpen] = useState(token.modelLimitsEnabled);
+
+  const modelsQuery = useQuery({
+    queryKey: ["relay", "models"],
+    queryFn: () => relayApi.listModels(),
+    staleTime: Infinity,
+  });
+  const groupModels =
+    modelsQuery.data?.find((g) => g.group === group)?.models ?? [];
 
   const update = useMutation({
-    mutationFn: () =>
-      relayApi.updateApiToken(token.id, {
+    mutationFn: () => {
+      const amount = Number.parseFloat(quotaAmount);
+      return relayApi.updateApiToken(token.id, {
         name: name.trim(),
         group,
         expiredTime:
-          expiry === "-1"
-            ? -1
-            : Math.floor(Date.now() / 1000) + Number(expiry) * 86400,
+          expiry === "keep"
+            ? undefined
+            : expiry === "-1"
+              ? -1
+              : Math.floor(Date.now() / 1000) + Number(expiry),
+        unlimitedQuota: unlimited,
+        remainQuota: unlimited
+          ? undefined
+          : (conversion.amountToQuota(amount) ?? undefined),
+        modelLimitsEnabled: modelLimitsOn,
+        modelLimits: modelLimitsOn ? [...modelLimits] : [],
         status: enabled ? 1 : 2,
-      }),
+      });
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: ["relaydesk", "apiTokens"],
@@ -125,65 +192,156 @@ function TokenEditForm({
     onError: () => toast.error(t("apiKeyUpdateFailed")),
   });
 
+  const quotaValid =
+    unlimited ||
+    (() => {
+      const amount = Number.parseFloat(quotaAmount);
+      return (
+        Number.isFinite(amount) &&
+        amount > 0 &&
+        conversion.amountToQuota(amount) != null
+      );
+    })();
+  const modelLimitsValid = !modelLimitsOn || modelLimits.size > 0;
+  const canSubmit =
+    !!name.trim() && quotaValid && modelLimitsValid && !update.isPending;
+
   return (
     <form
-      className="rd-apikeys-edit"
+      className="rd-apikeys-create rd-apikeys-edit-expanded"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!name.trim() || update.isPending) return;
+        if (!canSubmit) return;
         update.mutate();
       }}
     >
-      <label className="rd-apikeys-field">
-        <span>{t("apiKeyName")}</span>
-        <Field
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t("apiKeyNamePlaceholder")}
-          maxLength={64}
-        />
-      </label>
-      <label className="rd-apikeys-field">
-        <span>{t("apiKeyGroup")}</span>
-        <select
-          className="rd-input"
-          value={group}
-          onChange={(e) => setGroup(e.target.value)}
-        >
-          {groups.map((g) => (
-            <option key={g.name} value={g.name}>
-              {g.name}
+      <div className="rd-apikeys-create-grid">
+        <label className="rd-apikeys-field rd-apikeys-span2">
+          <span>{t("apiKeyName")}</span>
+          <Field
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={t("apiKeyNamePlaceholder")}
+            maxLength={64}
+          />
+        </label>
+        <label className="rd-apikeys-field">
+          <span>{t("apiKeyGroup")}</span>
+          <select
+            className="rd-input"
+            value={group}
+            onChange={(e) => {
+              setGroup(e.target.value);
+              setModelLimits(new Set());
+            }}
+          >
+            {groups.map((g) => (
+              <option key={g.name} value={g.name}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="rd-apikeys-field">
+          <span>{t("apiKeyExpiry")}</span>
+          <select
+            className="rd-input"
+            value={expiry}
+            onChange={(e) => setExpiry(e.target.value)}
+          >
+            <option value="keep">
+              {t("expiryKeepCurrent", {
+                date: formatExpiry(token.expiredTime, t("expiryForever")),
+              })}
             </option>
-          ))}
-        </select>
-      </label>
-      <label className="rd-apikeys-field">
-        <span>{t("apiKeyExpiry")}</span>
-        <select
-          className="rd-input"
-          value={expiry}
-          onChange={(e) => setExpiry(e.target.value)}
-        >
-          {EXPIRY_OPTIONS.map((o) => (
-            <option key={o.days} value={String(o.days)}>
-              {t(o.key)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="rd-apikeys-field rd-apikeys-toggle">
-        <span>{t("apiKeyStatus")}</span>
-        <span className="rd-apikeys-toggle-inner">
-          <Switch checked={enabled} onCheckedChange={setEnabled} />
-          <em>{t(enabled ? "enabled" : "apiKeyDisabled")}</em>
-        </span>
-      </label>
+            <option value="-1">{t("expiryForever")}</option>
+            <option value="3600">{t("expiry1h")}</option>
+            <option value="86400">{t("expiry1d")}</option>
+            <option value="604800">{t("expiry7d")}</option>
+            <option value="2592000">{t("expiry30d")}</option>
+            <option value="7776000">{t("expiry90d")}</option>
+          </select>
+        </label>
+        <label className="rd-apikeys-field rd-apikeys-toggle">
+          <span>{t("apiKeyStatus")}</span>
+          <span className="rd-apikeys-toggle-inner">
+            <Switch checked={enabled} onCheckedChange={setEnabled} />
+            <em>{t(enabled ? "enabled" : "apiKeyDisabled")}</em>
+          </span>
+        </label>
+      </div>
+
+      <div className="rd-apikeys-quota">
+        <label className="rd-apikeys-toggle">
+          <Switch checked={unlimited} onCheckedChange={setUnlimited} />
+          <span>{t("apiKeyUnlimited")}</span>
+        </label>
+        {!unlimited && (
+          <label className="rd-apikeys-field rd-apikeys-quota-field">
+            <span>
+              {t("apiKeyQuotaAmount", { unit: conversion.quotaUnitLabel })}
+            </span>
+            <Field
+              type="number"
+              min={0}
+              step="any"
+              value={quotaAmount}
+              onChange={(e) => setQuotaAmount(e.target.value)}
+              placeholder={t("apiKeyQuotaPlaceholder")}
+            />
+          </label>
+        )}
+      </div>
+
+      <button
+        type="button"
+        className="rd-link rd-apikeys-advanced-toggle"
+        onClick={() => setAdvancedOpen((v) => !v)}
+      >
+        {t("apiKeyAdvanced")} {advancedOpen ? "▾" : "▸"}
+      </button>
+      {advancedOpen && (
+        <div className="rd-apikeys-advanced">
+          <label className="rd-apikeys-toggle">
+            <Switch
+              checked={modelLimitsOn}
+              onCheckedChange={(checked) => {
+                setModelLimitsOn(checked);
+                if (!checked) setModelLimits(new Set());
+              }}
+            />
+            <span>{t("apiKeyModelLimits")}</span>
+          </label>
+          {modelLimitsOn && (
+            <div className="rd-apikeys-models">
+              {groupModels.length === 0 ? (
+                <span className="rd-muted rd-small">
+                  {t("apiKeyModelsEmpty")}
+                </span>
+              ) : (
+                groupModels.map((m) => (
+                  <label key={m.id} className="rd-apikeys-model">
+                    <input
+                      type="checkbox"
+                      checked={modelLimits.has(m.id)}
+                      onChange={(e) => {
+                        const next = new Set(modelLimits);
+                        if (e.target.checked) next.add(m.id);
+                        else next.delete(m.id);
+                        setModelLimits(next);
+                      }}
+                    />
+                    <span>{m.id}</span>
+                  </label>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="rd-apikeys-edit-actions">
-        <Action
-          primary
-          type="submit"
-          disabled={!name.trim() || update.isPending}
-        >
+        <Action primary type="submit" disabled={!canSubmit}>
           {update.isPending ? <Loader2 size={13} className="rd-spin" /> : null}
           {t("save")}
         </Action>
@@ -246,24 +404,7 @@ export function ApiKeysSection({
     modelsQuery.data?.find((g) => g.group === effectiveGroup)?.models ?? [];
 
   // ¥（显示单位）→ 上游 quota：formatRelayQuota 的逆运算
-  const currencyRate =
-    currency?.quotaDisplayType === "CUSTOM"
-      ? (currency?.customCurrencyExchangeRate ?? 1)
-      : 1;
-  const canConvert =
-    !!currency?.quotaPerUnit &&
-    Number.isFinite(currency.quotaPerUnit) &&
-    currency.quotaPerUnit > 0 &&
-    currencyRate > 0 &&
-    currency?.displayInCurrency !== false;
-  const quotaUnitLabel = canConvert
-    ? (currency?.currencySymbol ?? "¥")
-    : "quota";
-  const amountToQuota = (amount: number): number | null => {
-    if (!Number.isFinite(amount) || amount <= 0) return null;
-    if (!canConvert) return Math.round(amount);
-    return Math.round((amount / currencyRate) * currency!.quotaPerUnit!);
-  };
+  const { quotaUnitLabel, amountToQuota } = quotaConversion(currency);
 
   const resetForm = () => {
     setName("");
@@ -532,6 +673,7 @@ export function ApiKeysSection({
               <TokenEditForm
                 token={token}
                 groups={groups}
+                currency={currency}
                 onDone={() => setEditingId(null)}
               />
             </li>
@@ -542,6 +684,19 @@ export function ApiKeysSection({
                 <span className="rd-muted">
                   {token.group} · {token.key || "sk-***"} ·{" "}
                   {formatCreated(token.createdTime)}
+                </span>
+                <span className="rd-muted rd-apikeys-item-meta">
+                  {token.unlimitedQuota
+                    ? t("apiKeyUnlimited")
+                    : t("apiKeyQuotaUsage", {
+                        remain: formatRelayQuota(
+                          token.remainQuota,
+                          currency ?? {},
+                        ),
+                        used: formatRelayQuota(token.usedQuota, currency ?? {}),
+                      })}
+                  {" · "}
+                  {formatExpiry(token.expiredTime, t("expiryForever"))}
                 </span>
               </div>
               {/* 停用徽标列固定占位：保持尾部三个操作图标的横向对齐 */}

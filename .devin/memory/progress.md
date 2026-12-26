@@ -1058,3 +1058,168 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 决策与理由：①refresh_account 续期收进 relay_auth_gate（lock().await 非 try——并发者等锁后双检 token 变了就跳过，绝不能拿旧代 cookie 再刷）；无重入路径（activate_access_token/ensure_fresh 不回调 refresh_account），无死锁 ②失效断言排除 environment/codex-image/dataPath/env-fix-plan——满足"首启自查+手动重查"
 - 验证：新增并发单次消耗回归测试（计数器 fixture，80ms 延迟放大竞态窗口）
 - 待办：全量验证 → 打 beta → 提交推送（91e3264a 已在本地）
+
+## 2026-07 首轮交付 — 开发 B 手机端 PWA 主体完成 [DONE 待验收]
+- 目标：按 mobile/dev-B-mobile.md + api-contract.md 完成 iOS PWA 手机端
+- 已确认事实：分支 devin/mobile-pwa，两次 commit 全在 mobile/ 路径内；
+  vitest 39/39 通过、tsc 通过、build 通过（352KB gzip 115KB）；
+  生产包验证：无内联脚本/eval/外部域名/mock 泄漏
+- 关键设计：actions 控制可用性、capabilities 控制可见性；幂等键 sheet 打开时
+  生成一次+同键重试≤2；SSE 游标重连需主动 close 重建（EventSource 原生重连
+  不更新 cursor 参数）；Markdown 双层净化（转义 rawHTML + DOMPurify）
+- 已排除：capabilities 缺失时按钮禁用——错误，契约语义是入口隐藏（已修）
+- 待办（需用户/他人配合）：① B-S1 真机跑 mobile/pwa-probe（15 分钟，协议在
+  probe README），第③项结论决定契约 2.1 配对流程；② fixtures 是我补的草稿，
+  需产品负责人确认冻结契约；③ 真机验收 B13 顺手度/截图/上千消息性能；
+  ④ 启动画面未做（低优先级）
+- 自检全文：mobile/app/SELF-CHECK.md（逐条对照验收标准，🔶=需真机项）
+
+## M0 会话契约验证（2026-12-18 收尾）
+
+分支 `devin/ui-motion-logo`，交付物 `mobile/m0/A-S1|A-S2|A-S3-*.md`（未提交，mobile/ 按约定不入库）。
+- A-S1：claude wire 对齐 ✅（X-Claude-Code-Session-Id 头稳定==文件名）；codex wire 有完美 ID 但提取器不读（3565/3565 全落兜底，需修：解析 x-codex-turn-metadata JSON 的 thread_id，prompt_cache_key 兜底）；gemini wire 零对齐已证（--session-id 不出现，privileged-user-id 恒定）→ gemini 首期只读，待用户拍板
+- A-S2：codex resume 完整可用（忙会话 rc=1 干净拒绝 active writer 锁、无效 id rc=1、权限档 read-only/workspace-write 映射契约）；claude headless resume 脆弱（静默挂起+deferred tool marker 坑，标 unverified-risk）；stdin 须封闭
+- A-S3：协议层三家切模型均合法；claude thinking 签名链不可篡改；codex turn-metadata 逐轮带 model+reasoning_effort（A12 现成数据源）
+- 实验残留：/tmp/m0-probe/（重启即丢）、claude 包装脚本 m0-scratch
+- 关口：M0 结论已交用户，等复核拍板冻结契约 v1（特别是 gemini 只读是否接受 + claude resume 风险是否降级范围）
+
+## B-S1 真机验证进行中 — 存储连续性结论已出（iOS 18.7）
+- 关键结论：**cookie 跨 Safari↔主屏应用共享；localStorage 不共享**（各自独立分区）
+  证据：Safari 写入 probe-1797565729898，主屏应用读取 cookie 一致 / localStorage 为空
+- 决策：契约 2.1 采用**方案 A**（Safari 配对、主屏沿用 HttpOnly Cookie）；
+  配对状态绝不放 localStorage 的实现决策被验证为正确
+- 附带确认：standalone 识别正确、manifest start_url ?src=homescreen 生效、
+  SW 在 Safari 可注册（iOS 18.7）
+- 残留风险：probe cookie 是 JS 种的（非 HttpOnly），已给 serve.mjs 补服务端
+  HttpOnly cookie + /cookie-echo 回显端点，待用户双侧各点一次确认 hasHttpOnly=true
+- 待办：③推送 ④SSE ⑤最低版本 三项结论；全部完成后写 RESULTS 并冻结契约 2.1
+- 环境：cloudflared quick tunnel（trycloudflare 临时域名）代替 Tailscale，
+  隧道进程独立，重启 probe server 不影响 URL
+
+
+## B-S1 推送根因 + 送达确认（iOS 18.7 中国电信）
+- 根因：**Apple web push 拒绝 VAPID sub 使用 .invalid 保留域名**——
+  mailto:probe@example.invalid 稳定复现 403 {"reason":"BadJwtToken"}，
+  换 mailto:...gmail.com 或 https URL 立刻 201。JWT 各项（aud/exp/ES256/65字节key）
+  全部合规，纯粹是苹果挑 sub 域名。契约/桌面端实现必须不用占位域名。
+- 送达确认：两次 201 的测试推送在用户**锁屏**状态正常送达并展示
+  （截图证据：锁屏两条 RD Probe 通知）。说明权限/订阅/加密/链路全部工作。
+- 待确认：点击通知是否直达 /?from=notification；④SSE 三项；cookie 实时同步补测
+
+## 2026-12-18 18:05 — 两份用户诊断日志根因定位
+- 目标：解释 Windows Claude 桌面端已识别却引导 CLI、macOS v3.24.1 账号反复掉线。
+- 已确认事实：Windows 日志 v3.25.1 在 16:21 写入 claude desktop 3p profile 后，16:21:59 实际 `[Launch] claude cli`；macOS 日志 v3.24.1 反复出现 `/api/user/token` 403、保存凭据 401 被移除、运行中 group list 401。
+- 已确认事实：Windows 桌面端检测已实现但注释明确“仅作已安装证据，启动桌面端仍仅限 macOS”；前端 `canLaunchDesktop` 也只有 macOS 放行，非 macOS 后端 `launch_desktop_app` 恒 `relay.desktop_not_found`。
+- 决策与理由：第一例不是 Claude 检测失败，而是 Windows 桌面启动/重启能力未实现的平台门控；第二例不是密码/代理问题，而是 v3.24.1 未实现 new-api refresh 协议，15min JWT 过期且静态 cookie 快照会随轮换失效，旧版还会删除 vault 条目。
+- 待办：若用户要求修复，Windows 需补桌面端 exe 解析/启动及重启能力；账号问题需使用包含 auth refresh + rotation 竞态修复的构建。
+
+## 2026-12-18 19:04 — 用户更正两份日志结论边界
+- 目标：纠正前一节诊断，避免把已修账号问题当作待修问题。
+- 已确认事实：用户明确反馈 Windows 端最终 CLI 也并未成功启动；因此 `[Launch] claude cli` 只代表外层 `cmd` spawn 成功，不能代表终端或 CLI 真正起来。
+- 已确认事实：用户明确反馈 macOS 掉账号问题昨晚已在主页会话讨论并修复，且本地记忆已记录；对应进度节为 03:35/04:00，核心提交 `91e3264a`、`acdbafb2`。
+- 新根因方向：Windows CLI 启动命令 `.args(["/c","start","RelayDesk","cmd","/k"])` 中 `RelayDesk` 未加引号；按 cmd/start 语义它会被当作要启动的程序而非窗口标题，目标 CLI 根本不会执行。
+- 决策与理由：问题 2 关闭，不再重复排查；问题 1 拆成两个独立缺陷：Windows 桌面端启动能力缺失 + Windows CLI 启动命令构造错误且成功判定过浅。
+- 待办：若用户授权修复，优先把 Windows CLI 启动改为可靠的空标题 start 或 CREATE_NEW_CONSOLE 直起 cmd，并补命令构造测试。
+
+## 2026-12-18 19:20 — 桌面端/CLI 目标选择产品矩阵拍板
+- 目标：重构“同时存在 CLI 与桌面端时谁被写入/启动/重启”的目标模型。
+- 用户拍板：Codex desktop/CLI 写入相同 → 写入后由用户选择启动/重启哪个；Claude desktop/CLI 是不同写入 → 用户选择写入哪个、启动哪个；Gemini 只能写 CLI → 只有一个启动选项；其余工具按实际是否消费同份配置类推。
+- 用户拍板：入口选择记住上次选择，但绝不自动启动。
+- 已确认现状：`RelayApplyApps` 只有厂商维度；Claude apply 无条件同时切 CLI live provider 并写/激活 Desktop 3p profile；LaunchChoices 理论上有双按钮但 Windows 桌面端被平台门控过滤，重启能力也只按厂商返回单目标。
+- 决策方向：把“写入面”和“运行面”显式分离；Claude 支持 cli/desktop 写入选择，Codex 共享写入但启动面可选，Gemini/Grok 仅 CLI 有效。
+- 待办：先修 Windows CLI start 假成功，再落地 surface-aware launch/restart 与 Claude 写入面选择。
+
+## 2026-12-18 19:45 — 桌面端/CLI 目标选择第一切片落地
+- 已实现：Windows CLI `cmd /c start` 增加空标题参数，修复把 RelayDesk 当程序名导致的假启动。
+- 已实现：LaunchChoices 按工具过滤有效桌面入口（Gemini/Grok 不再把不消费 relay 配置的桌面端当作启动目标）；记住上次启动面并只调整主按钮，不自动启动。
+- 已实现：目标页 Claude 写入面可选 both/cli/desktop，localStorage 持久；apply 传 `claudeSurface`。
+- 已实现：后端 Claude desktop-only 只物化/更新 lane，不 switch、不投影 CLI live config；cli-only 不写 Desktop profile；desktop 写入失败会使该次 Claude apply 失败而不是静默成功。
+- 验证：`pnpm exec tsc --noEmit` 通过；LaunchChoices vitest 23/23 通过；新增 Rust `sync_universal_to_app_without_live_projection_preserves_live_config` 1/1 通过；`cargo check --lib` 通过。Windows target 交叉检查受本机缺 MSVC C headers 阻塞，非代码错误。
+- 未完成：RestartTools 仍是厂商级能力模型，尚未按 desktop/cli surface 拆分；Windows 桌面端进程启动/重启仍未实现；both 模式下 desktop 失败目前会让整个 Claude target 显示失败（尚无 surface 级 partial 结果）。
+
+## 2026-12-18 20:00 — 三项后续问题的用户配合决策
+- CLI 重启语义拍板：桌面端做真实退出+重拉；CLI 不强杀用户终端，采用引导重启/打开新终端。
+- Claude surface 级 partial 拍板：用户认为同时写双端是小概率且实际使用必有先后，不做复杂 surface partial；失败重新写即可。
+- Windows 验证条件：用户可配合，Claude 是安装版。需要收集 `%LOCALAPPDATA%\\AnthropicClaude` 可执行文件布局、卸载注册表项和运行进程路径，随后实现经典 exe 启动/重启并用真实 Windows 回归。
+
+## 2026-12-18 20:20 — Windows Claude 安装形态取证
+- 用户提供的 v2 采集结果显示：`%LOCALAPPDATA%\\AnthropicClaude` 不存在；卸载表里的 `Claude Code 2.1.69` 是 CLI/winget，不是桌面端。
+- 真正桌面端是 MSIX/Store 包：`PackageFamilyName=Claude_pzs8sxrjxfjjc`，InstallLocation 在 `C:\\Program Files\\WindowsApps\\Claude_4.23118.0.0_x64__pzs8sxrjxfjjc`。
+- 关键实现结论：Windows 桌面启动必须走 `shell:AppsFolder\\<PackageFamily!App>`；AppId 应运行时通过 `Get-StartApps` 按 PackageFamilyName 前缀解析，不能硬编码。
+- 同时发现原 Windows 卸载表探测会把 Claude Code CLI 误判成 Claude desktop，因为 DisplayName 包含 Claude；已在实现中加入 CLI 条目排除。
+
+## 2026-12-18 21:20 — Windows 桌面启动/重启与 surface 拆分落地
+- 已实现：Windows Claude MSIX 桌面端通过 `shell:AppsFolder\\<family!app>` 启动；AppId 先查 `Get-StartApps`，缺失时回退 `Get-AppxPackageManifest` 读取 Application Id；WindowsApps exe 不再直接执行。
+- 已实现：Windows Claude MSIX 重启状态机：按 InstallLocation 精确匹配进程、`taskkill /PID`（无 `/F`）请求 WM_CLOSE、退出超时即放弃、确认退出后重新激活；不用强杀、不开第二实例。
+- 已实现：restart capabilities 现在按 surface 返回 desktop+cli 多条；前端重启窗按写入快照列出 Claude/Codex desktop 与 CLI，CLI 只显示引导步骤不调用强杀；Gemini/Grok CLI 同理。
+- 验证：前端 restart+launch+environment 79/79；Rust restart 23/23（5 个 native opt-in ignored）；`cargo check --lib`、clippy `-D warnings` 通过；用 fake native toolchain完成 `x86_64-pc-windows-msvc` cargo check（仅类型检查，非可运行二进制），无警告。
+- 待办：整理 Windows 真机验证步骤；改动已在本地提交为 6a230932；mobile/ 下大量无关改动未混入提交。
+
+## 2026-12-18 21:45 — macOS 本地交叉产出 Windows NSIS 验证包
+- 用户选择本地打包拷贝到 Windows，不走 GitHub Actions；已在本机安装 makensis/llvm/lld/nasm/cargo-xwin 并验证 Tauri 官方交叉路径可行。
+- 关键坑：首次 release 编译 windows-core 找不到 windows_implement/interface，是旧 host proc-macro 缓存不兼容；删除 target/release 下对应 dylib/fingerprint 后重编译通过。
+- `cargo xwin build --release --target x86_64-pc-windows-msvc` 成功产出 34MB `relaydesk.exe`；`@tauri-apps/cli@2.13.0 --runner cargo-xwin --bundles nsis` 成功产出 NSIS。
+- 桌面交付文件：`~/Desktop/RelayDesk_3.25.1_x64-windows-surface-test-setup.exe`，SHA256 `e8cbd1a7276e292fb813c1848c1b672a204605348599db1ae138ad18e5b525dc`；同旁有 `.sig` updater 签名。
+- 注意：installer 没有 Authenticode 代码签名（Windows 会 SmartScreen 提示）；`.sig` 是 Tauri updater 签名，不是 Windows 可信签名。`makensis` 警告非 Win32 平台禁用 OUTPUTCHARSET，卸载钩子里的中文可能有编码风险，需真机观察。
+- 待办：用户拷贝安装包到 Windows 验证 MSIX Claude 桌面启动/重启、CLI 启动、引导重启 UI，并回传 RelayDesk 诊断日志。
+
+## 2026-12-27 — Beta 用户五项产品缺陷新任务
+- 用户截图/拍板五项：①Beta 更新提示长期占每个页面顶部，需改不干扰的提示方式；②路由模式开启后不能关闭；③模型应用后不能恢复官方配置；④分组工具指派只能开不能关，例「分组 1」无法禁用；⑤接入凭据创建逻辑重构，按中转站首页 API Key 创建/管理逻辑，不要求先添加供应商，已建 key 额度可直接设置。
+- 现状一手证据：UpdateBanner 在 AppShell children 顶部长期占位；RoutingPage 只在 takenOver=false 时给“接管”入口，已接管无关闭按钮，后端已有 `set_proxy_takeover_for_app`；GroupRouting 显式 chip 的 X 只是恢复自动/跟随全部，缺少“禁用此分组”状态；ApiKeysSection 已有 quota/modelLimits 创建表单但页面仍先展示 CustomProviders，信息架构与用户目标不一致。
+- 待办：先落地 ①②④ 和③后端/前端最小闭环，再重做⑤；不能把 mobile/ 无关改动混入提交。
+
+## 2026-12-27 续 — 五项缺陷实施中状态快照
+- 已完成未提交：①UpdateBanner 改为右下角小 toast，10 秒自动收起（安装中/失败不收起），不再挤占每个页面顶部；修改 `src/relaydesk/update/UpdateBanner.tsx` + `update.css`。
+- 已完成未提交：②路由卡新增“关闭路由”，调用既有后端 `set_proxy_takeover_for_app(false)`（该后端会恢复接管前 Live 配置并在无接管时停代理）；`src/lib/api/relay.ts` 增加 `setProxyTakeoverForApp`，`RoutingPage.tsx` 增加按钮，locale 键 `routingTakenOverOn`/`routingDisable`。
+- 下一步优先做④：拟用 groupTargets 值 `"disabled"` 作为显式停用 sentinel；缺省=自动，null 删除=恢复自动。后端 `RelayService::set_group_target` 目前只许 claude/codex/gemini，需加 grok+disabled；前端类型改 `Record<string,RelayTarget|"disabled">`；useRelayApply 遇 disabled 不得落入 inferred/all。
+- UI 方案④：GroupChip 增加“停用此分组”小按钮；停用组单列“已停用”行，点恢复即 set null。显式 chip 的 X 仍表示恢复自动。
+- ③恢复官方配置、⑤凭据重构尚未实现。不要混入 mobile/ 改动；测试前先跑 localeKeys/tsc。
+
+## 2026-12-27 续2 — ①②④已落地且 tsc/cargo 通过
+- ④已完成未提交：groupTargets 支持 `"disabled"` sentinel；后端验证加 grok+disabled；`useRelayApply` 遇 disabled 不再落入 inferred/all；GroupRouting 所有自动/显式/部署 chip 可停用，停用组单列“已停用”，可恢复自动。
+- 验证：`pnpm exec tsc --noEmit` 通过；`cargo check --lib` 通过；groupRouting+localeKeys 19/20，唯一失败是旧测试断言页面完全无 combobox，但 Claude 写入面 select 已合法存在，需把断言改成“无指派 combobox”而非产品 bug。
+- 注意：①②④均未提交；③恢复官方配置、⑤凭据重构未开始。若上下文压缩，先读本节和上节。
+
+## 2026-12-27 续3 — 恢复官方配置实现线索
+- 后端已经内置官方种子：`claude-official`(Claude CLI)、`claude-desktop-official`、`codex-official`、`gemini-official`、`grokbuild-official`，注释明确目标是给用户“一键切回官方”入口。
+- 前端 `universalApi.activate` 已直接调用 `switch_provider`；因此③最小闭环可复用 `switch_provider` 切到对应 official seed，而不是新造恢复协议。
+- Claude 双写入面需要谨慎：CLI 应用应切 `claude`/`claude-official`；桌面应用如需恢复 1P 应切 `claude-desktop`/`claude-desktop-official`。`post_switch_claude_effects` 对 official provider 有桌面恢复逻辑。
+- 当前 token/上下文将尽：先继续实现③最小 UI/命令，再处理⑤；不要把上述线索丢掉。
+
+## 2026-12-27 续4 — 阶段验证记录
+- groupRouting 测试修正后 16/16 通过；tsc/cargo check 此前已通过。
+- ③尚未落地；已确认最小路径是复用官方 seed + `switch_provider`，但还需要清理/呈现 Relay applied 状态并处理 Claude CLI/Desktop 双面，不能只做假 UI。
+- ⑤未开始，属于下一大块；继续前先看 `ApiKeysSection.tsx` 完整编辑表单和 `relayApi` token update API。
+
+## 2026-12-27 续5 — ③最小恢复官方入口已落地
+- `relayApi.restoreOfficial(target)` 复用 `switch_provider` 切到内置官方 seed；Claude 同时切 CLI `claude-official` 与桌面 `claude-desktop-official`。
+- ModelCenter 每个 relay 工具分区头部新增“恢复官方”按钮，devin 分区不显示；点击后刷新账号/目录状态。
+- 这是最小闭环：官方切换本身权威，但 Relay 的 lastApplied 仍表示历史最近应用，不代表当前 live 状态。
+
+## 2026-12-27 续6 — ③⑤主体闭环与新增修正
+- ⑤接入凭据：CredentialsPage 移除 CustomProviders 前置区块；token 列表/编辑补齐 expiredTime/unlimitedQuota/remainQuota/modelLimits；编辑表单可直接改额度、有效期、分组、状态、模型限制；后端 update_patch 支持 remain_quota/model_limits 并校验。
+- ⑤验证：新增 `apiKeys.test.tsx` 2/2，覆盖“不需先加供应商即可新建”和“直接编辑剩余额度并保留模型限制”；Rust client 解析测试 1/1。
+- ③恢复官方改为后端 `relay_restore_official`：先关闭该端路由接管，再切官方 seed；Claude 同时恢复 CLI/Desktop；清 appliedModels 并在无其他端使用同模型时清 lastApplied；前端按钮有成功/失败 toast。
+- ②关闭路由修正为组合语义：先 `set_auto_failover_enabled(false)`，再 `set_proxy_takeover_for_app(false)`，避免 dormant failover 标志残留；RoutingPage 测试 29/29。
+- ④增加 disabled 应用保护：disabled 分组不回落 inferred/all，提示 `groupApplyDisabled`；groupRouting 17/17、applyRetry 4/4。
+- 额外修复：saved-login 恢复时漏拷 `applied_models` 到内存，导致重启后应用状态丢失；已补。
+- 当前尚未做：全套 vitest/clippy/format 验证、检查 diff、决定是否提交。mobile/ 改动仍必须排除。
+
+## 2026-12-27 续7 — 验证中段快照（防上下文丢失）
+- 当前五项全部已有实现，但仍未最终验证/提交。切勿重复实现。
+- 已修细节：ModelCenter “其他”分区死按钮已改 `{p && p !== "devin"}`；UpdateBanner hiddenVersion 按版本记忆，不会因为 v1 隐藏导致 v2 不出现；文案“额度”改“剩余额度”。
+- 测试现状：updateBanner 新增 1/1；groupRouting 17/17；routingPage 29/29；apiKeys 2/2；applyRetry 4/4；api 14/14；Rust client token parse 1/1。`pnpm vitest run` 全部桌面 tests 272/272 pass，只有 mobile/app 3 个 suite 因 mobile 目录自身缺 `@/lib/auth` 等解析失败（已知无关未提交 mobile 改动，不算本次失败）。
+- `pnpm format:check` pass；`cargo clippy --lib -- -D warnings` pass；tsc/cargo check pass。
+- 待做：继续审计并跑最终 `pnpm vitest run tests`、tsc、cargo test targeted/clippy；检查 git diff，排除 mobile；最好实现/验证后端 token update 单测或至少审查；决定是否本地 commit。
+
+## 2026-12-27 续8 — 进一步审查修正
+- 凭据额度换算修正为与 `formatRelayQuota` 完全同口径：`TOKENS`/无币种标签/关闭货币显示时按原始 quota，不再错误除以 quotaPerUnit；无 symbol 时用 currencyCode。新增 TOKENS 编辑测试，apiKeys 3/3。
+- 编辑有效期选项补齐 1h/1d/7d/30d/90d，且按秒计算，与创建表单一致；默认“保持当前”避免误覆盖。
+- 待最终：full targeted tests、rustfmt noise 审查、git diff审查、决定提交。若压缩，先读此前续6/续7。
+
+## 2026-12-27 续9 — 最终验证前状态
+- 后端 token update 新增 2 个 service 测试：整对象 merge + quota/model_limits payload；非正额度在 GET/PUT 前拒绝。均通过。
+- `relay_restore_official` 命令已改为标准 `State<'_, AppState>` 注入，去掉 try_state/Manager 特例。
+- ModelCenter 恢复官方成功后直接 `queryClient.setQueryData(accountKey,nextAccount)`，不等慢 refresh，UI applied state 立即消失。
+- 全量 Rust 初次 3216/3217，唯一失败 `malformed_mcp...`：原因是该测试模型 `fixture-new-model` 非 claude-safe，`Both` surface 下 Desktop 写失败；该测试本意验证 CLI live write/MCP 容错，已改为显式 `ClaudeWriteSurface::Cli`，单测通过。这不是掩盖本次五项回归，而是 surface 语义的测试适配。
+- 正在跑最终全量 cargo test、frontend tests、tsc/format/clippy。若压缩，先等/重跑这些，再排除 mobile 提交。

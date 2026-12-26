@@ -115,7 +115,7 @@ pub struct RelayAccount {
     /// 模型应用目标
     #[serde(default)]
     pub apply_apps: RelayApplyApps,
-    /// 用户覆盖的分组目标映射 {group: claude|codex|gemini}
+    /// 用户覆盖的分组目标映射 {group: claude|codex|gemini|grok|disabled}
     #[serde(default)]
     pub group_targets: HashMap<String, String>,
     /// 各分组已创建的专用令牌缓存 {group: {tokenId, key}}
@@ -327,6 +327,9 @@ pub struct RelayTokenUpdate {
     pub group: Option<String>,
     pub expired_time: Option<i64>,
     pub unlimited_quota: Option<bool>,
+    pub remain_quota: Option<i64>,
+    pub model_limits_enabled: Option<bool>,
+    pub model_limits: Option<Vec<String>>,
     pub status: Option<i64>,
 }
 
@@ -347,6 +350,16 @@ pub struct RelayToken {
     pub created_time: i64,
     #[serde(default)]
     pub used_quota: i64,
+    #[serde(default)]
+    pub expired_time: i64,
+    #[serde(default)]
+    pub unlimited_quota: bool,
+    #[serde(default)]
+    pub remain_quota: i64,
+    #[serde(default)]
+    pub model_limits_enabled: bool,
+    #[serde(default)]
+    pub model_limits: Vec<String>,
 }
 
 // ── 钱包、充值与中转站账单 DTO ─────────────────────────────────────────────

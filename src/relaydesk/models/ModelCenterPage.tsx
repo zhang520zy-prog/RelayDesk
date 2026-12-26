@@ -8,8 +8,11 @@ import {
   Layers,
   Package,
   Activity,
+  RotateCcw,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type RelayAccountInfo,
   type RelayGroup,
@@ -21,6 +24,7 @@ import {
 } from "@/lib/api/relay";
 import { Action, Field } from "../ui";
 import type { ApplyReport } from "../state/useRelayApply";
+import { accountKey } from "../state/useRelaySession";
 import { relayErrorKey } from "../state/relayErrors";
 import { CurrentModelCard } from "./CurrentModelCard";
 import { CustomProviders } from "./CustomProviders";
@@ -85,6 +89,7 @@ export function ModelCenterPage({
   viewWallet: () => void;
 }) {
   const { t } = useTranslation("relaydesk");
+  const queryClient = useQueryClient();
   const [health, setHealth] = useState<Record<string, RelayGroupHealth>>({});
   // 每 60s 浅测全部分组线路（GET /v1/models ×key）：key 失效/不可达
   // 无需重启就浮出来——昨天反重力分组全灭、5 个 key 空目录全靠手动才发现。
@@ -121,6 +126,9 @@ export function ModelCenterPage({
   // 深测：逐模型 POST 真实请求（目录广告≠可用——上游目录会说谎）。
   // 无 key 分组用临时探测令牌，测完即焚，凭据管理不留痕。
   const [probingAll, setProbingAll] = useState<string | null>(null);
+  const [restoringOfficial, setRestoringOfficial] = useState<string | null>(
+    null,
+  );
   const probeGroup = (group: string): Promise<void> => {
     setHealth((h) => ({ ...h, [group]: { group, status: "checking" } }));
     return relayApi
@@ -348,6 +356,39 @@ export function ModelCenterPage({
                   <span className="rd-program-section__count">
                     {t("programGroupCount", { count: sectionGroups.length })}
                   </span>
+                  {p && p !== "devin" && (
+                    <button
+                      type="button"
+                      className="rd-probe-all"
+                      disabled={restoringOfficial != null || busy}
+                      title={t("restoreOfficialHint")}
+                      onClick={() => {
+                        if (!p) return;
+                        setRestoringOfficial(p);
+                        void relayApi
+                          .restoreOfficial(p)
+                          .then((nextAccount) => {
+                            queryClient.setQueryData(accountKey, nextAccount);
+                            toast.success(t("restoreOfficialDone"));
+                            refresh();
+                          })
+                          .catch(() => {
+                            toast.error(t("restoreOfficialFailed"));
+                            refresh();
+                          })
+                          .finally(() => setRestoringOfficial(null));
+                      }}
+                    >
+                      <RotateCcw
+                        size={13}
+                        aria-hidden
+                        className={restoringOfficial === p ? "is-spin" : ""}
+                      />
+                      {restoringOfficial === p
+                        ? t("restoringOfficial")
+                        : t("restoreOfficial")}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="rd-probe-all"

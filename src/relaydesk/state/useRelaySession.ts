@@ -5,8 +5,8 @@ import {
   type RelayAccountInfo,
   type RelayApplyApps,
   type RelayAppliedModel,
+  type RelayGroupTarget,
   type RelaySavedLogin,
-  type RelayTarget,
 } from "@/lib/api/relay";
 import { relayErrorKey } from "./relayErrors";
 
@@ -150,9 +150,12 @@ export function useRelaySession() {
             !(q.queryKey[0] === "relay" && q.queryKey[1] === "account") &&
             !(
               q.queryKey[0] === "relaydesk" &&
-              ["environment", "codex-image", "dataPath", "env-fix-plan"].includes(
-                String(q.queryKey[1]),
-              )
+              [
+                "environment",
+                "codex-image",
+                "dataPath",
+                "env-fix-plan",
+              ].includes(String(q.queryKey[1]))
             ),
         });
         return true;
@@ -320,7 +323,7 @@ export function useRelaySession() {
   }
   async function setGroupTarget(
     group: string,
-    target: RelayTarget | null,
+    target: RelayGroupTarget | null,
   ): Promise<boolean> {
     if (
       (locked.current && locked.current !== groupQueueLock.current) ||

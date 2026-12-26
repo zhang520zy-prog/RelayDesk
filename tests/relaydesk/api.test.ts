@@ -130,6 +130,35 @@ describe("relay model ingress", () => {
       { group: "standard", models: [{ id: "model-a", tags: [] }] },
     ]);
   });
+  it("restores official configuration through the relay command", async () => {
+    let payload: unknown;
+    server.use(
+      http.post(
+        "http://tauri.local/relay_restore_official",
+        async ({ request }) => {
+          payload = await request.json();
+          return HttpResponse.json({
+            baseUrl: "https://relay.example.test",
+            username: "demo",
+            quota: 1,
+            usedQuota: 0,
+            group: "standard",
+            applyApps: {
+              claude: true,
+              codex: true,
+              gemini: true,
+              grok: false,
+            },
+            groupTargets: {},
+            updatedAt: 2,
+          });
+        },
+      ),
+    );
+    await relayApi.restoreOfficial("claude");
+    expect(payload).toEqual({ target: "claude" });
+  });
+
   it("keeps the two-argument apply payload compatible", async () => {
     let payload: unknown;
     server.use(

@@ -965,6 +965,17 @@ pub fn relay_set_group_target(
         .map_err(|e| safe_relay_error(&e, false))
 }
 
+/// 将 relay 目标切回官方配置，并清除该目标的应用中标记。
+#[tauri::command]
+pub async fn relay_restore_official(
+    state: State<'_, AppState>,
+    target: String,
+) -> Result<RelayAccountInfo, String> {
+    RelayService::restore_official(state.inner(), &target)
+        .await
+        .map_err(|e| safe_relay_error(&e, false))
+}
+
 /// 令牌列表（管理用，key 为掩码）
 #[tauri::command]
 pub async fn relay_list_tokens(state: State<'_, AppState>) -> Result<Vec<RelayToken>, String> {

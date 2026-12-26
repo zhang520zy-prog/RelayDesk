@@ -40,6 +40,8 @@ export interface RelayCurrencyConfig {
   customCurrencyExchangeRate?: number;
 }
 
+export type RelayGroupTarget = RelayTarget | "disabled";
+
 export interface RelayAccountInfo extends RelayCurrencyConfig {
   remembered?: boolean;
   baseUrl: string;
@@ -50,7 +52,7 @@ export interface RelayAccountInfo extends RelayCurrencyConfig {
   usedQuota: number;
   group: string;
   applyApps: RelayApplyApps;
-  groupTargets: Record<string, RelayTarget>;
+  groupTargets: Record<string, RelayGroupTarget>;
   lastApplied?: RelayAppliedModel;
   /** 各应用端各自的应用状态（app → {group, model}） */
   appliedModels?: Record<string, RelayAppliedModel>;
@@ -225,6 +227,11 @@ export interface RelayToken {
   group: string;
   createdTime: number;
   usedQuota: number;
+  expiredTime: number;
+  unlimitedQuota: boolean;
+  remainQuota: number;
+  modelLimitsEnabled: boolean;
+  modelLimits: string[];
 }
 
 /** 新建令牌结果：完整 key 仅此一次返回 */
@@ -255,6 +262,9 @@ export interface RelayTokenUpdate {
   group?: string;
   expiredTime?: number;
   unlimitedQuota?: boolean;
+  remainQuota?: number;
+  modelLimitsEnabled?: boolean;
+  modelLimits?: string[];
   status?: number;
 }
 
@@ -595,6 +605,25 @@ export const relayApi = {
     return await invoke("set_auto_failover_enabled", { appType, enabled });
   },
 
+  /** 关闭/开启该应用的本地路由接管；关闭会恢复接管前 Live 配置。 */
+  async setProxyTakeoverForApp(
+    appType: string,
+    enabled: boolean,
+  ): Promise<void> {
+    return await invoke("set_proxy_takeover_for_app", { appType, enabled });
+  },
+
+  /** 用户语义上的“关闭路由”：先关闭自动切换，再恢复 Live 接管。 */
+  async disableRoutingForApp(appType: string): Promise<void> {
+    await invoke("set_auto_failover_enabled", { appType, enabled: false });
+    await invoke("set_proxy_takeover_for_app", { appType, enabled: false });
+  },
+
+  /** 将 relay 目标切回官方配置，并清除该目标的 Relay 应用标记。 */
+  async restoreOfficial(target: RelayTarget): Promise<RelayAccountInfo> {
+    return await invoke("relay_restore_official", { target });
+  },
+
   /** R1：「高级 → 暂停自动切换」——仅置暂停标志，不动接管/队列/应用配置 */
   async setFailoverPaused(appType: string, paused: boolean): Promise<void> {
     return await invoke("set_failover_paused", { appType, paused });
@@ -842,7 +871,7 @@ export const relayApi = {
 
   async setGroupTarget(
     group: string,
-    target: RelayTarget | null,
+    target: RelayGroupTarget | null,
   ): Promise<RelayAccountInfo> {
     return await invoke("relay_set_group_target", { group, target });
   },

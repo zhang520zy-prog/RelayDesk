@@ -1,12 +1,20 @@
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, Loader2, RefreshCw, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Ban,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import {
   inferDeployTools,
   inferRelayTargets,
   relayApi,
   type RelayApplyApps,
   type RelayGroup,
+  type RelayGroupTarget,
   type RelayTarget,
   type RoutePoolView,
 } from "@/lib/api/relay";
@@ -16,18 +24,20 @@ import "./group-routing.css";
 
 type ChangeGroupTarget = (
   group: string,
-  target: RelayTarget | null,
+  target: RelayGroupTarget | null,
 ) => Promise<boolean>;
-type Selection = RelayTarget | "auto";
+type Selection = RelayTarget | "auto" | "disabled";
 
 /** 分组的归属判定：显式覆盖 > 家族推断 > 全部已启用；仅部署组单列 */
 type Bucket =
   | { kind: "explicit"; tool: RelayTarget }
   | { kind: "inferred"; tool: RelayTarget }
   | { kind: "all" }
-  | { kind: "deploy" };
+  | { kind: "deploy" }
+  | { kind: "disabled" };
 
-function bucketOf(group: RelayGroup, mapped?: RelayTarget): Bucket {
+function bucketOf(group: RelayGroup, mapped?: RelayGroupTarget): Bucket {
+  if (mapped === "disabled") return { kind: "disabled" };
   if (mapped) return { kind: "explicit", tool: mapped };
   const inferred = inferRelayTargets(group.name)[0];
   if (inferred) return { kind: "inferred", tool: inferred };
@@ -41,17 +51,23 @@ function GroupChip({
   disabledTarget,
   busy,
   onUnassign,
+  onDisable,
+  onEnable,
+  stateDisabled = false,
 }: {
   group: RelayGroup;
   explicit: boolean;
   disabledTarget: boolean;
   busy: boolean;
   onUnassign?: () => void;
+  onDisable?: () => void;
+  onEnable?: () => void;
+  stateDisabled?: boolean;
 }) {
   const { t } = useTranslation("relaydesk");
   return (
     <span
-      className={`rd-group-chip ${explicit ? "is-explicit" : "is-auto"}${disabledTarget ? " is-disabled" : ""}`}
+      className={`rd-group-chip ${explicit ? "is-explicit" : "is-auto"}${disabledTarget || stateDisabled ? " is-disabled" : ""}${stateDisabled ? " is-state-disabled" : ""}`}
       title={group.desc || group.name}
     >
       {group.name}
@@ -75,6 +91,30 @@ function GroupChip({
           onClick={onUnassign}
         >
           <X size={11} />
+        </button>
+      )}
+      {!stateDisabled && onDisable && (
+        <button
+          type="button"
+          className="rd-group-chip__x"
+          aria-label={`${group.name} · ${t("groupDisable")}`}
+          title={t("groupDisable")}
+          disabled={busy}
+          onClick={onDisable}
+        >
+          <Ban size={11} />
+        </button>
+      )}
+      {stateDisabled && onEnable && (
+        <button
+          type="button"
+          className="rd-group-chip__x"
+          aria-label={`${group.name} · ${t("groupEnableAuto")}`}
+          title={t("groupEnableAuto")}
+          disabled={busy}
+          onClick={onEnable}
+        >
+          <RotateCcw size={11} />
         </button>
       )}
     </span>
@@ -116,6 +156,7 @@ function ToolGroupRow({
             disabledTarget={explicit && !enabled}
             busy={busy || saving.has(group.name)}
             onUnassign={() => onSave(group.name, "auto")}
+            onDisable={() => onSave(group.name, "disabled")}
           />
         ))}
         {pools.map((pool) => (
@@ -184,7 +225,7 @@ export function GroupRouting({
 }: {
   apps: RelayApplyApps;
   groups: RelayGroup[];
-  groupTargets: Record<string, RelayTarget>;
+  groupTargets: Record<string, RelayGroupTarget>;
   busy: boolean;
   loading: boolean;
   loadingError: boolean;
@@ -244,10 +285,12 @@ export function GroupRouting({
   >();
   const autoPool: RelayGroup[] = [];
   const deployPool: RelayGroup[] = [];
+  const disabledPool: RelayGroup[] = [];
   for (const group of groups) {
     const b = bucketOf(group, groupTargets[group.name]);
     if (b.kind === "deploy") deployPool.push(group);
     else if (b.kind === "all") autoPool.push(group);
+    else if (b.kind === "disabled") disabledPool.push(group);
     else {
       const list = byTool.get(b.tool) ?? [];
       list.push({ group, explicit: b.kind === "explicit" });
@@ -331,7 +374,8 @@ export function GroupRouting({
                         group={g}
                         explicit={false}
                         disabledTarget={false}
-                        busy={busy}
+                        busy={busy || saving.has(g.name)}
+                        onDisable={() => save(g.name, "disabled")}
                       />
                     ))}
                   </div>
@@ -352,7 +396,31 @@ export function GroupRouting({
                         group={g}
                         explicit={false}
                         disabledTarget={false}
-                        busy={busy}
+                        busy={busy || saving.has(g.name)}
+                        onDisable={() => save(g.name, "disabled")}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+              {disabledPool.length > 0 && (
+                <div
+                  className="rd-tool-group rd-tool-group--disabled"
+                  role="listitem"
+                >
+                  <span className="rd-tool-group__name">
+                    {t("groupDisabledBucket")}
+                  </span>
+                  <div className="rd-tool-group__chips">
+                    {disabledPool.map((g) => (
+                      <GroupChip
+                        key={g.name}
+                        group={g}
+                        explicit={false}
+                        disabledTarget={false}
+                        stateDisabled
+                        busy={busy || saving.has(g.name)}
+                        onEnable={() => save(g.name, "auto")}
                       />
                     ))}
                   </div>

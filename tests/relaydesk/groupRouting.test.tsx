@@ -104,7 +104,7 @@ beforeEach(async () => {
     post("relay_set_group_target", async ({ request }) => {
       const body = (await request.json()) as {
         group: string;
-        target: "claude" | "codex" | "gemini" | null;
+        target: "claude" | "codex" | "gemini" | "disabled" | null;
       };
       writes.push(body);
       const groupTargets = { ...account.groupTargets };
@@ -125,6 +125,29 @@ describe("group routing", () => {
   }
   const assignSelect = (tool: string) =>
     screen.getByRole("combobox", { name: `${tool} · ＋指派` });
+
+  it("can explicitly disable an automatic group and restore automatic routing", async () => {
+    const user = userEvent.setup();
+    await mountReady();
+
+    await user.click(
+      screen.getByRole("button", { name: "standard · 停用此分组" }),
+    );
+    await waitFor(() =>
+      expect(writes).toEqual([{ group: "standard", target: "disabled" }]),
+    );
+    expect(await screen.findByText("已停用")).toBeInTheDocument();
+
+    await user.click(
+      await screen.findByRole("button", { name: "standard · 恢复自动建议" }),
+    );
+    await waitFor(() =>
+      expect(writes).toEqual([
+        { group: "standard", target: "disabled" },
+        { group: "standard", target: null },
+      ]),
+    );
+  });
 
   it("lets another assignment proceed while backend writes serialize", async () => {
     const pending = gate();
@@ -263,7 +286,9 @@ describe("group routing", () => {
     );
     render(<Harness />, { wrapper });
     expect(await screen.findByRole("status")).toHaveTextContent("正在加载分组");
-    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: /指派/ }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByText("当前账号没有可配置分组"),
     ).not.toBeInTheDocument();

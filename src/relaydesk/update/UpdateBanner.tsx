@@ -18,6 +18,8 @@ const DISMISS_KEY = "relaydesk.update.dismissedVersion";
 const AUTOCHECK_DELAY_MS = 6000;
 // 运行期间隔再检：长时间挂着的客户端也能在当天收到新版本。
 const RECHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+// 被动提醒只短暂出现：安装中/失败时保留，否则自动收起，避免长期遮挡工作区。
+const AUTO_HIDE_MS = 10_000;
 
 function dismissedVersion(): string | null {
   try {
@@ -35,13 +37,13 @@ function dismissVersion(version: string): void {
   }
 }
 
-// 全局主动更新提示：启动/定时被动检查，发现新版本在窗口顶部出横幅。
+// 全局主动更新提示：启动/定时被动检查，发现新版本在右下角短暂提醒。
 // 被动检查全程静默——任何失败（网络/端点 404/未配置）都不产生用户可见噪音。
 export function UpdateBanner() {
   const { t } = useTranslation("relaydesk");
   const [version, setVersion] = useState<string | null>(null);
   const [betaChannel, setBetaChannel] = useState(false);
-  const [sessionHidden, setSessionHidden] = useState(false);
+  const [hiddenVersion, setHiddenVersion] = useState<string | null>(null);
   const [installing, setInstalling] = useState(updateInstallInFlight);
   const [failed, setFailed] = useState(false);
   const [progress, setProgress] = useState<{
@@ -85,7 +87,16 @@ export function UpdateBanner() {
     };
   }, []);
 
-  if (!version || sessionHidden) return null;
+  useEffect(() => {
+    if (!version || installing || failed) return;
+    const timer = window.setTimeout(
+      () => setHiddenVersion(version),
+      AUTO_HIDE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [version, installing, failed]);
+
+  if (!version || hiddenVersion === version) return null;
 
   async function install() {
     if (installing) return;
@@ -141,7 +152,7 @@ export function UpdateBanner() {
             className="rd-update-banner-close"
             aria-label={t("updateLater")}
             title={t("updateLater")}
-            onClick={() => setSessionHidden(true)}
+            onClick={() => setHiddenVersion(version)}
           >
             <X size={14} />
           </button>

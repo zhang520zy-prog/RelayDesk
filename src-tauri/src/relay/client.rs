@@ -844,6 +844,17 @@ impl RelayClient {
                 group: extract_str(&item, &["group"]).unwrap_or_default(),
                 created_time: extract_i64(&item, &["created_time"]).unwrap_or(0),
                 used_quota: extract_i64(&item, &["used_quota"]).unwrap_or(0),
+                expired_time: extract_i64(&item, &["expired_time"]).unwrap_or(-1),
+                unlimited_quota: item
+                    .get("unlimited_quota")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                remain_quota: extract_i64(&item, &["remain_quota"]).unwrap_or(0),
+                model_limits_enabled: item
+                    .get("model_limits_enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                model_limits: parse_model_limits(item.get("model_limits")),
             });
         }
         Ok(tokens)
@@ -991,6 +1002,25 @@ pub fn normalize_base_url(base_url: &str) -> String {
 fn normalize_sk_key(raw: &str) -> String {
     let stripped = raw.trim().trim_start_matches("sk-");
     format!("sk-{stripped}")
+}
+
+fn parse_model_limits(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(raw)) => raw
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn extract_str(v: &Value, keys: &[&str]) -> Option<String> {
@@ -1267,6 +1297,49 @@ mod tests {
             }));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (base, server)
+    }
+
+    #[tokio::test]
+    async fn list_tokens_preserves_quota_expiry_and_model_limit_fields() {
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/api/token/",
+            get(|| async {
+                Json(json!({
+                    "success": true,
+                    "data": {"items": [{
+                        "id": 11,
+                        "name": "CherryStudio",
+                        "key": "sk-****",
+                        "status": 1,
+                        "group": "standard",
+                        "created_time": 1735689600,
+                        "used_quota": 250000,
+                        "expired_time": -1,
+                        "unlimited_quota": false,
+                        "remain_quota": 1000000,
+                        "model_limits_enabled": true,
+                        "model_limits": "claude-sonnet-4,claude-opus-4"
+                    }]}
+                }))
+            }),
+        );
+        let _server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = RelayClient::new(&base, "token");
+        let tokens = client.list_tokens().await.unwrap();
+        assert_eq!(tokens.len(), 1);
+        let token = &tokens[0];
+        assert_eq!(token.remain_quota, 1000000);
+        assert!(!token.unlimited_quota);
+        assert_eq!(token.expired_time, -1);
+        assert!(token.model_limits_enabled);
+        assert_eq!(
+            token.model_limits,
+            vec!["claude-sonnet-4".to_string(), "claude-opus-4".to_string()]
+        );
     }
 
     #[tokio::test]

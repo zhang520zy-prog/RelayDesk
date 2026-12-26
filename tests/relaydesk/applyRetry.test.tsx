@@ -16,12 +16,17 @@ function makeAccount(): RelayAccountInfo {
   } as RelayAccountInfo;
 }
 
-function setup() {
+function setup(accountOverride?: Partial<RelayAccountInfo>) {
   const applied = vi.fn().mockResolvedValue(undefined);
   const generation = { current: 1 };
   const onError = vi.fn().mockReturnValue("genericError");
   const utils = renderHook(() =>
-    useRelayApply(makeAccount(), applied, onError, generation),
+    useRelayApply(
+      { ...makeAccount(), ...accountOverride },
+      applied,
+      onError,
+      generation,
+    ),
   );
   return { applied, generation, onError, ...utils };
 }
@@ -38,7 +43,9 @@ describe("useRelayApply session-refresh auto-retry", () => {
       .mockRejectedValueOnce(new Error("relay.session_refresh_pending"))
       .mockResolvedValueOnce([{ app: "codex", ok: true }]);
     const { result } = setup();
-    await act(async () => result.current.apply("standard", "sample-model", "codex"));
+    await act(async () =>
+      result.current.apply("standard", "sample-model", "codex"),
+    );
     expect(relayApi.applyModel).toHaveBeenCalledTimes(2);
     expect(result.current.report?.phase).toBe("success");
     expect(result.current.report?.error).toBeUndefined();
@@ -46,12 +53,24 @@ describe("useRelayApply session-refresh auto-retry", () => {
     expect(result.current.report?.operationId).toBeTruthy();
   }, 10000);
 
+  it("does not fall back to inferred or all targets for a disabled group", async () => {
+    const applySpy = vi.spyOn(relayApi, "applyModel").mockResolvedValue([]);
+    const { result } = setup({
+      groupTargets: { standard: "disabled" },
+    });
+    await act(async () => result.current.apply("standard", "sample-model"));
+    expect(applySpy).not.toHaveBeenCalled();
+    expect(result.current.notice).toBe("groupApplyDisabled");
+  });
+
   it("does not retry non-pending errors", async () => {
     vi.spyOn(relayApi, "applyModel").mockRejectedValueOnce(
       new Error("relay.network"),
     );
     const { result } = setup();
-    await act(async () => result.current.apply("standard", "sample-model", "codex"));
+    await act(async () =>
+      result.current.apply("standard", "sample-model", "codex"),
+    );
     expect(relayApi.applyModel).toHaveBeenCalledTimes(1);
     expect(result.current.report?.phase).toBe("failed");
   });
@@ -61,7 +80,9 @@ describe("useRelayApply session-refresh auto-retry", () => {
       .mockRejectedValueOnce(new Error("relay.session_refresh_pending"))
       .mockRejectedValueOnce(new Error("relay.session_refresh_pending"));
     const { result } = setup();
-    await act(async () => result.current.apply("standard", "sample-model", "codex"));
+    await act(async () =>
+      result.current.apply("standard", "sample-model", "codex"),
+    );
     expect(relayApi.applyModel).toHaveBeenCalledTimes(2);
     expect(result.current.report?.phase).toBe("failed");
     expect(result.current.report?.error).toBe("sessionRefreshPending");

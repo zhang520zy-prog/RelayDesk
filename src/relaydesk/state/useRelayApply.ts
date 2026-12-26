@@ -95,15 +95,23 @@ export function useRelayApply(
     const inferred = inferRelayTargets(group, model);
     const wanted: RelayTarget[] = targetApp
       ? [targetApp]
-      : mapped
-        ? [mapped]
-        : inferred.length
-          ? inferred
-          : [...targetIds];
+      : mapped === "disabled"
+        ? []
+        : mapped
+          ? [mapped]
+          : inferred.length
+            ? inferred
+            : [...targetIds];
     const anyEnabled = targetIds.some((id) => account.applyApps[id]);
     const selected = wanted.filter((id) => account.applyApps[id]);
     if (!selected.length) {
-      setNotice(targetApp || !anyEnabled ? "noTargets" : "targetDisabled");
+      setNotice(
+        mapped === "disabled" && !targetApp
+          ? "groupApplyDisabled"
+          : targetApp || !anyEnabled
+            ? "noTargets"
+            : "targetDisabled",
+      );
       return;
     }
     const operationEpoch = generation.current;

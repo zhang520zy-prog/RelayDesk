@@ -1778,6 +1778,7 @@ pub fn run() {
             commands::relay_restart_target,
             commands::relay_set_apply_apps,
             commands::relay_set_group_target,
+            commands::relay_restore_official,
             commands::relay_list_tokens,
             commands::relay_create_api_token,
             commands::relay_delete_api_token,

@@ -1,14 +1,20 @@
 .rd-update-banner {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 70;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+  width: min(430px, calc(100vw - 44px));
   padding: 12px;
   border: 1px solid var(--rd-accent-line, var(--rd-line));
-  background: var(--rd-soft);
-  border-radius: 10px;
-  margin-bottom: 16px;
+  background: color-mix(in srgb, var(--rd-soft) 94%, transparent);
+  border-radius: 12px;
+  box-shadow: 0 14px 42px rgb(0 0 0 / 0.28);
   font-size: var(--rd-font-caption);
+  backdrop-filter: blur(14px);
 }
 .rd-update-banner-text {
   flex: 1;

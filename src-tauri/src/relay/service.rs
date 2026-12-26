@@ -567,6 +567,7 @@ impl RelayService {
         account.group_targets = persisted.group_targets;
         account.group_tokens = persisted.group_tokens;
         account.last_applied = persisted.last_applied;
+        account.applied_models = persisted.applied_models;
         account.updated_at = persisted.updated_at;
         // 把 session cookie（及可能升级到的系统令牌）回写 vault——
         // 失败不阻塞本次恢复，下一次成功恢复还会再写。
@@ -667,10 +668,7 @@ impl RelayService {
             // 续期必须在 auth 闸门内串行：rotation cookie 是一次性消耗品，
             // 并发续期拿同一代旧 cookie 互相踩踏——服务端旋转后旧代即死，
             // 回写顺序不定的败者把死代写进 vault，下次恢复整条链作废。
-            let _permit = state
-                .relay_auth_gate
-                .lock()
-                .await;
+            let _permit = state.relay_auth_gate.lock().await;
             // 闸门内重读：等锁期间可能已被并发路径换新——token 变了就直接用新代，
             // 绝不能再拿旧代 cookie 去刷（会顶死刚写回的新链）。
             let current = require_account(state)?;
@@ -811,7 +809,9 @@ impl RelayService {
         if group.is_empty() {
             return Err(AppError::Message("relay.invalid_group".to_string()));
         }
-        if target.is_some_and(|target| !matches!(target, "claude" | "codex" | "gemini")) {
+        if target.is_some_and(|target| {
+            !matches!(target, "claude" | "codex" | "gemini" | "grok" | "disabled")
+        }) {
             return Err(AppError::Message("relay.invalid_target".to_string()));
         }
         let mut account = require_account(state)?;
@@ -1232,6 +1232,11 @@ impl RelayService {
         patch: crate::relay::RelayTokenUpdate,
     ) -> Result<(), AppError> {
         let account = require_account(state)?;
+        if let Some(remain_quota) = patch.remain_quota {
+            if remain_quota <= 0 {
+                return Err(AppError::Message("relay.token_quota_invalid".into()));
+            }
+        }
         let client = RelayClient::for_account(&account);
         let mut token = client
             .get_token(id)
@@ -1253,11 +1258,52 @@ impl RelayService {
         if let Some(expired_time) = patch.expired_time {
             obj.insert("expired_time".into(), Value::from(expired_time));
         }
+        if matches!(patch.unlimited_quota, Some(false)) && patch.remain_quota.is_none() {
+            let existing_remain = obj
+                .get("remain_quota")
+                .and_then(|value| value.as_i64())
+                .unwrap_or(0);
+            if existing_remain <= 0 {
+                return Err(AppError::Message("relay.token_quota_invalid".into()));
+            }
+        }
         if let Some(unlimited) = patch.unlimited_quota {
             obj.insert("unlimited_quota".into(), Value::Bool(unlimited));
+            if unlimited {
+                obj.insert("remain_quota".into(), Value::from(0));
+            }
+        }
+        if let Some(remain_quota) = patch.remain_quota {
+            obj.insert("remain_quota".into(), Value::from(remain_quota));
+        }
+        if let Some(enabled) = patch.model_limits_enabled {
+            obj.insert("model_limits_enabled".into(), Value::Bool(enabled));
+            if !enabled {
+                obj.insert("model_limits".into(), Value::String(String::new()));
+            }
+        }
+        if let Some(ref model_limits) = patch.model_limits {
+            obj.insert("model_limits".into(), Value::String(model_limits.join(",")));
         }
         if let Some(status) = patch.status {
             obj.insert("status".into(), Value::from(status));
+        }
+        let effective_limits_enabled = patch
+            .model_limits_enabled
+            .or_else(|| obj.get("model_limits_enabled").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
+        let effective_limits = patch
+            .model_limits
+            .as_ref()
+            .map(|items| !items.is_empty())
+            .unwrap_or_else(|| {
+                obj.get("model_limits")
+                    .and_then(|v| v.as_str())
+                    .map(|raw| !raw.trim().is_empty())
+                    .unwrap_or(false)
+            });
+        if effective_limits_enabled && !effective_limits {
+            return Err(AppError::Message("relay.token_model_limits_invalid".into()));
         }
         client
             .update_token(token)
@@ -1273,6 +1319,64 @@ impl RelayService {
             .delete_token(id)
             .await
             .map_err(|error| authenticated_error(state, &account, error))
+    }
+
+    /// 将某个 relay 目标切回官方 provider，并清除该目标的 Relay 应用标记。
+    /// Claude 是双写面：CLI 与 Desktop 都恢复官方后才算完成。
+    pub async fn restore_official(
+        state: &AppState,
+        target: &str,
+    ) -> Result<RelayAccountInfo, AppError> {
+        let account = require_account(state)?;
+        let proxy_app = match target {
+            "claude" => AppType::Claude,
+            "codex" => AppType::Codex,
+            "gemini" => AppType::Gemini,
+            "grok" => AppType::GrokBuild,
+            _ => return Err(AppError::Message("relay.invalid_target".into())),
+        };
+        // 接管中直接切官方会被安全门拦住；先按用户明确动作关闭该端接管，
+        // 让代理层先恢复备份，再把当前供应商切到官方。
+        if state.db.proxy_takeover_enabled(proxy_app.as_str()) {
+            state
+                .proxy_service
+                .set_takeover_for_app(proxy_app.as_str(), false)
+                .await
+                .map_err(AppError::Message)?;
+        }
+        let switches: Vec<(AppType, &'static str)> = match target {
+            "claude" => vec![
+                (AppType::Claude, "claude-official"),
+                (AppType::ClaudeDesktop, "claude-desktop-official"),
+            ],
+            "codex" => vec![(AppType::Codex, "codex-official")],
+            "gemini" => vec![(AppType::Gemini, "gemini-official")],
+            "grok" => vec![(AppType::GrokBuild, "grokbuild-official")],
+            _ => unreachable!(),
+        };
+        for (app_type, provider_id) in switches {
+            state
+                .db
+                .ensure_official_seed_by_id(provider_id, app_type.clone())?;
+            crate::services::provider::ProviderService::switch(state, app_type, provider_id)?;
+        }
+        let updated = Self::commit_session_update(state, &account, |current| {
+            let removed = current.applied_models.remove(target);
+            if let Some(removed) = removed {
+                let still_applied_elsewhere = current.applied_models.values().any(|applied| {
+                    applied.group == removed.group && applied.model == removed.model
+                });
+                if !still_applied_elsewhere
+                    && current.last_applied.as_ref().is_some_and(|applied| {
+                        applied.group == removed.group && applied.model == removed.model
+                    })
+                {
+                    current.last_applied = None;
+                }
+            }
+            current.updated_at = now_ts();
+        })?;
+        Ok(updated.to_info())
     }
 
     // ── 钱包、充值与中转站账单 ────────────────────────────────
@@ -3160,6 +3264,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn token_update_merges_full_upstream_object_and_sends_quota_limits() {
+        use axum::{
+            routing::{get, put},
+            Json, Router,
+        };
+        use std::sync::Mutex;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured = bodies.clone();
+        let router = Router::new()
+            .route(
+                "/api/token/11",
+                get(|| async {
+                    Json(json!({
+                        "success": true,
+                        "data": {
+                            "id": 11,
+                            "user_id": 7,
+                            "key": "sk-existing",
+                            "status": 1,
+                            "name": "CherryStudio",
+                            "created_time": 1735689600,
+                            "accessed_time": 1735689600,
+                            "expired_time": -1,
+                            "remain_quota": 0,
+                            "unlimited_quota": true,
+                            "model_limits_enabled": false,
+                            "model_limits": "",
+                            "used_quota": 42,
+                            "group": "standard"
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/api/token/",
+                put(move |Json(body): Json<Value>| {
+                    let captured = captured.clone();
+                    async move {
+                        captured.lock().unwrap().push(body);
+                        Json(json!({"success": true, "data": null}))
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base;
+        RelayService::set_session(&state, Some(account)).unwrap();
+
+        RelayService::update_api_token(
+            &state,
+            11,
+            crate::relay::RelayTokenUpdate {
+                name: Some("Renamed".to_string()),
+                group: Some("standard".to_string()),
+                expired_time: Some(-1),
+                unlimited_quota: Some(false),
+                remain_quota: Some(1_750_000),
+                model_limits_enabled: Some(true),
+                model_limits: Some(vec![
+                    "claude-sonnet-4".to_string(),
+                    "claude-opus-4".to_string(),
+                ]),
+                status: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+
+        let sent = bodies.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let body = &sent[0];
+        assert_eq!(body["name"], "Renamed");
+        assert_eq!(body["remain_quota"], 1_750_000);
+        assert_eq!(body["unlimited_quota"], false);
+        assert_eq!(body["model_limits_enabled"], true);
+        assert_eq!(body["model_limits"], "claude-sonnet-4,claude-opus-4");
+        // 服务端 PUT 是整对象覆盖：未编辑的上游字段必须从 GET 结果原样保留。
+        assert_eq!(body["key"], "sk-existing");
+        assert_eq!(body["used_quota"], 42);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn token_update_rejects_nonpositive_quota_before_touching_server() {
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        RelayService::set_session(&state, Some(account_with_apps(RelayApplyApps::default())))
+            .unwrap();
+        let error = RelayService::update_api_token(
+            &state,
+            11,
+            crate::relay::RelayTokenUpdate {
+                name: None,
+                group: None,
+                expired_time: None,
+                unlimited_quota: None,
+                remain_quota: Some(0),
+                model_limits_enabled: None,
+                model_limits: None,
+                status: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "relay.token_quota_invalid");
+    }
+
+    #[tokio::test]
     async fn manual_login_can_retry_immediately_after_failure_even_with_old_timestamp() {
         use axum::{routing::post, Json, Router};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3508,7 +3724,13 @@ mod tests {
         RelayService::set_session(&state, Some(account.clone())).unwrap();
         RelayService::ensure_fresh_session(&state).await;
         assert_eq!(
-            state.relay_session.read().unwrap().clone().unwrap().access_token,
+            state
+                .relay_session
+                .read()
+                .unwrap()
+                .clone()
+                .unwrap()
+                .access_token,
             fresh
         );
         // 不透明长效令牌：同样原样保留
@@ -3516,7 +3738,13 @@ mod tests {
         RelayService::set_session(&state, Some(account)).unwrap();
         RelayService::ensure_fresh_session(&state).await;
         assert_eq!(
-            state.relay_session.read().unwrap().clone().unwrap().access_token,
+            state
+                .relay_session
+                .read()
+                .unwrap()
+                .clone()
+                .unwrap()
+                .access_token,
             "opaque-system-token"
         );
         server.abort();
@@ -3910,7 +4138,7 @@ mod tests {
             "sk-synthetic-relay",
             vec![AppType::Claude],
             vec!["fixture-new-model".to_string()],
-            ClaudeWriteSurface::Both,
+            ClaudeWriteSurface::Cli,
             &|_, _| {},
         )
         .unwrap();

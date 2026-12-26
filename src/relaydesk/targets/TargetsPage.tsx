@@ -18,6 +18,7 @@ import { settingsApi } from "@/lib/api/settings";
 import {
   type RelayApplyApps,
   type RelayGroup,
+  type RelayGroupTarget,
   type RelayTarget,
 } from "@/lib/api/relay";
 import {
@@ -212,7 +213,7 @@ export function TargetsPage({
   focusTarget?: RelayTarget | null;
   apps: RelayApplyApps;
   groups: RelayGroup[];
-  groupTargets: Record<string, RelayTarget>;
+  groupTargets: Record<string, RelayGroupTarget>;
   groupsLoading: boolean;
   groupsError: boolean;
   refreshGroups: () => void;
@@ -222,7 +223,7 @@ export function TargetsPage({
   change: (apps: RelayApplyApps) => void;
   changeGroupTarget: (
     group: string,
-    target: RelayTarget | null,
+    target: RelayGroupTarget | null,
   ) => Promise<boolean>;
   /** 仅部署工具卡片点击"前往部署"时跳环境部署页 */
   openDeployment?: () => void;
