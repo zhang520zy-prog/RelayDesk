@@ -1223,3 +1223,22 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - ModelCenter 恢复官方成功后直接 `queryClient.setQueryData(accountKey,nextAccount)`，不等慢 refresh，UI applied state 立即消失。
 - 全量 Rust 初次 3216/3217，唯一失败 `malformed_mcp...`：原因是该测试模型 `fixture-new-model` 非 claude-safe，`Both` surface 下 Desktop 写失败；该测试本意验证 CLI live write/MCP 容错，已改为显式 `ClaudeWriteSurface::Cli`，单测通过。这不是掩盖本次五项回归，而是 surface 语义的测试适配。
 - 正在跑最终全量 cargo test、frontend tests、tsc/format/clippy。若压缩，先等/重跑这些，再排除 mobile 提交。
+
+## 2026-12-27 续10 — 掉账号根因实锤 + 探测残留新任务
+- 用户新任务：①记住密码仍掉账号；②模型中心分组测试创建的 key 与探测/询问记录要在测试后删除（用户澄清：会话管理或桌面端能看到探测记录）。
+- 掉账号一手证据（relaydesk-diagnostics.log.sql，v3.25.1 macOS，用户走代理 127.0.0.1:1082）：
+  - 12-25 18:50:01 `auth refresh 不可用: 网络请求失败: error sending request`（请求根本没发出去），5 秒后回落 user_self 用早过期的存量 JWT → 401 `not logged in and no access token provided` → 判死。实际上 refresh 根本没到达服务器，服务端代数未轮换，链本来活着——重试 refresh 就能救。
+  - 12-27 02:42:39 `error decoding response body`（服务器可能已轮换但响应丢失，客户端永远拿不到新一代）；02:44:29 重放旧代 → 401 → 链死。
+- new-api 官方文档关键事实：refresh 是单发轮换，但**并发/重放同一代在短暂容错窗口内确定性恢复同一后继**（多标签页设计）；容错窗口后重放最近一代会撤销会话。→ 传输失败立即重试同代 cookie 是安全的，且是唯一自救路径。
+- 根因结论：refresh 传输层失败零重试 + 回落路径把「过期存量 JWT 的必然 401」当成权威判死。两起掉线都是代理网络抖动引起的，不是凭据真死。
+- 修复方向：try_refresh_credentials 内置有界重试（仅传输/5xx/429，退避 1s/2s；4xx 不重试）；refresh 传输失败时不得用存量 JWT 的 401 判死，应返回 pending 保留链。
+- 探测记录：RelayDesk 会从 /api/log/self 拉用量明细（含探测流量）；proxy::probe 测速探测每 2 分钟穿 relay 发真实请求也产生服务端日志+本地 proxy_request_logs。rd-probe-* key 删除失败仅 warn，sweep 只在下次深测前跑——进程被杀后 key 可长期残留。
+- 待办：先修鉴权重试/判死逻辑，再处理探测 key 启动 sweep 与探测记录可见性。用户会补充说明"会话管理或桌面端"具体位置。
+
+## 2026-12-27 续11 — 鉴权修复已落地 + 探测 key 硬化（验证中）
+- 已落地未提交：`try_refresh_credentials` 内置最多 3 次有界重试（传输/解码/429/5xx 可重试，退避 800/1600ms；4xx 确定性拒绝不重试）。依据 new-api 文档：容错窗口内重放同代确定性恢复同一后继，重试安全。
+- 已落地未提交：`activate_access_token` 判死修正——refresh 传输失败（非 401/403/404/405/501）时存量 JWT 的 user_self 401 不再判死，返回 `relay.session_refresh_pending` 保留链；不透明长效令牌（PAT/系统令牌）401 仍权威判死。
+- 已落地未提交：探测令牌硬化——probe token 创建时 15min 自毁（expired_time=now+900，不再永久）；`tokens()` 凭据列表隐藏所有 rd-probe-* 并顺手吊销超龄残留。
+- new-api 事实：用户侧日志无删除 API（controller/log.go 只有 Get/Export/Search/Stat）；登录会话有 DELETE /api/user/sessions/:sid 但探测不产生登录会话。服务端探测日志无法删除，只能靠少产生/前端过滤。
+- 新增 3 测试：refresh 500 后重试成功恢复、transient 失败不判死（pending+链保留）、definitive 401 仍判死。正在编译验证。
+- 待办：测试全绿→usage 视图过滤 rd-probe（若成本低）→全量验证→提交。勿混入 mobile/。

@@ -374,13 +374,40 @@ impl RelayService {
         if session_cookie.trim().is_empty() {
             return Err(AppError::Message("no session cookie".into()));
         }
-        let client = RelayClient::new(base_url, "").with_session_cookie(Some(session_cookie));
-        let (data, set_cookies) = client.refresh_session().await?;
-        let access_token = extract_str(&data, "access_token")
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| AppError::Message("refresh missing access_token".into()))?;
-        let cookie = RelayClient::merge_cookie_header(session_cookie, &set_cookies);
-        Ok((access_token, cookie))
+        // 传输失败必须有界重试：服务端在处理 refresh 时即完成轮换，响应丢失
+        // （代理抖动/连接中断）客户端就永远拿不到新一代——new-api 的确定性
+        // 轮换设计让容错窗口内重放同一代恢复同一后继，立即重试是丢响应场景
+        // 下唯一的自救路径。4xx 是确定性拒绝，重试无意义且徒耗限流配额。
+        const MAX_ATTEMPTS: u32 = 3;
+        for attempt in 1..=MAX_ATTEMPTS {
+            let client = RelayClient::new(base_url, "").with_session_cookie(Some(session_cookie));
+            let result = client.refresh_session().await;
+            let (data, set_cookies) = match result {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let retryable = match &error {
+                        AppError::HttpStatus { status, .. } => *status == 429 || *status >= 500,
+                        // 非 HTTP 状态错误 = 传输/解码/超时，一律可重试
+                        _ => true,
+                    };
+                    if retryable && attempt < MAX_ATTEMPTS {
+                        let backoff_ms = 800 * attempt as u64;
+                        log::info!(
+                            "[Relay] auth refresh 第 {attempt} 次传输失败，{backoff_ms}ms 后重试: {error}"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
+            let access_token = extract_str(&data, "access_token")
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| AppError::Message("refresh missing access_token".into()))?;
+            let cookie = RelayClient::merge_cookie_header(session_cookie, &set_cookies);
+            return Ok((access_token, cookie));
+        }
+        unreachable!()
     }
 
     /// refresh 出的新凭据 CAS 回写内存会话（仅当会话仍是原凭据），
@@ -491,36 +518,68 @@ impl RelayService {
     ) -> Result<RelayAccountInfo, AppError> {
         // 新鉴权模型优先：Refresh Cookie 直接换 15min JWT；
         // 老站点该路由不存在（404）→ 回落存量凭据路径，行为不变。
-        let (primary_token, primary_cookie) =
-            match Self::try_refresh_credentials(base_url, &saved.session_cookie).await {
-                Ok(pair) => {
-                    // refresh 一成功服务端已把 cookie 轮换到新一代——必须立即
-                    // 持久化：否则后续步骤失败丢代，下次重放旧代会触发
-                    // "旧代重现即撤销会话"，凭据被服务端永久杀死。
-                    let mut rolled = saved.clone();
-                    rolled.access_token = pair.0.clone();
-                    rolled.session_cookie = pair.1.clone();
-                    rolled.updated_at = now_ts();
-                    if let Err(e) = state
-                        .relay_vault
-                        .lock()
-                        .map_err(|_| AppError::Message("relay.saved_login_storage_failed".into()))
-                        .and_then(|vault| vault.upsert(rolled))
-                    {
-                        log::warn!("[Relay] refresh 凭据回写 vault 失败: {e}");
-                    } else {
-                        log::info!("[Relay] auth refresh 成功，新凭据已写入 vault");
-                    }
-                    pair
+        let refresh_result = Self::try_refresh_credentials(base_url, &saved.session_cookie).await;
+        // refresh 失败分类决定 user_self 裁决的权威等级：
+        // 确定性拒绝（401/403）或不支持（404/405/501）时存量凭据路径是唯一
+        // 事实来源，user_self 的 401 可以判死；传输失败时 refresh 根本没探测
+        // 到链的真实状态，而存量 JWT 15min 早过期——此时 user_self 的 401 是
+        // 预期内的必然结果，绝不能当死亡证据（12-25/12-27 两次误杀实锤）。
+        let refresh_inconclusive = !matches!(
+            &refresh_result,
+            Ok(_)
+                | Err(AppError::HttpStatus {
+                    status: 401 | 403 | 404 | 405 | 501,
+                    ..
+                })
+        );
+        let (primary_token, primary_cookie) = match refresh_result {
+            Ok(pair) => {
+                // refresh 一成功服务端已把 cookie 轮换到新一代——必须立即
+                // 持久化：否则后续步骤失败丢代，下次重放旧代会触发
+                // "旧代重现即撤销会话"，凭据被服务端永久杀死。
+                let mut rolled = saved.clone();
+                rolled.access_token = pair.0.clone();
+                rolled.session_cookie = pair.1.clone();
+                rolled.updated_at = now_ts();
+                if let Err(e) = state
+                    .relay_vault
+                    .lock()
+                    .map_err(|_| AppError::Message("relay.saved_login_storage_failed".into()))
+                    .and_then(|vault| vault.upsert(rolled))
+                {
+                    log::warn!("[Relay] refresh 凭据回写 vault 失败: {e}");
+                } else {
+                    log::info!("[Relay] auth refresh 成功，新凭据已写入 vault");
                 }
-                Err(e) => {
-                    log::info!("[Relay] auth refresh 不可用，回落存量凭据路径: {e}");
-                    (access_token.to_string(), saved.session_cookie.clone())
-                }
-            };
+                pair
+            }
+            Err(e) => {
+                log::info!("[Relay] auth refresh 不可用，回落存量凭据路径: {e}");
+                (access_token.to_string(), saved.session_cookie.clone())
+            }
+        };
         let client = RelayClient::new(base_url, &primary_token)
             .with_session_cookie(Some(primary_cookie.as_str()));
-        let (self_user, set_cookies) = client.user_self_full().await?;
+        let (self_user, set_cookies) = match client.user_self_full().await {
+            Ok(pair) => pair,
+            Err(error) => {
+                // refresh 传输失败（未探测到链状态）+ 存量是 JWT（15min 必然
+                // 过期）→ user_self 401 不携带任何死亡信息，返回 pending 让
+                // 用户/前端稍后重试，链在服务端大概率还活着。
+                // 不透明长效令牌（系统令牌/PAT）的 401 仍是权威判死——
+                // 那种令牌不会过期，被拒就是真死。
+                if refresh_inconclusive
+                    && is_auth_error(&error)
+                    && jwt_expiry_ts(&primary_token).is_some()
+                {
+                    log::warn!(
+                        "[Relay] refresh 传输失败且存量 JWT 已过期，保留登录链待重试: {error}"
+                    );
+                    return Err(AppError::Message("relay.session_refresh_pending".into()));
+                }
+                return Err(error);
+            }
+        };
         if saved.user_id.is_some() && extract_i64(&self_user, "id") != saved.user_id {
             return Err(session_expired_error());
         }
@@ -1121,14 +1180,31 @@ impl RelayService {
         Ok(result)
     }
 
-    /// 令牌列表（供管理页，掩码 key）
+    /// 令牌列表（供管理页，掩码 key）。
+    /// rd-probe-* 是深测内部临时令牌：超龄残留顺手吊销，未超龄（探测进行中）
+    /// 也不展示——凭据管理只呈现用户自己的 key，探测不该在这里留痕。
     pub async fn tokens(state: &AppState) -> Result<Vec<RelayToken>, AppError> {
         let account = require_account(state)?;
         let client = RelayClient::for_account(&account);
-        client
+        let tokens = client
             .list_tokens()
             .await
-            .map_err(|error| authenticated_error(state, &account, error))
+            .map_err(|error| authenticated_error(state, &account, error))?;
+        let now_secs = now_ts() / 1000;
+        let mut visible = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            if is_stale_probe_token(&token.name, token.created_time, now_secs) {
+                if let Err(e) = client.delete_token(token.id).await {
+                    log::warn!("[Relay] 残留探测令牌 {} 清除失败: {e}", token.id);
+                }
+                continue;
+            }
+            if token.name.starts_with("rd-probe-") {
+                continue;
+            }
+            visible.push(token);
+        }
+        Ok(visible)
     }
 
     /// 为第三方应用（CherryStudio、WorkBuddy 等只需 base_url + key 的客户端）
@@ -1816,8 +1892,18 @@ async fn create_probe_token(
             .map(|d| d.as_nanos())
             .unwrap_or_default()
     );
+    // 探测令牌与常驻 lane 令牌不同载荷：15 分钟自毁 + 非无限额度兜底。
+    // 正常路径用后即时删除；即便删除失败、进程被杀、sweep 漏网，
+    // 服务端到期自动失效——中转站控制台不会长期挂着一把可用的裸 key。
+    let payload = serde_json::json!({
+        "name": name,
+        "expired_time": now_ts() / 1000 + 900,
+        "unlimited_quota": true,
+        "model_limits_enabled": false,
+        "group": group,
+    });
     client
-        .create_token(RelayClient::default_token_payload(&name, group))
+        .create_token(payload)
         .await
         .map_err(|error| authenticated_error(state, account, error))?;
     let resolved = async {
@@ -3650,6 +3736,96 @@ mod tests {
         assert_eq!(saved.access_token, "fresh-jwt");
         assert!(saved.session_cookie.contains("session=rotated-refresh"));
         assert!(saved.session_cookie.contains("hint=1"));
+        server.abort();
+    }
+
+    /// refresh 传输层失败（5xx/网络）后有界重试：第一次 500、第二次成功——
+    /// 确定性轮换让重放安全，重试是丢响应场景的唯一自救路径。
+    #[tokio::test]
+    async fn refresh_retries_transient_failure_and_recovers() {
+        use axum::{routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler_calls = calls.clone();
+        let router = Router::new().route(
+            "/api/user/auth/refresh",
+            post(move || {
+                let calls = handler_calls.clone();
+                async move {
+                    let n = calls.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        return (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            [("set-cookie", "session=should-not-use; Path=/")],
+                            Json(json!({"success":false})),
+                        );
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        [(
+                            "set-cookie",
+                            "session=recovered-gen; Path=/api/user/auth; HttpOnly",
+                        )],
+                        Json(json!({"success":true,"data":{"access_token":"recovered-jwt"}})),
+                    )
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (token, cookie) =
+            RelayService::try_refresh_credentials(&base, "session=old-gen; hint=1")
+                .await
+                .unwrap();
+        assert_eq!(token, "recovered-jwt");
+        assert!(cookie.contains("session=recovered-gen"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    /// 12-25/12-27 实锤场景回归：refresh 传输失败（未探测到链状态）+ 存量 JWT
+    /// 已过期 → user_self 401 不得判死，必须返回 pending 保留链。
+    #[tokio::test]
+    async fn restore_with_transient_refresh_failure_never_judges_death() {
+        let (base, server) = refresh_model_fixture(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            axum::http::StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.access_token = jwt_with_exp(1_000_000_000); // 早已过期
+        account.session_cookie = "session=old-refresh; hint=1".into();
+        account.remembered = true;
+        RelayService::save_remembered(&state, &account).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
+        assert_eq!(err.to_string(), "relay.session_refresh_pending");
+        // 链未被判死：vault 条目仍在，凭据未被覆盖
+        let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
+        assert!(saved.session_cookie.contains("session=old-refresh"));
+        server.abort();
+    }
+
+    /// refresh 确定性 401 + user_self 401：链真死，判死路径不变。
+    #[tokio::test]
+    async fn restore_with_definitive_refresh_rejection_still_judges_death() {
+        let (base, server) = refresh_model_fixture(
+            axum::http::StatusCode::UNAUTHORIZED,
+            axum::http::StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.clone();
+        account.access_token = jwt_with_exp(1_000_000_000);
+        account.session_cookie = "session=dead-refresh; hint=1".into();
+        account.remembered = true;
+        RelayService::save_remembered(&state, &account).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
+        assert_eq!(err.to_string(), "relay.saved_login_expired");
         server.abort();
     }
 
