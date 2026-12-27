@@ -1289,3 +1289,4 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 用 `~/Downloads/RelayDesk-Logo/RelayDesk-New.zip` 替换全部 Rd logo：icon.icns、icon.png/32/64/128/@2x、Square 磁贴(30-310)+StoreLogo(50)、tray/macos 三件套、iOS 18 张(squircle 母版)、Android launcher/round(squircle)+foreground(平标)、icon.ico(自构 PNG-in-ICO 16-256)、渲染端 relaydesk-mark.png(256)、icon-source.png(1024)。删除死备份 icon-source-square.bak.png。dmg-background 无 logo 保留。
 - 写 docs/releases/v3.26.0.md（CI 按 tag 名取此文件做 release 正文，缺系统要求块会自动补）。
 - 发布流：推 relaydesk main → tag v3.26.0 推 relaydesk → release.yml 全平台构建→GitHub release→mirror-gitee 推 tag+main→gitee release+latest.json feed。origin(farion1231/cc-switch) 无写权限(403)。
+- 已执行：relaydesk main 推送 d5a40584；gitee main 同步；tag v3.26.0 推 relaydesk → release CI 已触发(2 runs)。本机 Beta 重打+覆盖安装+重启(PID 48233)，含新图标。
