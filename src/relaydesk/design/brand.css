@@ -107,28 +107,16 @@ code {
   letter-spacing: -0.6px;
   white-space: nowrap;
 }
-.rd-brand img {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-}
-/* logo 拆件容器:底图 + 两个 clip-path 叠层(动画定义在 motion.css) */
 .rd-mark {
-  position: relative;
   display: inline-block;
   width: 34px;
   height: 34px;
   flex-shrink: 0;
-  border-radius: 10px;
-  overflow: hidden;
-}
-.rd-mark i {
-  position: absolute;
-  inset: 0;
 }
 .rd-mark img {
-  position: absolute;
-  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 .rd-sidebar .rd-brand {
   margin: 0 8px 20px;

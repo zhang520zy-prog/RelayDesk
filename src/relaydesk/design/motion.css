@@ -59,55 +59,28 @@
 /* logo 拆件动画:行星(右上发光球)浮动+光晕呼吸,尾迹(左下粒子带)漂移发光,
    再加一道周期性斜扫全图的高光。叠层与底图同图,filter/transform 只作用于
    clip-path 区域内的像素。 */
-.rd-mark__planet {
-  clip-path: circle(5% at 73.5% 34.5%);
-  transform-origin: 73.5% 34.5%;
-  animation: rd-mark-bob 3.4s ease-in-out infinite;
+/* 新 tag logo：开关式轻摆——长静止中拨动一下回正，呼应"开关"语义 */
+.rd-mark img {
+  transform-origin: 50% 82%;
+  animation: rd-mark-switch 5.2s ease-in-out infinite;
 }
-.rd-mark__trail {
-  clip-path: polygon(3% 85%, 8% 62%, 24% 62%, 19% 86%);
-  animation: rd-mark-shimmer 3s ease-in-out infinite;
-}
-.rd-mark__sheen {
-  background: linear-gradient(
-    105deg,
-    transparent 40%,
-    rgba(255, 255, 255, 0.45) 50%,
-    transparent 60%
-  );
-  mix-blend-mode: screen;
-  animation: rd-mark-sheen 4.6s ease-in-out infinite;
-}
-@keyframes rd-mark-bob {
+@keyframes rd-mark-switch {
   0%,
+  55%,
   100% {
-    transform: translateY(0) scale(1);
-    filter: brightness(1);
+    transform: rotate(0deg);
   }
-  50% {
-    transform: translateY(-10%) scale(1.2);
-    filter: brightness(1.45) drop-shadow(0 0 2px rgba(160, 255, 210, 0.9));
+  63% {
+    transform: rotate(-9deg);
   }
-}
-@keyframes rd-mark-shimmer {
-  0%,
-  100% {
-    transform: translate(0, 0);
-    filter: brightness(1);
+  71% {
+    transform: rotate(6.5deg);
   }
-  50% {
-    transform: translate(1.5%, -1.5%);
-    filter: brightness(1.9);
+  79% {
+    transform: rotate(-3deg);
   }
-}
-@keyframes rd-mark-sheen {
-  0%,
-  60% {
-    transform: translateX(-90%);
-  }
-  90%,
-  100% {
-    transform: translateX(90%);
+  86% {
+    transform: rotate(0deg);
   }
 }
 
@@ -135,9 +108,7 @@
   .rd-menu,
   .rd-dialog,
   .rd-copy-pop,
-  .rd-mark__planet,
-  .rd-mark__trail,
-  .rd-mark__sheen,
+  .rd-mark img,
   .rd-boot-skeleton i,
   .rd-list-skeleton i,
   .rd-list-skeleton span,
