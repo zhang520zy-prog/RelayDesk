@@ -1272,3 +1272,15 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 程序筛选搬到模型目录工具栏 select（全部程序+5 家族，含 Devin）；quick bar 加"应用目标"可见标签；顺手修 `getRoutingView` grok→grokbuild 映射（此前 grok 路由实况永不加载）。
 - 新 locale 键 `programFilter`/`allPrograms`（zh+en）；新测试 `modelTargetQuickBar.test.tsx` 3/3；全量 vitest 277/277、tsc、format:check 全绿。
 - 已提交并推送 dd1f8948 到 relaydesk/main（e9c9bca8..dd1f8948）；mobile/ 工作区改动仍未提交、未包含。**tag v3.26.0 未打、发布未触发**，等用户确认清单。
+
+## 2026-12-27 续15 — Beta v3.26.0 instalado para experiencia de usuario
+- `pnpm build:beta` OK → `~/Applications/RelayDesk Beta.app` reemplazado in-place (ditto), proceso viejo cerrado, bundle .app/.dmg del target borrados (regla AGENTS). El .app instalado = contenido de dd1f8948 (la limpieza CSS posterior es cosmética).
+- Dead-code cleanup commiteado+pusheado a7dc76e1: ~30 reglas CSS rd-* sin referencias (routing rows/sources, pool editor leftovers, apikeys form/group, login-options, notes-h1/h2, dot-new+keyframes) + marker rd-row-phase sin estilo en ModelGroupCards. Clases dinámicas (row-dot--circuit, endpoint-result--state, session-message--role) verificadas vivas y conservadas. 204/204 tests relaydesk, tsc, prettier verde.
+- Espacio liberado: src-tauri/target/debug 13G borrado (quedan release 3G + msvc 3.8G para builds oficiales).
+- PENDIENTE: usuario prueba Beta → confirma → recién ahí tag v3.26.0 + build formal. Recordarle: reloguear una vez con "recordar contraseña" para que la clave entre al vault (premisa del silent-rebuild).
+
+## 2026-12-27 续16 — Beta 试用反馈两项修复
+- 问题1（主题默认）：`main.tsx` 两处 `defaultTheme="dark"`→`"system"`（主应用+RecoveryPage），`index.html` 防闪白脚本 fallback `"dark"`→`"system"`。现在默认跟随系统。
+- 问题2（模型中心按键不统一）：分组行内 `.rd-lane-probe`（实测/心跳）从 11px 隐形幽灵图标改为带"实测"文字的 mini pill（border+raised 底+hover accent，与 `.rd-probe-all` 同一语言）；`.rd-copy` 复制按钮从纯幽灵改为 border+raised 底（brand.css），hover 加 teal 描边（polish.css）。现在行内按键族统一：pill=工具操作、soft 实心=主操作"使用"。
+- 验证：tsc、prettier、vitest 204/204 全绿。重新 build:beta + 覆盖安装。
+- PENDIENTE 不变：用户确认后才 tag v3.26.0 + 正式版。

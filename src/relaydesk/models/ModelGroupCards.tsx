@@ -92,12 +92,12 @@ function HealthChip({
       <button
         type="button"
         className="rd-lane-probe"
-        aria-label={t("laneProbe")}
         title={t("laneProbeTitle")}
         disabled={health.status === "checking"}
         onClick={onProbe}
       >
         <Activity size={11} />
+        {t("laneProbe")}
       </button>
     </span>
   );

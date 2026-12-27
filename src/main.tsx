@@ -96,7 +96,7 @@ async function bootstrap() {
       ReactDOM.createRoot(document.getElementById("root")!).render(
         <React.StrictMode>
           <FrontendErrorBoundary>
-            <ThemeProvider defaultTheme="dark" storageKey="relaydesk-theme">
+            <ThemeProvider defaultTheme="system" storageKey="relaydesk-theme">
               <RecoveryPage />
               <Toaster position="bottom-right" />
             </ThemeProvider>
@@ -121,7 +121,7 @@ async function bootstrap() {
     <React.StrictMode>
       <FrontendErrorBoundary>
         <QueryClientProvider client={queryClient}>
-          <ThemeProvider defaultTheme="dark" storageKey="relaydesk-theme">
+          <ThemeProvider defaultTheme="system" storageKey="relaydesk-theme">
             <RelayDeskApp />
             <Toaster position="bottom-right" />
           </ThemeProvider>

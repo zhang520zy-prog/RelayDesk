@@ -261,6 +261,7 @@ code {
 }
 .rd-copy:hover {
   color: var(--rd-teal);
+  border-color: var(--rd-teal);
   background: var(--rd-soft);
 }
 .rd-search > button {
