@@ -1284,3 +1284,8 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 问题2（模型中心按键不统一）：分组行内 `.rd-lane-probe`（实测/心跳）从 11px 隐形幽灵图标改为带"实测"文字的 mini pill（border+raised 底+hover accent，与 `.rd-probe-all` 同一语言）；`.rd-copy` 复制按钮从纯幽灵改为 border+raised 底（brand.css），hover 加 teal 描边（polish.css）。现在行内按键族统一：pill=工具操作、soft 实心=主操作"使用"。
 - 验证：tsc、prettier、vitest 204/204 全绿。重新 build:beta + 覆盖安装。
 - PENDIENTE 不变：用户确认后才 tag v3.26.0 + 正式版。
+
+## 2026-12-27 续17 — 新 logo 替换 + v3.26.0 发布
+- 用 `~/Downloads/RelayDesk-Logo/RelayDesk-New.zip` 替换全部 Rd logo：icon.icns、icon.png/32/64/128/@2x、Square 磁贴(30-310)+StoreLogo(50)、tray/macos 三件套、iOS 18 张(squircle 母版)、Android launcher/round(squircle)+foreground(平标)、icon.ico(自构 PNG-in-ICO 16-256)、渲染端 relaydesk-mark.png(256)、icon-source.png(1024)。删除死备份 icon-source-square.bak.png。dmg-background 无 logo 保留。
+- 写 docs/releases/v3.26.0.md（CI 按 tag 名取此文件做 release 正文，缺系统要求块会自动补）。
+- 发布流：推 relaydesk main → tag v3.26.0 推 relaydesk → release.yml 全平台构建→GitHub release→mirror-gitee 推 tag+main→gitee release+latest.json feed。origin(farion1231/cc-switch) 无写权限(403)。
