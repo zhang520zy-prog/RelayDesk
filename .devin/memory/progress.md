@@ -1271,4 +1271,4 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 应用目标 toggle：quick bar chip 从"程序筛选+状态色块"改为真开关——点击调 `session.setApps` 切换 `applyApps`；选中=实心 `--rd-action`+勾选框，未选=灰底空心框，hover 上移+阴影，失败=实心 danger+警告图标，应用中=框内 spinner；`aria-pressed` 反映启用态；图标统一 currentColor 去掉品牌色差异；Devin(deploy-only) 移出开关行。
 - 程序筛选搬到模型目录工具栏 select（全部程序+5 家族，含 Devin）；quick bar 加"应用目标"可见标签；顺手修 `getRoutingView` grok→grokbuild 映射（此前 grok 路由实况永不加载）。
 - 新 locale 键 `programFilter`/`allPrograms`（zh+en）；新测试 `modelTargetQuickBar.test.tsx` 3/3；全量 vitest 277/277、tsc、format:check 全绿。
-- 待办：提交推送本批 UI 改动（排除 mobile/），仍不打 tag 不发版，等用户确认 3.26 清单。
+- 已提交并推送 dd1f8948 到 relaydesk/main（e9c9bca8..dd1f8948）；mobile/ 工作区改动仍未提交、未包含。**tag v3.26.0 未打、发布未触发**，等用户确认清单。

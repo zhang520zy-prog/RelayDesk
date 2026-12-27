@@ -23,76 +23,6 @@
 .rd-routing-heading > span {
   flex-shrink: 0;
 }
-.rd-routing-list {
-  max-height: 420px;
-  overflow-y: auto;
-}
-.rd-routing-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(190px, 250px);
-  align-items: center;
-  column-gap: 20px;
-  padding: 13px 20px;
-  border-bottom: 1px solid var(--rd-line);
-}
-.rd-routing-row:last-child {
-  border-bottom: 0;
-}
-.rd-routing-description,
-.rd-routing-control {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 5px;
-  min-width: 0;
-}
-.rd-routing-description strong,
-.rd-routing-description small {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rd-routing-description strong {
-  font-size: var(--rd-font-control);
-  font-weight: var(--rd-weight-medium);
-}
-.rd-routing-description small {
-  color: var(--rd-muted);
-  font-size: var(--rd-font-caption);
-}
-.rd-routing-source {
-  border: 1px solid var(--rd-line);
-  border-radius: 4px;
-  padding: 1px 5px;
-  color: var(--rd-muted);
-  font-size: var(--rd-font-caption);
-  line-height: 1.5;
-}
-.rd-routing-source.is-local {
-  color: var(--rd-brand);
-  border-color: color-mix(in srgb, var(--rd-brand) 28%, transparent);
-  background: var(--rd-soft);
-}
-.rd-routing-control {
-  align-items: flex-end;
-}
-.rd-routing-control select {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid var(--rd-line);
-  border-radius: 8px;
-  background: var(--rd-raised);
-  color: var(--rd-text);
-  padding: 8px 10px;
-  font-size: var(--rd-font-caption);
-  text-overflow: ellipsis;
-}
-.rd-routing-control select:disabled {
-  cursor: not-allowed;
-  opacity: 0.65;
-}
 .rd-routing-saving,
 .rd-routing-warning {
   display: flex;
@@ -103,10 +33,6 @@
 }
 .rd-routing-saving {
   color: var(--rd-muted);
-}
-.rd-routing-notices {
-  grid-column: 1 / -1;
-  margin-top: 7px;
 }
 .rd-routing-warning {
   color: var(--rd-warning);
@@ -159,26 +85,11 @@
     flex-wrap: wrap;
     gap: 8px;
   }
-  .rd-routing-row {
-    grid-template-columns: minmax(0, 1fr) minmax(180px, 46%);
-    gap: 12px;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .rd-routing-skeleton i {
     animation: none;
   }
-}
-
-/* 归属仅部署工具的分组标记（SWE 系列 → Devin） */
-.rd-routing-deploy-badge {
-  border: 1px dashed var(--rd-control-line);
-  border-radius: 4px;
-  padding: 1px 5px;
-  color: var(--rd-muted);
-  font-size: var(--rd-font-caption);
-  line-height: 1.5;
-  white-space: nowrap;
 }
 
 /* 反转视图：每工具一行，分组以 chip 聚合 */

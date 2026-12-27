@@ -1167,13 +1167,6 @@ code {
   font-size: var(--rd-font-caption) !important;
   user-select: none;
 }
-.rd-login-options {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 15px;
-}
 .rd-remember-login {
   display: grid !important;
   grid-template-columns: auto auto;

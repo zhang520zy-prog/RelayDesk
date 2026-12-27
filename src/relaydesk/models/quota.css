@@ -131,27 +131,6 @@
   cursor: default;
 }
 
-/* 路由策略下拉：幽灵样式，选中程序 chip 时出现在 quickbar 右侧 */
-.rd-strategy-select {
-  margin-left: auto;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--rd-line);
-  border-radius: 8px;
-  background: var(--rd-raised);
-  color: var(--rd-text);
-  font-size: var(--rd-font-caption);
-  cursor: pointer;
-  transition:
-    border-color 140ms var(--rd-ease),
-    background-color 140ms var(--rd-ease);
-}
-
-.rd-strategy-select:hover {
-  border-color: var(--rd-teal);
-  background: var(--rd-soft);
-}
-
 /* 429 沉底开关 + 沉底徽标：与策略下拉同行，幽灵样式 */
 .rd-sink-toggle {
   display: inline-flex;
@@ -186,18 +165,6 @@
 
 .rd-sunk-badge:hover {
   background: var(--rd-soft);
-}
-
-/* 路由页卡头 + 页级提示 */
-.rd-routing-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.rd-routing-card-head h2 {
-  margin: 0;
 }
 
 .rd-routing-page-hint {
@@ -240,12 +207,6 @@
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px dashed var(--rd-line);
-}
-
-.rd-route-recent__title {
-  font-size: var(--rd-font-caption);
-  color: var(--rd-text-dim);
-  padding-bottom: 2px;
 }
 
 /* 网格定列（critique R2）：原 flex 让模型列 flex:1 吃掉全部余宽，
@@ -481,31 +442,6 @@
   gap: 8px;
   margin: 10px 0;
 }
-.rd-pool-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.rd-pool-title {
-  font-size: var(--rd-font-caption);
-  color: var(--rd-text-dim);
-}
-.rd-pool-new {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border: 1px dashed var(--rd-line);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--rd-text-dim);
-  font-size: var(--rd-font-caption);
-  cursor: pointer;
-}
-.rd-pool-new:hover {
-  color: var(--rd-teal);
-  border-color: var(--rd-teal);
-}
 .rd-pool {
   border: 1px solid var(--rd-line);
   border-radius: 8px;
@@ -543,25 +479,6 @@
   width: auto;
   min-width: 88px;
 }
-.rd-pool-inq {
-  font-size: var(--rd-font-caption);
-  color: var(--rd-ok);
-  flex-shrink: 0;
-}
-.rd-pool-inq-btn {
-  padding: 3px 8px;
-  border: 1px solid var(--rd-teal);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--rd-teal);
-  font-size: var(--rd-font-caption);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.rd-pool-inq-btn:hover {
-  background: var(--rd-teal);
-  color: var(--rd-bg);
-}
 .rd-pool-del {
   display: inline-flex;
   align-items: center;
@@ -586,57 +503,15 @@
   align-items: center;
   gap: 6px;
 }
-.rd-pool-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px 2px 8px;
-  border: 1px solid var(--rd-line);
-  border-radius: 999px;
-  font-size: var(--rd-font-caption);
-  color: var(--rd-text);
-}
-.rd-pool-chip button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--rd-text-dim);
-  cursor: pointer;
-}
-.rd-pool-chip button:hover {
-  color: var(--rd-bad);
-}
 .rd-pool-add {
   width: auto;
   max-width: 160px;
   padding: 2px 6px;
   font-size: var(--rd-font-caption);
 }
-.rd-pool-offhint {
-  font-size: var(--rd-font-caption);
-  color: var(--rd-warn);
-}
-.rd-route-live__row-last {
-  color: var(--rd-text-dim);
-  font-variant-numeric: tabular-nums;
-}
-.rd-route-live__row-last--live {
-  color: var(--rd-teal);
-  font-weight: 600;
-}
 .rd-pool-nameview {
   font-size: var(--rd-font-body);
   font-weight: 600;
-}
-.rd-pool-strategyview {
-  font-size: var(--rd-font-caption);
-  color: var(--rd-text-dim);
 }
 .rd-pool-modelsview {
   font-size: var(--rd-font-caption);
@@ -754,16 +629,6 @@
   border-color: var(--rd-line);
   color: var(--rd-text-dim);
   cursor: default;
-}
-.rd-pool-auto {
-  margin-left: 6px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--rd-teal);
-  color: var(--rd-teal);
-  font-size: 10px;
-  font-weight: 500;
-  vertical-align: 1px;
 }
 
 /* §3.7.2 顶部状态条：当前路由 + 一句原因 */

@@ -217,7 +217,7 @@ function GroupCard({
         </button>
       </div>
       <Action
-        className={`${active ? "rd-in-use" : "rd-use"} ${phase ? "rd-row-phase" : ""}`}
+        className={active ? "rd-in-use" : "rd-use"}
         disabled={busy || !effectiveSelected}
         onClick={() => apply(group, effectiveSelected)}
         aria-label={t(active ? "reapply" : "apply")}

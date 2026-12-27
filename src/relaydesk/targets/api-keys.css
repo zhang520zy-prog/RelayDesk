@@ -108,19 +108,6 @@
 .rd-apikeys-revoke:hover {
   color: var(--rd-danger);
 }
-.rd-apikeys-form {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.rd-apikeys-form .rd-input {
-  flex: 1;
-  min-width: 0;
-}
-.rd-apikeys-group {
-  flex: 0 0 auto;
-  width: 150px;
-}
 .rd-apikeys-item.is-editing {
   align-items: stretch;
 }

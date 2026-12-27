@@ -1673,14 +1673,6 @@
   font-weight: var(--rd-weight-strong);
   color: var(--rd-text);
 }
-.rd-notes-h1 {
-  font-size: var(--rd-font-body);
-  margin: 10px 0 4px;
-}
-.rd-notes-h2 {
-  font-size: var(--rd-font-control);
-  margin: 8px 0 3px;
-}
 .rd-notes-li {
   display: flex;
   gap: 8px;

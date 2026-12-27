@@ -372,29 +372,10 @@ code {
 .rd-target-toggle {
   min-height: 40px;
 }
-.rd-routing-description strong,
-.rd-routing-description small {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.rd-routing-source.is-local {
-  color: var(--rd-teal);
-}
 .rd-routing-heading p,
-.rd-routing-description small,
 .rd-env-item > span {
   font-size: var(--rd-font-caption);
   line-height: 1.65;
-}
-.rd-routing-row {
-  gap: var(--rd-space-5);
-  padding-block: var(--rd-space-4);
-}
-.rd-routing-control select {
-  min-height: var(--rd-control-height);
-}
-.rd-routing-control {
-  gap: var(--rd-space-2);
 }
 .rd-setting-row {
   min-height: 60px;
@@ -788,14 +769,8 @@ code {
   margin-top: 24px;
   font-size: var(--rd-font-body);
 }
-.rd-login-options,
 .rd-login-links {
   width: 100%;
-}
-.rd-login-options {
-  margin-top: 12px;
-}
-.rd-login-links {
   justify-content: center;
   gap: 22px;
   margin-top: 14px;

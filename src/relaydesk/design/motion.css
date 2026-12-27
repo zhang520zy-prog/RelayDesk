@@ -33,20 +33,6 @@
     background-position: -100% 0;
   }
 }
-@keyframes rd-dot-in {
-  from {
-    transform: scale(0);
-  }
-}
-@keyframes rd-dot-ring {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--rd-brand) 45%, transparent);
-  }
-  70%,
-  100% {
-    box-shadow: 0 0 0 5px transparent;
-  }
-}
 
 /* Page transition — AppShell renders <main class="rd-content" key={page}>,
    so the animation replays on every navigation. */
@@ -68,13 +54,6 @@
 .rd-copy-pop {
   animation: rd-copy-pop var(--rd-motion-panel) var(--rd-ease);
   transform-origin: center;
-}
-
-/* "New" badge dot: pops in, then rings out twice to catch the eye. */
-.rd-dot-new {
-  animation:
-    rd-dot-in var(--rd-motion-fast) var(--rd-ease),
-    rd-dot-ring 1.4s ease-out 0.15s 2;
 }
 
 /* logo 拆件动画:行星(右上发光球)浮动+光晕呼吸,尾迹(左下粒子带)漂移发光,
@@ -156,7 +135,6 @@
   .rd-menu,
   .rd-dialog,
   .rd-copy-pop,
-  .rd-dot-new,
   .rd-mark__planet,
   .rd-mark__trail,
   .rd-mark__sheen,
