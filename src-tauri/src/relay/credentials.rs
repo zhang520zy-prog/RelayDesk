@@ -31,6 +31,16 @@ pub(crate) struct SavedLogin {
     /// new-api 30d session cookie；老 vault 条目无此字段时为空串。
     #[serde(default)]
     pub session_cookie: String,
+    /// 用户明确要求（2026-12-27 拍板）：密码入 vault。整个 vault 文件本身是
+    /// AES-256-GCM 密文，明文从不在磁盘出现——与浏览器密码管理器同一威胁
+    /// 模型。令牌链终究会死（服务端会话清理/重放撤销/跨设备登录），链死时
+    /// 用密码静默重建会话是"记住密码"的根因完整解。token 登录无密码为空串。
+    #[serde(default)]
+    pub password: String,
+    /// 静默重登熔断（unix 秒）：密码被服务端确定性拒绝 = 永久熔断直至用户
+    /// 手动登录覆盖（防风控/防锁定）；传输失败 = 短时冷却。0 = 未熔断。
+    #[serde(default)]
+    pub relogin_blocked_until: i64,
     pub updated_at: i64,
 }
 
@@ -62,6 +72,8 @@ impl SavedLogin {
             user_id,
             access_token: access_token.to_string(),
             session_cookie: session_cookie.to_string(),
+            password: String::new(),
+            relogin_blocked_until: 0,
             updated_at,
         }
     }
@@ -120,11 +132,22 @@ impl VaultStore {
         Ok(self.load()?.into_iter().find(|account| account.id == id))
     }
 
-    pub(crate) fn upsert(&self, account: SavedLogin) -> Result<(), AppError> {
+    pub(crate) fn upsert(&self, mut account: SavedLogin) -> Result<(), AppError> {
         if account.access_token.trim().is_empty() {
             return Err(storage_error());
         }
         let mut accounts = self.load()?;
+        // 密码与熔断状态的继承规则：轮换写回（refresh/relogin）clone 整条
+        // 记录、字段原样随行；而会话凭据写回（save_remembered）只携带 token
+        // 无密码——空密码写入必须继承既有密码与熔断，否则一次例行写回就把
+        // 用户密码抹掉，静默重建能力随之消失。显式携带密码的写入（手动登录）
+        // 以新值为准，且由调用方决定熔断是否清零。
+        if account.password.is_empty() {
+            if let Some(existing) = accounts.iter().find(|e| e.id == account.id) {
+                account.password = existing.password.clone();
+                account.relogin_blocked_until = existing.relogin_blocked_until;
+            }
+        }
         accounts.retain(|existing| existing.id != account.id);
         accounts.push(account);
         self.save(&accounts)
@@ -279,7 +302,7 @@ fn storage_error() -> AppError {
     AppError::Message("relay.saved_login_storage_failed".to_string())
 }
 
-fn identity(base_url: &str, username: &str, _user_id: Option<i64>) -> String {
+pub(crate) fn identity(base_url: &str, username: &str, _user_id: Option<i64>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(base_url.as_bytes());
     hasher.update([0]);

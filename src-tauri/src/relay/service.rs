@@ -282,7 +282,7 @@ impl RelayService {
             applied_models: HashMap::new(),
             updated_at: now_ts(),
         };
-        Self::commit_login(state, account)
+        Self::commit_login(state, account, Some(password))
     }
 
     /// 访问令牌登录：凭据来自站点"访问令牌"页签发的长效令牌——
@@ -332,7 +332,7 @@ impl RelayService {
             applied_models: HashMap::new(),
             updated_at: now_ts(),
         };
-        Self::commit_login(state, account)
+        Self::commit_login(state, account, None)
     }
 
     /// 登录收尾：保存记住登录（若勾选）→ 持久化本地偏好 → 建立内存会话。
@@ -340,11 +340,11 @@ impl RelayService {
     fn commit_login(
         state: &AppState,
         mut account: RelayAccount,
+        password: Option<&str>,
     ) -> Result<RelayAccountInfo, AppError> {
-        // The password never leaves this call. When requested, retain only the
-        // encrypted long-lived token in the app-local vault; a vault failure
-        // must not turn a valid one-session login into a failed login.
-        if account.remembered && Self::save_remembered(state, &account).is_err() {
+        // 密码只进 AES-256-GCM vault（明文从不落盘），用于链死后的静默重建；
+        // vault 失败不得把一次有效登录变成失败登录。
+        if account.remembered && Self::save_remembered(state, &account, password).is_err() {
             log::warn!("无法保存中转站记住登录信息");
             account.remembered = false;
         }
@@ -439,7 +439,7 @@ impl RelayService {
             log::warn!("[Relay] 轮换凭据快照持久化失败: {e}");
         }
         if updated.remembered {
-            if let Err(e) = Self::save_remembered(state, &updated) {
+            if let Err(e) = Self::save_remembered(state, &updated, None) {
                 log::warn!("[Relay] 已保存登录凭据轮换失败: {e}");
             }
         }
@@ -470,14 +470,18 @@ impl RelayService {
             log::warn!("[Relay] 会话 cookie 快照持久化失败: {e}");
         }
         if updated.remembered {
-            if let Err(e) = Self::save_remembered(state, &updated) {
+            if let Err(e) = Self::save_remembered(state, &updated, None) {
                 log::warn!("[Relay] 已保存登录 cookie 更新失败: {e}");
             }
         }
     }
 
-    fn save_remembered(state: &AppState, account: &RelayAccount) -> Result<(), AppError> {
-        let saved = SavedLogin::new(
+    fn save_remembered(
+        state: &AppState,
+        account: &RelayAccount,
+        password: Option<&str>,
+    ) -> Result<(), AppError> {
+        let mut saved = SavedLogin::new(
             &account.base_url,
             &account.username,
             account.user_id,
@@ -485,6 +489,13 @@ impl RelayService {
             &account.session_cookie,
             account.updated_at,
         );
+        if let Some(password) = password {
+            if !password.is_empty() {
+                saved.password = password.to_string();
+                // 手动登录成功 = 密码有效，熔断清零
+                saved.relogin_blocked_until = 0;
+            }
+        }
         state
             .relay_vault
             .lock()
@@ -509,13 +520,116 @@ impl RelayService {
             .list()
     }
 
+    /// 链死后的根因自救：用 vault 里的密码静默重建会话。
+    /// 令牌链终究会死于客户端无法控制的服务端事件（会话清理/重放撤销/
+    /// 跨设备登录/服务端重启）——只要密码不变，掉线对用户就应该不可见。
+    /// 熔断语义：密码被确定性拒绝 = 永久熔断（防风控锁定，直至用户手动
+    /// 登录覆盖新密码）；传输失败 = 10 分钟冷却（防限流锤击）。
+    /// 绝不日志密码本体；返回的新链立即写回 vault。
+    async fn try_password_relogin(state: &AppState, saved: &SavedLogin) -> Result<(), AppError> {
+        if saved.password.is_empty() {
+            return Err(AppError::Message("relay.relogin_no_password".into()));
+        }
+        let now = chrono::Utc::now().timestamp();
+        if now < saved.relogin_blocked_until {
+            log::info!("[Relay] 静默重建处于熔断期，跳过");
+            return Err(AppError::Message("relay.relogin_blocked".into()));
+        }
+        log::info!("[Relay] 登录链不可用，尝试用已保存凭据静默重建会话");
+        let login =
+            match RelayClient::login(&saved.base_url, &saved.username, &saved.password).await {
+                Ok(login) => login,
+                Err(e) => {
+                    let definitive = is_auth_error(&e);
+                    let until = if definitive {
+                        // 密码错/账号被禁：永久熔断——继续尝试只会触发风控锁定
+                        now + 100 * 365 * 86_400
+                    } else {
+                        now + 600
+                    };
+                    let mut updated = saved.clone();
+                    updated.relogin_blocked_until = until;
+                    if let Ok(vault) = state.relay_vault.lock() {
+                        let _ = vault.upsert(updated);
+                    }
+                    log::warn!(
+                        "[Relay] 静默重建失败（{}）",
+                        if definitive {
+                            "凭据被拒，永久熔断"
+                        } else {
+                            "传输失败，冷却 10 分钟"
+                        }
+                    );
+                    return Err(e);
+                }
+            };
+        // 重建成功：尝试升级长效系统令牌（站点禁用时降级 15min JWT + 轮换链）
+        let jwt_client = RelayClient::new(&saved.base_url, &login.access_token)
+            .with_session_cookie(login.session_cookie.as_deref());
+        let token = jwt_client
+            .system_token()
+            .await
+            .unwrap_or_else(|_| login.access_token.clone());
+        let cookie = login.session_cookie.clone().unwrap_or_default();
+        let mut updated = saved.clone();
+        updated.access_token = token;
+        updated.session_cookie = cookie;
+        updated.updated_at = now_ts();
+        updated.relogin_blocked_until = 0;
+        if let Ok(vault) = state.relay_vault.lock() {
+            if let Err(e) = vault.upsert(updated) {
+                log::warn!("[Relay] 静默重建凭据回写 vault 失败: {e}");
+            }
+        }
+        log::info!("[Relay] 静默重建成功，会话链已换新");
+        Ok(())
+    }
+
+    /// 激活入口：先走令牌链路径；死亡/待定裁决时用 vault 密码静默重建
+    /// 会话并重试一次——链死不再是终态，"记住密码"真正意味着永不重输。
     async fn activate_access_token(
         state: &AppState,
         base_url: &str,
-        access_token: &str,
         remembered: bool,
         saved: &SavedLogin,
     ) -> Result<RelayAccountInfo, AppError> {
+        let mut current = saved.clone();
+        let mut relogin_left = 1;
+        loop {
+            match Self::activate_once(state, base_url, remembered, &current).await {
+                Ok(info) => return Ok(info),
+                Err(error) => {
+                    let worth_relogin = is_auth_error(&error)
+                        || error.to_string() == "relay.session_refresh_pending";
+                    if relogin_left == 0 || !worth_relogin {
+                        return Err(error);
+                    }
+                    relogin_left -= 1;
+                    if Self::try_password_relogin(state, &current).await.is_err() {
+                        return Err(error);
+                    }
+                    // 重建成功：vault 已是新链，取回重走激活（refresh 会用新 cookie）
+                    let fresh = state
+                        .relay_vault
+                        .lock()
+                        .map_err(|_| AppError::Message("relay.saved_login_storage_failed".into()))
+                        .and_then(|vault| vault.get(&current.id));
+                    match fresh {
+                        Ok(Some(fresh)) => current = fresh,
+                        _ => return Err(error),
+                    }
+                }
+            }
+        }
+    }
+
+    async fn activate_once(
+        state: &AppState,
+        base_url: &str,
+        remembered: bool,
+        saved: &SavedLogin,
+    ) -> Result<RelayAccountInfo, AppError> {
+        let access_token = saved.access_token.as_str();
         // 新鉴权模型优先：Refresh Cookie 直接换 15min JWT；
         // 老站点该路由不存在（404）→ 回落存量凭据路径，行为不变。
         let refresh_result = Self::try_refresh_credentials(base_url, &saved.session_cookie).await;
@@ -631,7 +745,7 @@ impl RelayService {
         // 把 session cookie（及可能升级到的系统令牌）回写 vault——
         // 失败不阻塞本次恢复，下一次成功恢复还会再写。
         if remembered {
-            let _ = Self::save_remembered(state, &account);
+            let _ = Self::save_remembered(state, &account, None);
         }
         Self::set_session(state, Some(account.clone()))?;
         Ok(account.to_info())
@@ -669,7 +783,7 @@ impl RelayService {
         let Some(saved) = saved else {
             return Ok(None);
         };
-        match Self::activate_access_token(state, &saved.base_url, &saved.access_token, true, &saved)
+        match Self::activate_access_token(state, &saved.base_url, true, &saved)
             .await
         {
             Ok(account) => Ok(Some(account)),
@@ -715,6 +829,20 @@ impl RelayService {
         }
     }
 
+    /// 权威判死：销毁内存会话。只有所有自救路径（refresh 重试/密码重建）
+    /// 都失败后才允许走到这里。
+    fn kill_session(state: &AppState, expected: &crate::relay::types::RelayAccount) -> AppError {
+        if let Ok(mut session) = state.relay_session.write() {
+            if session
+                .as_ref()
+                .is_some_and(|c| c.access_token == expected.access_token)
+            {
+                session.take();
+            }
+        }
+        session_expired_error()
+    }
+
     /// 刷新额度与账号信息
     pub async fn refresh_account(state: &AppState) -> Result<RelayAccountInfo, AppError> {
         let expected = require_account(state)?;
@@ -754,25 +882,67 @@ impl RelayService {
         };
         let expected = require_account(state)?;
         let client = RelayClient::for_account(&expected);
-        let (self_user, set_cookies) = client.user_self_full().await.map_err(|error| {
-            if !is_auth_error(&error) {
-                return error;
-            }
-            if refresh_transient {
-                // refresh 瞬时失败 + 凭据被拒：可能只是网络抖动，保活待下次
-                return AppError::Message("relay.session_refresh_pending".into());
-            }
-            // refresh 成功仍被拒 / refresh 明确被拒：权威判死点
-            if let Ok(mut session) = state.relay_session.write() {
-                if session
-                    .as_ref()
-                    .is_some_and(|c| c.access_token == expected.access_token)
-                {
-                    session.take();
+        let user_self_result = client.user_self_full().await;
+        let (self_user, set_cookies) = match user_self_result {
+            Ok(pair) => pair,
+            Err(error) => {
+                if !is_auth_error(&error) {
+                    return Err(error);
+                }
+                if refresh_transient {
+                    // refresh 瞬时失败 + 凭据被拒：可能只是网络抖动，保活待下次
+                    return Err(AppError::Message("relay.session_refresh_pending".into()));
+                }
+                // 权威判死点前的最后自救：vault 有密码则静默重建会话链——
+                // 运行中掉线对用户不可见是"记住密码"的核心承诺。
+                let saved = state.relay_vault.lock().ok().and_then(|vault| {
+                    vault
+                        .get(&crate::relay::credentials::identity(
+                            &expected.base_url,
+                            &expected.username,
+                            expected.user_id,
+                        ))
+                        .ok()
+                        .flatten()
+                });
+                if let Some(saved) = saved {
+                    if Self::try_password_relogin(state, &saved).await.is_ok() {
+                        if let Ok(fresh) = require_account(state) {
+                            // 重建后的新链已入 vault，但当前内存会话仍是旧凭据——
+                            // 用 vault 新链替换后重试一次 user_self。
+                            let vault_fresh = state
+                                .relay_vault
+                                .lock()
+                                .ok()
+                                .and_then(|vault| vault.get(&saved.id).ok().flatten());
+                            if let Some(vault_fresh) = vault_fresh {
+                                Self::apply_refreshed_credentials(
+                                    state,
+                                    &fresh,
+                                    vault_fresh.access_token.clone(),
+                                    vault_fresh.session_cookie.clone(),
+                                );
+                                let retry_account = require_account(state)?;
+                                let retry_client = RelayClient::for_account(&retry_account);
+                                if let Ok(pair) = retry_client.user_self_full().await {
+                                    pair
+                                } else {
+                                    return Err(session_expired_error());
+                                }
+                            } else {
+                                return Err(session_expired_error());
+                            }
+                        } else {
+                            return Err(session_expired_error());
+                        }
+                    } else {
+                        return Err(Self::kill_session(state, &expected));
+                    }
+                } else {
+                    return Err(Self::kill_session(state, &expected));
                 }
             }
-            session_expired_error()
-        })?;
+        };
         Self::refresh_session_cookie(state, &set_cookies);
         let refreshed_user_id = extract_i64(&self_user, "id");
         let refreshed_username = extract_str(&self_user, "username");
@@ -3585,7 +3755,7 @@ mod tests {
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         let mut account = account_with_apps(RelayApplyApps::default());
         account.base_url = base;
-        RelayService::save_remembered(&state, &account).unwrap();
+        RelayService::save_remembered(&state, &account, None).unwrap();
         let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
         let error = RelayService::restore_saved(&state, &id).await.unwrap_err();
         assert_eq!(error.to_string(), "relay.saved_login_expired");
@@ -3696,7 +3866,7 @@ mod tests {
         account.access_token = "stale-jwt".into();
         account.session_cookie = "session=old-refresh; hint=1".into();
         account.remembered = true;
-        RelayService::save_remembered(&state, &account).unwrap();
+        RelayService::save_remembered(&state, &account, None).unwrap();
         let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
         let restored = RelayService::restore_saved(&state, &id)
             .await
@@ -3727,7 +3897,7 @@ mod tests {
         account.access_token = "stale-jwt".into();
         account.session_cookie = "session=old-refresh; hint=1".into();
         account.remembered = true;
-        RelayService::save_remembered(&state, &account).unwrap();
+        RelayService::save_remembered(&state, &account, None).unwrap();
         let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
 
         let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
@@ -3798,7 +3968,7 @@ mod tests {
         account.access_token = jwt_with_exp(1_000_000_000); // 早已过期
         account.session_cookie = "session=old-refresh; hint=1".into();
         account.remembered = true;
-        RelayService::save_remembered(&state, &account).unwrap();
+        RelayService::save_remembered(&state, &account, None).unwrap();
         let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
         let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
         assert_eq!(err.to_string(), "relay.session_refresh_pending");
@@ -3822,11 +3992,147 @@ mod tests {
         account.access_token = jwt_with_exp(1_000_000_000);
         account.session_cookie = "session=dead-refresh; hint=1".into();
         account.remembered = true;
-        RelayService::save_remembered(&state, &account).unwrap();
+        RelayService::save_remembered(&state, &account, None).unwrap();
         let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
         let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
         assert_eq!(err.to_string(), "relay.saved_login_expired");
         server.abort();
+    }
+
+    /// mock：refresh 确定性 401（链死）+ 登录端点按密码成败发放新链。
+    async fn relogin_fixture(
+        password_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> (String, tokio::task::JoinHandle<()>, Arc<AtomicUsize>) {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let login_calls = Arc::new(AtomicUsize::new(0));
+        let calls = login_calls.clone();
+        let pw = password_ok.clone();
+        let router = Router::new()
+            .route("/api/user/auth/refresh", post(|| async {
+                (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    Json(json!({"success":false,"message":"session revoked"})),
+                )
+            }))
+            .route("/api/user/login", post(move |body: Json<Value>| {
+                let calls = calls.clone();
+                let pw = pw.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let good = body.get("password").and_then(Value::as_str) == Some("vault-password")
+                        && pw.load(Ordering::SeqCst);
+                    if good {
+                        (
+                            axum::http::StatusCode::OK,
+                            [("set-cookie", "session=rebuilt-chain; Path=/; HttpOnly")],
+                            Json(json!({"success":true,"data":{"access_token":"rebuilt-jwt"}})),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            [("set-cookie", "session=none; Path=/")],
+                            Json(json!({"success":false,"message":"wrong password"})),
+                        )
+                    }
+                }
+            }))
+            .route("/api/user/token", get(|| async {
+                (
+                    axum::http::StatusCode::FORBIDDEN,
+                    Json(json!({"success":false,"message":"insufficient privileges"})),
+                )
+            }))
+            .route("/api/user/self", get(|headers: axum::http::HeaderMap| async move {
+                // 只认重建后的新 JWT；旧凭据一律 401（链已死）
+                let bearer = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if bearer.contains("rebuilt-jwt") {
+                    (
+                        axum::http::StatusCode::OK,
+                        Json(json!({"success":true,"data":{"id":7,"username":"tester","quota":42,"used_quota":3}})),
+                    )
+                } else {
+                    (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        Json(json!({"success":false,"message":"not logged in"})),
+                    )
+                }
+            }))
+            .route("/api/status", get(|| async { Json(json!({"success":true,"data":{"quota_per_unit":500000}})) }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (base, server, login_calls)
+    }
+
+    fn vault_entry_with_password(base: &str) -> RelayAccount {
+        let mut account = account_with_apps(RelayApplyApps::default());
+        account.base_url = base.to_string();
+        account.access_token = jwt_with_exp(1_000_000_000);
+        account.session_cookie = "session=dead-refresh; hint=1".into();
+        account.remembered = true;
+        account
+    }
+
+    /// 根因修复验收：链死（refresh 401）+ vault 有密码 → 静默重建，
+    /// restore 直接成功——用户永不重输密码。
+    #[tokio::test]
+    async fn dead_chain_silently_rebuilds_with_vault_password() {
+        let pw = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (base, server, login_calls) = relogin_fixture(pw).await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let account = vault_entry_with_password(&base);
+        RelayService::save_remembered(&state, &account, Some("vault-password")).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let restored = RelayService::restore_saved(&state, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.username, "tester");
+        assert_eq!(login_calls.load(Ordering::SeqCst), 1);
+        let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
+        assert!(saved.session_cookie.contains("session=rebuilt-chain"));
+        assert_eq!(saved.password, "vault-password");
+        server.abort();
+    }
+
+    /// 密码错误：静默重建被永久熔断——死亡裁决照旧，且第二次恢复
+    /// 不再打登录端点（防风控锁定）。
+    #[tokio::test]
+    async fn wrong_password_permanently_fuses_relogin() {
+        let pw = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base, server, login_calls) = relogin_fixture(pw).await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let account = vault_entry_with_password(&base);
+        RelayService::save_remembered(&state, &account, Some("vault-password")).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
+        assert_eq!(err.to_string(), "relay.saved_login_expired");
+        assert_eq!(login_calls.load(Ordering::SeqCst), 1);
+        // 第二次：熔断期内不得再请求登录端点
+        let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
+        assert_eq!(err.to_string(), "relay.saved_login_expired");
+        assert_eq!(login_calls.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    /// 轮换写回不得抹掉密码：无密码的 save_remembered 写入后，
+    /// vault 中密码与熔断状态原样保留。
+    #[tokio::test]
+    async fn rotation_writeback_preserves_vault_password() {
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let account = vault_entry_with_password("http://127.0.0.1:1");
+        RelayService::save_remembered(&state, &account, Some("vault-password")).unwrap();
+        // 模拟例行轮换写回（不携带密码）
+        RelayService::save_remembered(&state, &account, None).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
+        assert_eq!(saved.password, "vault-password");
     }
 
     fn jwt_with_exp(exp: i64) -> String {
@@ -4104,7 +4410,7 @@ mod tests {
         account.access_token = "synthetic-site-token".into();
         account.session_cookie = "session=stale-id; other=keep".into();
         account.remembered = true;
-        RelayService::save_remembered(&state, &account).unwrap();
+        RelayService::save_remembered(&state, &account, None).unwrap();
         let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
         let restored = RelayService::restore_saved(&state, &id)
             .await
@@ -4124,7 +4430,7 @@ mod tests {
         let state = AppState::new(Arc::new(Database::memory().unwrap()));
         let mut account = account_with_apps(RelayApplyApps::default());
         account.base_url = base;
-        RelayService::save_remembered(&state, &account).unwrap();
+        RelayService::save_remembered(&state, &account, None).unwrap();
         let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
         assert!(RelayService::restore_saved(&state, &id).await.is_err());
         assert_eq!(RelayService::saved_logins(&state).unwrap().len(), 1);

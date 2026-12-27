@@ -1242,3 +1242,17 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - new-api 事实：用户侧日志无删除 API（controller/log.go 只有 Get/Export/Search/Stat）；登录会话有 DELETE /api/user/sessions/:sid 但探测不产生登录会话。服务端探测日志无法删除，只能靠少产生/前端过滤。
 - 新增 3 测试：refresh 500 后重试成功恢复、transient 失败不判死（pending+链保留）、definitive 401 仍判死。正在编译验证。
 - 待办：测试全绿→usage 视图过滤 rd-probe（若成本低）→全量验证→提交。勿混入 mobile/。
+
+## 2026-12-27 续12 — 用户驳回"已修复"结论，要求根因完整解
+- 用户关键反馈：掉账号不频繁了但还会发生，且掉后"直接登录无效"必须重输密码；上一轮已要求密码凭证本地保存。用户原话："我要的不是回复结果是完成修复，是要找到根因彻底解决"。
+- 根因架构判断：令牌链终究会死于客户端不可控的服务端事件（会话清理/重放撤销/跨设备登录/服务端重启），续链优化只能降频不能根治。唯一完整解 = vault 保存密码密文 + 链死静默重建会话。
+- 已落地（编译过，验证中）：
+  1. SavedLogin 增加 password/relogin_blocked_until 字段（serde default 兼容老 vault）；
+  2. upsert 继承规则：无密码写回继承既有密码与熔断（轮换写回不抹密码），显式带密码写入以新值为准；
+  3. login_session 密码入 vault；commit_login/save_remembered 签名带 password；
+  4. try_password_relogin：确定性拒绝永久熔断、传输失败 10min 冷却、成功立即回写新链；
+  5. activate_access_token 重构为重试包装 + activate_once：死亡/pending 裁决先静默重建再重试一次；
+  6. refresh_account 运行时权威判死点前接静默重建（kill_session 抽为独立函数）；
+  7. AGENTS.md 规则已按用户拍板更新。
+- 3 个新测试编译中：dead_chain_silently_rebuilds、wrong_password_permanently_fuses、rotation_writeback_preserves。
+- 注意：测试 mock 里 user_self 按 bearer 含 rebuilt-jwt 区分新旧链。
