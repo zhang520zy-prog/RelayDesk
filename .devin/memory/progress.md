@@ -1290,3 +1290,6 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 写 docs/releases/v3.26.0.md（CI 按 tag 名取此文件做 release 正文，缺系统要求块会自动补）。
 - 发布流：推 relaydesk main → tag v3.26.0 推 relaydesk → release.yml 全平台构建→GitHub release→mirror-gitee 推 tag+main→gitee release+latest.json feed。origin(farion1231/cc-switch) 无写权限(403)。
 - 已执行：relaydesk main 推送 d5a40584；gitee main 同步；tag v3.26.0 推 relaydesk → release CI 已触发(2 runs)。本机 Beta 重打+覆盖安装+重启(PID 48233)，含新图标。
+- 修复(fafd30d8)：Dock 双层图根因=icns 圆角矩形只占画布82%+透明边→macOS 套系统底板；重建 icon.icns/ iOS/ Android launcher 用满出血白底母版(rd-fullbleed)；Windows ico/磁贴/Linux/tray/应用内保持透明平标。应用内 mark：移除旧 logo planet/trail/sheen 叠层+裁角，改开关轻摆动画(rd-mark-switch, origin 50% 82%)；sidebar 尺寸规则改打到 .rd-mark 容器(42px)。
+- tag v3.26.0 前移强推到 fafd30d8，release CI 重跑(run 52121144838)；gitee tag+main 同步。本机 Beta 重装+重启(PID 51294)。
+- farion1231/cc-switch=origin 远端=项目 fork 的上游，无写权限也无需发布，忽略。
