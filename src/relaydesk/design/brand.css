@@ -348,10 +348,14 @@ code {
 .rd-metric button {
   background: none;
   border: 0;
-  color: var(--rd-muted);
+  color: var(--rd-teal);
   font-size: var(--rd-font-caption);
   margin-top: 7px;
   padding: 0;
+}
+.rd-metric button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .rd-metric-links {
   display: flex;
@@ -474,8 +478,6 @@ code {
 .rd-current-details {
   font-size: var(--rd-font-caption);
   flex-shrink: 0;
-  border: 0;
-  background: transparent;
 }
 .rd-catalog {
   border: 1px solid var(--rd-line);
@@ -532,6 +534,16 @@ code {
   border: 0;
   background: none;
 }
+/* 程序筛选下拉：与搜索框同高，宽随内容 */
+.rd-program-filter {
+  height: 36px;
+  min-height: 36px;
+  width: auto;
+  max-width: none;
+  padding: 6px 30px 6px 12px;
+  font-size: var(--rd-font-caption);
+  flex-shrink: 0;
+}
 .rd-copy {
   background: transparent;
   border: 0;
@@ -562,25 +574,33 @@ code {
   font-size: var(--rd-font-caption);
   margin-top: 3px;
 }
+/* 分组卡主操作「使用」：常态即带填充与描边，一眼可辨是按钮；
+   hover 升级为实心主色，主次层级清晰 */
 .rd-button.rd-use {
   font-size: var(--rd-font-caption);
-  padding: 5px 9px;
-  min-height: 29px;
-  background: transparent;
-  border-color: transparent;
-}
-.rd-use:hover {
-  color: var(--rd-teal);
-  border-color: var(--rd-brand);
+  padding: 5px 12px;
+  min-height: 30px;
   background: var(--rd-soft);
+  border: 1px solid color-mix(in srgb, var(--rd-brand) 45%, var(--rd-line));
+  color: var(--rd-teal);
+  font-weight: var(--rd-weight-strong);
+}
+.rd-use:hover:not(:disabled) {
+  color: var(--rd-on-action);
+  border-color: transparent;
+  background: var(--rd-action);
 }
 .rd-button.rd-in-use {
   font-size: var(--rd-font-caption);
   color: var(--rd-teal);
-  background: transparent;
-  border: 0;
-  padding: 5px 0;
-  min-height: 29px;
+  background: var(--rd-soft);
+  border: 1px solid color-mix(in srgb, var(--rd-teal) 35%, var(--rd-line));
+  padding: 5px 10px;
+  min-height: 30px;
+}
+.rd-in-use:hover:not(:disabled) {
+  border-color: var(--rd-teal);
+  background: color-mix(in srgb, var(--rd-soft) 70%, var(--rd-hover));
 }
 .rd-empty {
   min-height: 225px;
@@ -938,11 +958,16 @@ code {
   gap: 12px;
   margin-top: 12px;
 }
+/* 三级文字按钮：用品牌色标识可点，hover 下划线确认交互 */
 .rd-text-button {
   border: 0;
   background: none;
-  color: var(--rd-muted);
+  color: var(--rd-teal);
   font-size: var(--rd-font-caption);
+}
+.rd-text-button:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .rd-result-note {
   font-size: var(--rd-font-caption);

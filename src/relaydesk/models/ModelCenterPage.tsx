@@ -60,6 +60,7 @@ export function ModelCenterPage({
   refresh,
   apply,
   details,
+  onToggleApp,
   targets,
   viewAccount,
   viewWallet,
@@ -84,6 +85,8 @@ export function ModelCenterPage({
   refresh: () => void;
   apply: (group: string, model: string) => void;
   details: () => void;
+  /** 切换某工具的应用目标开关（quick bar chip 即真开关） */
+  onToggleApp: (app: RelayTarget) => void;
   targets: (app?: RelayTarget) => void;
   viewAccount: () => void;
   viewWallet: () => void;
@@ -256,7 +259,7 @@ export function ModelCenterPage({
         report={report}
         busy={busy}
         program={program}
-        onProgram={setProgram}
+        onToggleApp={onToggleApp}
         onConfigure={targets}
       />
       <QuotaWindows />
@@ -297,6 +300,28 @@ export function ModelCenterPage({
               </button>
             )}
           </div>
+          {/* 程序筛选从 quick bar 搬到工具栏：chip 专职做应用目标开关，
+              筛选交给常规 select，各控件各司其职 */}
+          <select
+            className="rd-select rd-program-filter"
+            aria-label={t("programFilter")}
+            title={t("programFilter")}
+            value={program ?? "all"}
+            onChange={(event) =>
+              setProgram(
+                event.target.value === "all"
+                  ? null
+                  : (event.target.value as ModelProgram),
+              )
+            }
+          >
+            <option value="all">{t("allPrograms")}</option>
+            {PROGRAM_ORDER.map((p) => (
+              <option key={p} value={p}>
+                {TOOL_VENDORS[p]?.name ?? p}
+              </option>
+            ))}
+          </select>
         </div>
         {loadingError && models.length > 0 && (
           <div role="alert" className="rd-alert warning">

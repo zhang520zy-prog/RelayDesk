@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Settings2 } from "lucide-react";
+import { AlertCircle, Check, Loader2, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   relayApi,
@@ -8,9 +8,9 @@ import {
   type RoutingView,
 } from "@/lib/api/relay";
 import {
-  deployOnlyIds,
   targetIds,
   targetLabels,
+  toAppId,
   type ApplyReport,
 } from "../state/useRelayApply";
 import { TOOL_VENDORS } from "../environment/toolIcons";
@@ -22,25 +22,27 @@ export function ModelTargetQuickBar({
   report,
   busy,
   program,
-  onProgram,
+  onToggleApp,
   onConfigure,
 }: {
   apps: RelayApplyApps;
   report: ApplyReport | null;
   busy: boolean;
-  /** 当前选中的程序筛选；null = 全部 */
+  /** 当前选中的程序筛选；null = 全部（仅用于路由实况展示） */
   program: ModelProgram | null;
-  onProgram: (program: ModelProgram | null) => void;
+  /** 点击 chip = 切换该工具的应用目标开关 */
+  onToggleApp: (app: RelayTarget) => void;
   onConfigure: (app?: RelayTarget) => void;
 }) {
   const { t } = useTranslation("relaydesk");
 
-  // 路由实况：选中支持路由策略的程序时载入视图（策略/沉底/候选状态一处取齐）
-  const ROUTED_APPS = new Set(["claude", "codex", "gemini", "grokbuild"]);
+  // 路由实况：选中支持路由策略的程序时载入视图（策略/沉底/候选状态一处取齐）。
+  // program 用对外家族名（grok），后端路由接口用内部 AppId（grokbuild）。
+  const ROUTED_APPS = new Set<string>(["claude", "codex", "gemini", "grok"]);
   const [view, setView] = useState<RoutingView | null>(null);
-  const refreshView = (app: string) => {
+  const refreshView = (app: ModelProgram) => {
     void relayApi
-      .getRoutingView(app)
+      .getRoutingView(toAppId(app as RelayTarget))
       .then(setView)
       .catch(() => undefined);
   };
@@ -51,7 +53,7 @@ export function ModelTargetQuickBar({
     }
     let cancelled = false;
     void relayApi
-      .getRoutingView(program)
+      .getRoutingView(toAppId(program as RelayTarget))
       .then((v) => {
         if (!cancelled) setView(v);
       })
@@ -92,6 +94,7 @@ export function ModelTargetQuickBar({
 
   return (
     <section className="rd-target-quick-bar" aria-label={t("applyTargets")}>
+      <span className="rd-target-quick-bar__label">{t("applyTargets")}</span>
       <div
         className="rd-target-quick-bar__icons"
         role="group"
@@ -99,56 +102,55 @@ export function ModelTargetQuickBar({
       >
         {targetIds.map((app) => {
           const vendor = TOOL_VENDORS[app];
-          const enabled = apps?.[app];
+          const enabled = !!apps?.[app];
           const result = report?.results.find((r) => r.app === app);
+          const inFlight = !!report && !result && report.targets.includes(app);
           const state = !enabled
-            ? "disabled"
+            ? "off"
             : result?.ok
               ? "synced"
               : result
                 ? "failed"
-                : "pending";
-          const stateKey =
-            state === "pending"
-              ? "syncPending"
-              : state === "failed"
-                ? "syncFailed"
-                : state;
+                : inFlight
+                  ? "pending"
+                  : "idle";
           const name = vendor?.name ?? targetLabels[app];
-          const active = program === app;
+          const stateLabel =
+            state === "failed"
+              ? t("syncFailed")
+              : state === "synced"
+                ? t("synced")
+                : state === "pending"
+                  ? t("syncPending")
+                  : t(enabled ? "enabled" : "disabled");
           return (
             <button
               key={app}
               type="button"
-              aria-pressed={active}
-              className={`rd-target-quick-bar__chip rd-target-quick-bar__chip--${state}${active ? " rd-target-quick-bar__chip--active" : ""}`}
-              onClick={() => onProgram(active ? null : app)}
+              aria-pressed={enabled}
+              className={`rd-target-quick-bar__chip${enabled ? " is-on" : ""}${state === "failed" ? " is-failed" : ""}`}
+              onClick={() => onToggleApp(app)}
               disabled={busy}
-              aria-label={`${name} · ${t(stateKey)}`}
-              title={`${name} · ${t(stateKey)}`}
+              aria-label={`${name} · ${t("syncToTool")} · ${stateLabel}`}
+              title={`${name} · ${stateLabel}`}
             >
-              {vendor ? <vendor.Icon size={17} /> : null}
+              <span className="rd-target-quick-bar__box" aria-hidden="true">
+                {enabled &&
+                  (state === "pending" ? (
+                    <Loader2 size={10} className="rd-spin" />
+                  ) : (
+                    <Check size={11} />
+                  ))}
+              </span>
+              {vendor ? <vendor.Icon size={15} color="currentColor" /> : null}
               <span>{name}</span>
-            </button>
-          );
-        })}
-        {/* deploy-only 工具（Devin）同样作为程序筛选 chip：只显示其家族分组 */}
-        {deployOnlyIds.map((id) => {
-          const vendor = TOOL_VENDORS[id];
-          const name = vendor?.name ?? id;
-          const active = program === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={active}
-              className={`rd-target-quick-bar__chip rd-target-quick-bar__chip--deploy${active ? " rd-target-quick-bar__chip--active" : ""}`}
-              onClick={() => onProgram(active ? null : id)}
-              aria-label={name}
-              title={name}
-            >
-              {vendor ? <vendor.Icon size={17} /> : null}
-              <span>{name}</span>
+              {state === "failed" && (
+                <AlertCircle
+                  size={12}
+                  aria-hidden="true"
+                  className="rd-target-quick-bar__alert"
+                />
+              )}
             </button>
           );
         })}

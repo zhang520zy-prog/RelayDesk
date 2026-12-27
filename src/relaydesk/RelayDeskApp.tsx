@@ -356,6 +356,13 @@ export default function RelayDeskApp() {
                 if (!busy) void operation.apply(group, model);
               }}
               details={() => operation.setOpen(true)}
+              onToggleApp={(app) => {
+                if (!busy)
+                  void session.setApps({
+                    ...account.applyApps,
+                    [app]: !account.applyApps[app],
+                  });
+              }}
               targets={(app) => {
                 setPage("targets");
                 setFocusTarget(app ?? null);

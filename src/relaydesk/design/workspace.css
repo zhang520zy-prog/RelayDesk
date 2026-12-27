@@ -427,67 +427,89 @@
   padding: 4px 0;
   margin-bottom: 12px;
 }
+.rd-target-quick-bar__label {
+  font-size: var(--rd-font-caption);
+  color: var(--rd-muted);
+  flex-shrink: 0;
+}
 .rd-target-quick-bar__icons {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   flex: 1;
 }
+/* 应用目标开关 chip：未选=灰底空心框，选中=实心主色+勾选，
+   hover 上移+阴影给出明确可点反馈（不再靠品牌色猜状态） */
 .rd-target-quick-bar__chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 5px 11px 5px 7px;
   border-radius: var(--rd-control-radius);
   border: 1px solid var(--rd-line);
   background: var(--rd-raised);
   color: var(--rd-muted);
   font-size: var(--rd-font-caption);
+  font-weight: var(--rd-weight-medium);
   cursor: pointer;
   transition:
     background var(--rd-motion-fast) var(--rd-ease),
-    border-color var(--rd-motion-fast) var(--rd-ease);
+    border-color var(--rd-motion-fast) var(--rd-ease),
+    color var(--rd-motion-fast) var(--rd-ease),
+    box-shadow var(--rd-motion-fast) var(--rd-ease),
+    transform var(--rd-motion-fast) var(--rd-ease);
+}
+/* 勾选框：toggle 的象形符号，让"这是个开关"不靠猜 */
+.rd-target-quick-bar__box {
+  width: 15px;
+  height: 15px;
+  border-radius: 5px;
+  border: 1.5px solid color-mix(in srgb, var(--rd-muted) 60%, transparent);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
 }
 .rd-target-quick-bar__chip:hover:not(:disabled) {
   background: var(--rd-hover);
+  border-color: var(--rd-control-line);
+  color: var(--rd-text);
+  transform: translateY(-1px);
+  box-shadow: var(--rd-shadow-sm);
+}
+.rd-target-quick-bar__chip:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: none;
 }
 .rd-target-quick-bar__chip:focus-visible {
   outline: 2px solid var(--rd-focus);
   outline-offset: 2px;
 }
 .rd-target-quick-bar__chip:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: not-allowed;
 }
-.rd-target-quick-bar__chip--disabled {
-  border-style: dashed;
+.rd-target-quick-bar__chip.is-on {
+  background: var(--rd-action);
+  border-color: transparent;
+  color: var(--rd-on-action);
+  box-shadow: var(--rd-shadow-sm);
 }
-.rd-target-quick-bar__chip--synced {
-  color: var(--rd-success);
-  border-color: color-mix(in srgb, var(--rd-success) 30%, var(--rd-line));
-  background: color-mix(in srgb, var(--rd-success) 8%, var(--rd-raised));
+.rd-target-quick-bar__chip.is-on .rd-target-quick-bar__box {
+  border-color: color-mix(in srgb, var(--rd-on-action) 60%, transparent);
 }
-.rd-target-quick-bar__chip--failed {
-  color: var(--rd-danger);
-  border-color: color-mix(in srgb, var(--rd-danger) 30%, var(--rd-line));
-  background: color-mix(in srgb, var(--rd-danger) 8%, var(--rd-raised));
+.rd-target-quick-bar__chip.is-on:hover:not(:disabled) {
+  background: var(--rd-action-hover);
+  color: var(--rd-on-action);
 }
-.rd-target-quick-bar__chip--pending {
-  color: var(--rd-warning);
-  border-color: color-mix(in srgb, var(--rd-warning) 30%, var(--rd-line));
-  background: color-mix(in srgb, var(--rd-warning) 8%, var(--rd-raised));
+/* 最近一次同步失败：实心危险色替代主色，tooltip 给出明细 */
+.rd-target-quick-bar__chip.is-on.is-failed {
+  background: var(--rd-danger);
 }
-/* 仅部署工具（Devin）：灰点边，作为程序筛选 chip */
-.rd-target-quick-bar__chip--deploy {
-  border-style: dotted;
-  color: var(--rd-muted);
+.rd-target-quick-bar__chip.is-on.is-failed:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--rd-danger) 88%, var(--rd-text));
 }
-/* 程序筛选激活态：品牌主色描边 + 弱填充 */
-.rd-target-quick-bar__chip--active {
-  border-style: solid;
-  border-color: var(--rd-accent);
-  color: var(--rd-accent);
-  background: color-mix(in srgb, var(--rd-accent) 12%, var(--rd-raised));
+.rd-target-quick-bar__alert {
+  flex-shrink: 0;
 }
 /* ── 自定义 API 供应（模型中心内联区）────────────────── */
 .rd-custom-providers {
@@ -776,14 +798,20 @@
   padding: 3px 10px;
   border: 1px solid var(--rd-line);
   border-radius: 999px;
-  background: none;
+  background: var(--rd-raised);
   color: var(--rd-muted);
   font-size: var(--rd-font-caption);
+  font-weight: var(--rd-weight-medium);
   cursor: pointer;
+  transition:
+    background var(--rd-motion-fast) var(--rd-ease),
+    border-color var(--rd-motion-fast) var(--rd-ease),
+    color var(--rd-motion-fast) var(--rd-ease);
 }
 .rd-probe-all:hover:not(:disabled) {
   color: var(--rd-accent);
   border-color: var(--rd-accent);
+  background: var(--rd-soft);
 }
 .rd-probe-all:disabled {
   opacity: 0.55;

@@ -128,6 +128,8 @@
   "relay.invalid_target": "无效的目标",
   "manageTargets": "设置应用目标",
   "applyTargets": "应用目标",
+  "programFilter": "按程序筛选",
+  "allPrograms": "全部程序",
   "customProviders": "自定义供应",
   "addProvider": "添加 API 供应",
   "addProviderHint": "把别家中转站或自建 API 接进 RelayDesk——一份凭据按勾选的程序同步下去。",

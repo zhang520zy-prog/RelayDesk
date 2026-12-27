@@ -1256,3 +1256,19 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
   7. AGENTS.md 规则已按用户拍板更新。
 - 3 个新测试编译中：dead_chain_silently_rebuilds、wrong_password_permanently_fuses、rotation_writeback_preserves。
 - 注意：测试 mock 里 user_self 按 bearer 含 rebuilt-jwt 区分新旧链。
+
+## 2026-12-27 续13 — 3.26 发布前状态与 UI 遗留任务（关键交接）
+- 已推送 relaydesk/main 到 e9c9bca8（含版本号 3.26.0）；**tag v3.26.0 未打、发布未触发**。
+- 用户已确认 3.26 内容清单（逐文件版在会话末尾），但追加两个 UI 缺陷要求一并修复再发：
+  1. 按钮太扁平（幽灵按钮"使用/实测全部"在深色底无 affordance），需建立主/次操作按钮层级；
+  2. 模型应用的目标工具色块（Claude/ChatGPT/Gemini 彩色 vs Grok/Devin 灰虚线）被当装饰——那是应用目标开关，选中态仅靠品牌色深浅，无可点击符号、无悬停反馈、与上方小字状态行重复打架。需重做成交互态明确的 toggle（选中=实心+勾选，未选=灰底，hover 有反馈）。
+- 相关文件线索：src/relaydesk/design/brand.css(tokens) 、models/ModelCenterPage.tsx（使用/实测全部按钮）、ApplyProgressDialog.tsx 或 quick bar（工具色块）、targets/group-routing.css。surfacePolicy.ts 有工具面逻辑。
+- 用户明确："一并修复推送，缺陷不是一天两天了"——不要先发布 3.26，UI 修完一起发。
+- 发布后提醒：装好需用记住密码重登一次让密码入 vault（静默重建的前提）。
+
+## 2026-12-27 续14 — 3.26 前两项 UI 修复已落地（验证全绿）
+- 按钮层级：`.rd-use`（使用）常态 soft 底+描边、hover 实心主色；`.rd-in-use` 描边 soft chip；`.rd-probe-all`（实测全部/恢复官方）raised 底；`.rd-text-button`/`.rd-metric` 链接改 teal+hover 下划线；`.rd-current-details` 恢复默认描边按钮。
+- 应用目标 toggle：quick bar chip 从"程序筛选+状态色块"改为真开关——点击调 `session.setApps` 切换 `applyApps`；选中=实心 `--rd-action`+勾选框，未选=灰底空心框，hover 上移+阴影，失败=实心 danger+警告图标，应用中=框内 spinner；`aria-pressed` 反映启用态；图标统一 currentColor 去掉品牌色差异；Devin(deploy-only) 移出开关行。
+- 程序筛选搬到模型目录工具栏 select（全部程序+5 家族，含 Devin）；quick bar 加"应用目标"可见标签；顺手修 `getRoutingView` grok→grokbuild 映射（此前 grok 路由实况永不加载）。
+- 新 locale 键 `programFilter`/`allPrograms`（zh+en）；新测试 `modelTargetQuickBar.test.tsx` 3/3；全量 vitest 277/277、tsc、format:check 全绿。
+- 待办：提交推送本批 UI 改动（排除 mobile/），仍不打 tag 不发版，等用户确认 3.26 清单。
