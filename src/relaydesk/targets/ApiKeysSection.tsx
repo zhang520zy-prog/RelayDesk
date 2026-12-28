@@ -9,15 +9,25 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   formatRelayQuota,
   relayApi,
+  universalApi,
   type ExternalCredential,
   type RelayCreatedToken,
   type RelayGroup,
+  type RelayTarget,
   type RelayToken,
+  type UniversalProvider,
 } from "@/lib/api/relay";
 import { Switch } from "@/components/ui/switch";
 import { copyText } from "@/lib/clipboard";
@@ -383,9 +393,18 @@ export function ApiKeysSection({
   const [externalOn, setExternalOn] = useState(false);
   const [extBaseUrl, setExtBaseUrl] = useState("");
   const [extKey, setExtKey] = useState("");
+  const [extGroup, setExtGroup] = useState("");
+  const [editingExt, setEditingExt] = useState<ExternalCredential | null>(null);
   const [removingExt, setRemovingExt] = useState<ExternalCredential | null>(
     null,
   );
+  const [applyTarget, setApplyTarget] = useState<{
+    id: string;
+    name: string;
+    baseUrl: string;
+    key: string;
+  } | null>(null);
+  const [applyingKeyId, setApplyingKeyId] = useState<number | null>(null);
 
   // 创建表单状态
   const [name, setName] = useState("");
@@ -439,15 +458,53 @@ export function ApiKeysSection({
     setExternalOn(false);
     setExtBaseUrl("");
     setExtKey("");
+    setExtGroup("");
+    setEditingExt(null);
+  };
+
+  const extFields = () => ({
+    name: name.trim(),
+    baseUrl: extBaseUrl.trim(),
+    key: extKey.trim(),
+    group: extGroup.trim() || undefined,
+    expiredTime:
+      expirySeconds === -1
+        ? undefined
+        : Math.floor(Date.now() / 1000) + expirySeconds,
+    unlimitedQuota: unlimited,
+    remainQuota: unlimited
+      ? undefined
+      : Number.parseFloat(quotaAmount) || undefined,
+  });
+
+  const openEditExt = (cred: ExternalCredential) => {
+    resetForm();
+    setExternalOn(true);
+    setName(cred.name);
+    setExtBaseUrl(cred.baseUrl);
+    setExtKey(cred.key);
+    setExtGroup(cred.group ?? "");
+    setUnlimited(cred.unlimitedQuota);
+    setQuotaAmount(cred.remainQuota != null ? String(cred.remainQuota) : "");
+    if (cred.expiredTime == null) {
+      setExpirySeconds(-1);
+    } else {
+      const rem = cred.expiredTime - Math.floor(Date.now() / 1000);
+      const positives = CREATE_EXPIRY_OPTIONS.filter((o) => o.seconds > 0);
+      const best =
+        rem <= 0
+          ? positives[0]
+          : positives.reduce((a, b) =>
+              Math.abs(b.seconds - rem) < Math.abs(a.seconds - rem) ? b : a,
+            );
+      setExpirySeconds(best.seconds);
+    }
+    setEditingExt(cred);
+    setFormOpen(true);
   };
 
   const addExt = useMutation({
-    mutationFn: () =>
-      relayApi.addExternalCredential({
-        name: name.trim(),
-        baseUrl: extBaseUrl.trim(),
-        key: extKey.trim(),
-      }),
+    mutationFn: () => relayApi.addExternalCredential(extFields()),
     onSuccess: () => {
       toast.success(t("apiKeyExternalAdded"));
       resetForm();
@@ -455,6 +512,17 @@ export function ApiKeysSection({
       void invalidateExt();
     },
     onError: () => toast.error(t("apiKeyExternalAddFailed")),
+  });
+  const updateExt = useMutation({
+    mutationFn: (cred: ExternalCredential) =>
+      relayApi.updateExternalCredential(cred),
+    onSuccess: () => {
+      toast.success(t("apiKeyUpdated"));
+      resetForm();
+      setFormOpen(false);
+      void invalidateExt();
+    },
+    onError: () => toast.error(t("apiKeyUpdateFailed")),
   });
   const removeExt = useMutation({
     mutationFn: (id: string) => relayApi.deleteExternalCredential(id),
@@ -509,7 +577,9 @@ export function ApiKeysSection({
     ? !!name.trim() &&
       !!extBaseUrl.trim() &&
       !!extKey.trim() &&
-      !addExt.isPending
+      quotaValid &&
+      !addExt.isPending &&
+      !updateExt.isPending
     : !!name.trim() && quotaValid && modelLimitsValid && !create.isPending;
 
   const items = tokens.data ?? [];
@@ -558,20 +628,39 @@ export function ApiKeysSection({
           onSubmit={(e) => {
             e.preventDefault();
             if (!canSubmit) return;
-            if (externalOn) addExt.mutate();
-            else create.mutate();
+            if (externalOn) {
+              if (editingExt) {
+                const f = extFields();
+                updateExt.mutate({
+                  ...editingExt,
+                  name: f.name,
+                  baseUrl: f.baseUrl,
+                  key: f.key,
+                  group: f.group ?? null,
+                  expiredTime: f.expiredTime ?? null,
+                  unlimitedQuota: f.unlimitedQuota,
+                  remainQuota: f.remainQuota ?? null,
+                });
+              } else {
+                addExt.mutate();
+              }
+            } else {
+              create.mutate();
+            }
           }}
         >
-          <label className="rd-apikeys-toggle rd-apikeys-ext-toggle">
-            <Switch
-              checked={externalOn}
-              onCheckedChange={(v) => {
-                setExternalOn(v);
-                if (v && !extBaseUrl) setExtBaseUrl(baseUrl);
-              }}
-            />
-            <span>{t("apiKeyExternalToggle")}</span>
-          </label>
+          {!editingExt && (
+            <label className="rd-apikeys-toggle rd-apikeys-ext-toggle">
+              <Switch
+                checked={externalOn}
+                onCheckedChange={(v) => {
+                  setExternalOn(v);
+                  if (v && !extBaseUrl) setExtBaseUrl(baseUrl);
+                }}
+              />
+              <span>{t("apiKeyExternalToggle")}</span>
+            </label>
+          )}
           <div className="rd-apikeys-create-grid">
             <label className="rd-apikeys-field rd-apikeys-span2">
               <span>{t("apiKeyName")}</span>
@@ -604,6 +693,29 @@ export function ApiKeysSection({
                     onChange={(e) => setExtKey(e.target.value)}
                     placeholder={t("apiKeyExternalKeyPlaceholder")}
                   />
+                </label>
+                <label className="rd-apikeys-field">
+                  <span>{t("apiKeyGroup")}</span>
+                  <Field
+                    value={extGroup}
+                    onChange={(e) => setExtGroup(e.target.value)}
+                    placeholder={t("apiKeyOptional")}
+                    maxLength={32}
+                  />
+                </label>
+                <label className="rd-apikeys-field">
+                  <span>{t("apiKeyExpiry")}</span>
+                  <select
+                    className="rd-input"
+                    value={String(expirySeconds)}
+                    onChange={(e) => setExpirySeconds(Number(e.target.value))}
+                  >
+                    {CREATE_EXPIRY_OPTIONS.map((o) => (
+                      <option key={o.seconds} value={String(o.seconds)}>
+                        {t(o.key)}
+                      </option>
+                    ))}
+                  </select>
                 </label>
               </>
             )}
@@ -664,29 +776,25 @@ export function ApiKeysSection({
             )}
           </div>
 
-          {!externalOn && (
-            <div className="rd-apikeys-quota">
-              <label className="rd-apikeys-toggle">
-                <Switch checked={unlimited} onCheckedChange={setUnlimited} />
-                <span>{t("apiKeyUnlimited")}</span>
+          <div className="rd-apikeys-quota">
+            <label className="rd-apikeys-toggle">
+              <Switch checked={unlimited} onCheckedChange={setUnlimited} />
+              <span>{t("apiKeyUnlimited")}</span>
+            </label>
+            {!unlimited && (
+              <label className="rd-apikeys-field rd-apikeys-quota-field">
+                <span>{t("apiKeyQuotaAmount", { unit: quotaUnitLabel })}</span>
+                <Field
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={quotaAmount}
+                  onChange={(e) => setQuotaAmount(e.target.value)}
+                  placeholder={t("apiKeyQuotaPlaceholder")}
+                />
               </label>
-              {!unlimited && (
-                <label className="rd-apikeys-field rd-apikeys-quota-field">
-                  <span>
-                    {t("apiKeyQuotaAmount", { unit: quotaUnitLabel })}
-                  </span>
-                  <Field
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={quotaAmount}
-                    onChange={(e) => setQuotaAmount(e.target.value)}
-                    placeholder={t("apiKeyQuotaPlaceholder")}
-                  />
-                </label>
-              )}
-            </div>
-          )}
+            )}
+          </div>
 
           {!externalOn && (
             <button
@@ -739,11 +847,14 @@ export function ApiKeysSection({
 
           <div className="rd-apikeys-edit-actions">
             <Action primary type="submit" disabled={!canSubmit}>
-              {(externalOn ? addExt : create).isPending ? (
+              {(externalOn ? (editingExt ? updateExt : addExt) : create)
+                .isPending ? (
                 <Loader2 size={13} className="rd-spin" />
               ) : null}
               {externalOn
-                ? t("apiKeyExternalSubmit")
+                ? editingExt
+                  ? t("save")
+                  : t("apiKeyExternalSubmit")
                 : count > 1
                   ? t("apiKeyCreateBatch", { count })
                   : t("apiKeyCreate")}
@@ -799,6 +910,34 @@ export function ApiKeysSection({
               <span className="rd-apikeys-status rd-muted">
                 {token.status !== 1 ? t("apiKeyDisabled") : ""}
               </span>
+              <button
+                type="button"
+                className="rd-path-action"
+                title={t("apiKeyApply")}
+                aria-label={t("apiKeyApply")}
+                disabled={applyingKeyId === token.id}
+                onClick={() => {
+                  setApplyingKeyId(token.id);
+                  relayApi
+                    .getApiTokenKey(token.id)
+                    .then((key) =>
+                      setApplyTarget({
+                        id: `relay-${token.id}`,
+                        name: token.name,
+                        baseUrl,
+                        key,
+                      }),
+                    )
+                    .catch(() => toast.error(t("apiKeyCopyFailed")))
+                    .finally(() => setApplyingKeyId(null));
+                }}
+              >
+                {applyingKeyId === token.id ? (
+                  <Loader2 size={14} className="rd-spin" />
+                ) : (
+                  <Zap size={14} />
+                )}
+              </button>
               <CopyTokenKey id={token.id} />
               <button
                 type="button"
@@ -833,9 +972,44 @@ export function ApiKeysSection({
                 {cred.baseUrl} · {maskExtKey(cred.key)} ·{" "}
                 {formatCreated(cred.createdAt)}
               </span>
+              <span className="rd-muted rd-apikeys-item-meta">
+                {cred.group ? `${cred.group} · ` : ""}
+                {cred.unlimitedQuota
+                  ? t("apiKeyUnlimited")
+                  : cred.remainQuota != null
+                    ? t("apiKeyExternalQuota", { amount: cred.remainQuota })
+                    : ""}
+                {cred.expiredTime != null &&
+                  ` · ${formatExpiry(cred.expiredTime, t("expiryForever"))}`}
+              </span>
             </div>
             <span className="rd-apikeys-status rd-muted" />
+            <button
+              type="button"
+              className="rd-path-action"
+              title={t("apiKeyApply")}
+              aria-label={t("apiKeyApply")}
+              onClick={() =>
+                setApplyTarget({
+                  id: `ext-${cred.id}`,
+                  name: cred.name,
+                  baseUrl: cred.baseUrl,
+                  key: cred.key,
+                })
+              }
+            >
+              <Zap size={14} />
+            </button>
             <CopyButton text={cred.key} label={t("copyKey")} />
+            <button
+              type="button"
+              className="rd-path-action"
+              title={t("apiKeyEdit")}
+              aria-label={t("apiKeyEdit")}
+              onClick={() => openEditExt(cred)}
+            >
+              <Pencil size={14} />
+            </button>
             <button
               type="button"
               className="rd-path-action rd-apikeys-revoke"
@@ -887,7 +1061,165 @@ export function ApiKeysSection({
           if (cred) removeExt.mutate(cred.id);
         }}
       />
+      <ApplyCredentialDialog
+        key={applyTarget?.id ?? "apply-none"}
+        target={applyTarget}
+        onClose={() => setApplyTarget(null)}
+      />
     </section>
+  );
+}
+
+const APPLY_TARGETS: RelayTarget[] = ["claude", "codex", "gemini", "grok"];
+
+/**
+ * 把凭据（本站 token 或外部登记的 key）写进本机工具：
+ * 走 universal provider 链路（upsert → sync 物化子线路 → switch 激活），
+ * 与模型中心"自建供应"同一套写入机制。
+ */
+function ApplyCredentialDialog({
+  target,
+  onClose,
+}: {
+  target: { id: string; name: string; baseUrl: string; key: string } | null;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation("relaydesk");
+  const [apps, setApps] = useState<Set<RelayTarget>>(new Set(["claude"]));
+  const [model, setModel] = useState("");
+  const [fetched, setFetched] = useState<string[]>([]);
+
+  const fetchM = useMutation({
+    mutationFn: async () => {
+      const items = await universalApi.fetchProviderModels(
+        target!.baseUrl.replace(/\/+$/, ""),
+        target!.key,
+      );
+      return items.map((m) => m.id).filter(Boolean);
+    },
+    onSuccess: (ids) => {
+      if (ids.length === 0) {
+        toast.warning(t("noModelsFetched"));
+      } else {
+        setFetched(ids);
+        if (!model) setModel(ids[0]);
+        toast.success(t("modelsFetched", { count: ids.length }));
+      }
+    },
+    onError: (e) => toast.error(String(e)),
+  });
+
+  const apply = useMutation({
+    mutationFn: async () => {
+      const m = model.trim() || undefined;
+      const provider: UniversalProvider = {
+        id: `cred-${target!.id}`,
+        name: target!.name,
+        providerType: "custom",
+        apps: {
+          claude: apps.has("claude"),
+          codex: apps.has("codex"),
+          gemini: apps.has("gemini"),
+          grok: apps.has("grok"),
+        },
+        baseUrl: target!.baseUrl.replace(/\/+$/, ""),
+        apiKey: target!.key,
+        models: {
+          claude: apps.has("claude") ? { model: m } : undefined,
+          codex: apps.has("codex") ? { model: m } : undefined,
+          gemini: apps.has("gemini") ? { model: m } : undefined,
+          grok: apps.has("grok") ? { model: m } : undefined,
+        },
+      };
+      await universalApi.upsert(provider);
+      await universalApi.sync(provider.id);
+      for (const app of APPLY_TARGETS) {
+        if (apps.has(app)) await universalApi.activate(app, provider.id);
+      }
+    },
+    onSuccess: () => {
+      toast.success(t("apiKeyApplied"));
+      onClose();
+    },
+    onError: (e) => toast.error(String(e)),
+  });
+
+  return (
+    <Dialog
+      open={target != null}
+      onOpenChange={(o) => {
+        if (!o) onClose();
+      }}
+    >
+      <DialogContent className="rd-dialog">
+        <DialogTitle>
+          {t("apiKeyApplyTitle", { name: target?.name ?? "" })}
+        </DialogTitle>
+        <DialogDescription>{t("apiKeyApplyHint")}</DialogDescription>
+        <div className="rd-apply-cred">
+          <code className="rd-muted rd-small">{target?.baseUrl}</code>
+          <fieldset>
+            <legend>{t("providerTargets")}</legend>
+            <div className="rd-check-row">
+              {APPLY_TARGETS.map((app) => (
+                <label key={app}>
+                  <input
+                    type="checkbox"
+                    checked={apps.has(app)}
+                    onChange={(e) => {
+                      const next = new Set(apps);
+                      if (e.target.checked) next.add(app);
+                      else next.delete(app);
+                      setApps(next);
+                    }}
+                  />
+                  {app}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <label className="rd-apikeys-field">
+            <span>{t("apiKeyApplyModel")}</span>
+            <div className="rd-apply-cred-model">
+              <Field
+                list="rd-apply-fetched-models"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder={t("apiKeyApplyModelPlaceholder")}
+              />
+              <Action
+                type="button"
+                onClick={() => fetchM.mutate()}
+                disabled={fetchM.isPending}
+              >
+                {fetchM.isPending ? (
+                  <Loader2 size={13} className="rd-spin" />
+                ) : null}
+                {t("fetchModels")}
+              </Action>
+            </div>
+            <datalist id="rd-apply-fetched-models">
+              {fetched.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+          </label>
+        </div>
+        <div className="rd-dialog-footer rd-dialog-footer--end">
+          <Action onClick={onClose} disabled={apply.isPending}>
+            {t("cancel")}
+          </Action>
+          <Action
+            primary
+            disabled={apps.size === 0 || apply.isPending}
+            onClick={() => apply.mutate()}
+          >
+            {apply.isPending ? <Loader2 size={13} className="rd-spin" /> : null}
+            {t("apiKeyApply")}
+          </Action>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

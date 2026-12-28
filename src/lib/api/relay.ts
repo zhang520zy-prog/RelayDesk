@@ -262,6 +262,11 @@ export interface ExternalCredential {
   name: string;
   baseUrl: string;
   key: string;
+  /** 以下字段仅作本机记录展示 */
+  group?: string | null;
+  expiredTime?: number | null;
+  unlimitedQuota: boolean;
+  remainQuota?: number | null;
   createdAt: number;
 }
 
@@ -915,8 +920,16 @@ export const relayApi = {
     name: string;
     baseUrl: string;
     key: string;
+    group?: string;
+    expiredTime?: number;
+    unlimitedQuota?: boolean;
+    remainQuota?: number;
   }): Promise<ExternalCredential> {
     return await invoke("add_external_credential", input);
+  },
+
+  async updateExternalCredential(cred: ExternalCredential): Promise<void> {
+    return await invoke("update_external_credential", { credential: cred });
   },
 
   async deleteExternalCredential(id: string): Promise<void> {

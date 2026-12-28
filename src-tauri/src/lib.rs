@@ -1696,6 +1696,7 @@ pub fn run() {
             // External credentials (generic key vault)
             commands::list_external_credentials,
             commands::add_external_credential,
+            commands::update_external_credential,
             commands::delete_external_credential,
             // Usage statistics
             commands::get_usage_summary,
