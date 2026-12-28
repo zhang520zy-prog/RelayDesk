@@ -14,7 +14,7 @@ import { ModelPicker } from "./ModelPicker";
 import type { ApplyReport } from "../state/useRelayApply";
 
 /** 搜索过滤一个分组内的模型；无搜索词时返回全部 */
-function filterModels(
+export function filterModels(
   models: RelayModelInfo[],
   query: string,
 ): RelayModelInfo[] {

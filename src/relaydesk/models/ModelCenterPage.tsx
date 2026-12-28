@@ -28,7 +28,7 @@ import { accountKey } from "../state/useRelaySession";
 import { relayErrorKey } from "../state/relayErrors";
 import { CurrentModelCard } from "./CurrentModelCard";
 import { CustomProviders } from "./CustomProviders";
-import { ModelGroupCards } from "./ModelGroupCards";
+import { ModelGroupCards, filterModels } from "./ModelGroupCards";
 import { ModelTargetQuickBar } from "./ModelTargetQuickBar";
 import { QuotaWindows } from "./QuotaWindows";
 import {
@@ -364,6 +364,11 @@ export function ModelCenterPage({
           </div>
         ) : matchCount ? (
           sections.map(({ program: p, groups: sectionGroups }) => {
+            // 计数与渲染行同谓词：上游清空模型的分组在行渲染时会被丢弃，
+            // 头部计数必须一致，否则"N 个分组"与实际行数不符
+            const visibleGroups = sectionGroups.filter(
+              (g) => filterModels(g.models, query).length > 0,
+            );
             const vendor = p ? TOOL_VENDORS[p] : undefined;
             const ProgramIcon = vendor?.Icon ?? Package;
             const programName = vendor?.name ?? t("otherPrograms");
@@ -379,7 +384,7 @@ export function ModelCenterPage({
                     {programName}
                   </span>
                   <span className="rd-program-section__count">
-                    {t("programGroupCount", { count: sectionGroups.length })}
+                    {t("programGroupCount", { count: visibleGroups.length })}
                   </span>
                   {p && p !== "devin" && (
                     <button
@@ -418,7 +423,7 @@ export function ModelCenterPage({
                     type="button"
                     className="rd-probe-all"
                     disabled={probingAll != null}
-                    onClick={() => void probeAll(p ?? "other", sectionGroups)}
+                    onClick={() => void probeAll(p ?? "other", visibleGroups)}
                   >
                     <Activity
                       size={13}
@@ -432,7 +437,7 @@ export function ModelCenterPage({
                 </header>
                 {p && <CustomProviders program={p} compact />}
                 <ModelGroupCards
-                  groups={sectionGroups}
+                  groups={visibleGroups}
                   search={search}
                   current={p ? account.appliedModels?.[p] : account.lastApplied}
                   {...{ busy, report, apply, health, onProbe: probeGroup }}
