@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import i18n from "@/i18n";
 import type { AppId } from "@/lib/api/types";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -87,7 +89,12 @@ export function useRelayApply(
     setOpen(false);
   }, [identity, epoch]);
   async function apply(group: string, model: string, targetApp?: RelayTarget) {
-    if (active.current || !account) return;
+    if (active.current) {
+      // 上一次应用还在跑（用户可能关掉了进度窗）——重新打开而不是静默吞掉点击
+      setOpen(true);
+      return;
+    }
+    if (!account) return;
     // 重试只跑单目标；首次应用优先读取用户保存的分组映射。
     // 推断不出家族时落到全部已启用目标——中转站协议自适应，
     // "点模型生效到所有 agent"是产品本意，不再默认某个具体客户端。
@@ -105,13 +112,15 @@ export function useRelayApply(
     const anyEnabled = targetIds.some((id) => account.applyApps[id]);
     const selected = wanted.filter((id) => account.applyApps[id]);
     if (!selected.length) {
-      setNotice(
+      // 顶部横幅在分组行视口之外看不到——同步 toast，保证点击处必有反馈
+      const key =
         mapped === "disabled" && !targetApp
           ? "groupApplyDisabled"
           : targetApp || !anyEnabled
             ? "noTargets"
-            : "targetDisabled",
-      );
+            : "targetDisabled";
+      setNotice(key);
+      toast.warning(i18n.t(key, { ns: "relaydesk" }));
       return;
     }
     const operationEpoch = generation.current;
