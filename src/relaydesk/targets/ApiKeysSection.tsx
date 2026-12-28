@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import {
   formatRelayQuota,
   relayApi,
+  type ExternalCredential,
   type RelayCreatedToken,
   type RelayGroup,
   type RelayToken,
@@ -23,6 +24,10 @@ import { copyText } from "@/lib/clipboard";
 import { Action, Field } from "../ui";
 import { ConfirmDialog } from "../ConfirmDialog";
 import "./api-keys.css";
+
+function maskExtKey(k: string): string {
+  return k.length > 10 ? `${k.slice(0, 6)}…${k.slice(-4)}` : "••••";
+}
 
 function formatCreated(ts: number): string {
   if (!ts) return "";
@@ -374,6 +379,13 @@ export function ApiKeysSection({
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [created, setCreated] = useState<RelayCreatedToken[]>([]);
+  // externalOn = 录入其它中转的已有 Key（本地保存）；默认关 = 本站创建
+  const [externalOn, setExternalOn] = useState(false);
+  const [extBaseUrl, setExtBaseUrl] = useState("");
+  const [extKey, setExtKey] = useState("");
+  const [removingExt, setRemovingExt] = useState<ExternalCredential | null>(
+    null,
+  );
 
   // 创建表单状态
   const [name, setName] = useState("");
@@ -390,6 +402,14 @@ export function ApiKeysSection({
     queryKey: ["relaydesk", "apiTokens"],
     queryFn: () => relayApi.listTokens(),
   });
+  const externals = useQuery({
+    queryKey: ["relaydesk", "externalCredentials"],
+    queryFn: () => relayApi.listExternalCredentials(),
+  });
+  const invalidateExt = () =>
+    queryClient.invalidateQueries({
+      queryKey: ["relaydesk", "externalCredentials"],
+    });
   // 模型限制的可选项：与模型中心共用缓存（同 queryKey），按所选分组过滤
   const modelsQuery = useQuery({
     queryKey: ["relay", "models"],
@@ -416,7 +436,31 @@ export function ApiKeysSection({
     setModelLimitsOn(false);
     setModelLimits(new Set());
     setAdvancedOpen(false);
+    setExternalOn(false);
+    setExtBaseUrl("");
+    setExtKey("");
   };
+
+  const addExt = useMutation({
+    mutationFn: () =>
+      relayApi.addExternalCredential({
+        name: name.trim(),
+        baseUrl: extBaseUrl.trim(),
+        key: extKey.trim(),
+      }),
+    onSuccess: () => {
+      toast.success(t("apiKeyExternalAdded"));
+      resetForm();
+      setFormOpen(false);
+      void invalidateExt();
+    },
+    onError: () => toast.error(t("apiKeyExternalAddFailed")),
+  });
+  const removeExt = useMutation({
+    mutationFn: (id: string) => relayApi.deleteExternalCredential(id),
+    onSuccess: () => void invalidateExt(),
+    onError: () => toast.error(t("apiKeyRevokeFailed")),
+  });
 
   const create = useMutation({
     mutationFn: () => {
@@ -461,10 +505,15 @@ export function ApiKeysSection({
       );
     })();
   const modelLimitsValid = !modelLimitsOn || modelLimits.size > 0;
-  const canSubmit =
-    !!name.trim() && quotaValid && modelLimitsValid && !create.isPending;
+  const canSubmit = externalOn
+    ? !!name.trim() &&
+      !!extBaseUrl.trim() &&
+      !!extKey.trim() &&
+      !addExt.isPending
+    : !!name.trim() && quotaValid && modelLimitsValid && !create.isPending;
 
   const items = tokens.data ?? [];
+  const extItems = externals.data ?? [];
   return (
     <section className="rd-apikeys">
       <div className="rd-apikeys-head">
@@ -509,102 +558,147 @@ export function ApiKeysSection({
           onSubmit={(e) => {
             e.preventDefault();
             if (!canSubmit) return;
-            create.mutate();
+            if (externalOn) addExt.mutate();
+            else create.mutate();
           }}
         >
+          <label className="rd-apikeys-toggle rd-apikeys-ext-toggle">
+            <Switch
+              checked={externalOn}
+              onCheckedChange={(v) => {
+                setExternalOn(v);
+                if (v && !extBaseUrl) setExtBaseUrl(baseUrl);
+              }}
+            />
+            <span>{t("apiKeyExternalToggle")}</span>
+          </label>
           <div className="rd-apikeys-create-grid">
             <label className="rd-apikeys-field rd-apikeys-span2">
               <span>{t("apiKeyName")}</span>
               <Field
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder={t("apiKeyNamePlaceholder")}
+                placeholder={
+                  externalOn
+                    ? t("apiKeyExternalNamePlaceholder")
+                    : t("apiKeyNamePlaceholder")
+                }
                 maxLength={64}
                 autoFocus
               />
             </label>
-            <label className="rd-apikeys-field">
-              <span>{t("apiKeyGroup")}</span>
-              <select
-                className="rd-input"
-                value={effectiveGroup}
-                onChange={(e) => {
-                  setGroup(e.target.value);
-                  setModelLimits(new Set());
-                }}
-                disabled={loading}
-              >
-                {groups.map((g) => (
-                  <option key={g.name} value={g.name}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="rd-apikeys-field">
-              <span>{t("apiKeyExpiry")}</span>
-              <select
-                className="rd-input"
-                value={String(expirySeconds)}
-                onChange={(e) => setExpirySeconds(Number(e.target.value))}
-              >
-                {CREATE_EXPIRY_OPTIONS.map((o) => (
-                  <option key={o.seconds} value={String(o.seconds)}>
-                    {t(o.key)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="rd-apikeys-field">
-              <span>{t("apiKeyCount")}</span>
-              <Field
-                type="number"
-                min={1}
-                max={20}
-                value={String(count)}
-                onChange={(e) =>
-                  setCount(
-                    Math.max(1, Math.min(20, Number(e.target.value) || 1)),
-                  )
-                }
-              />
-            </label>
-            {count > 1 && (
-              <span className="rd-muted rd-small rd-apikeys-span2">
-                {t("apiKeyCountHint")}
-              </span>
+            {externalOn && (
+              <>
+                <label className="rd-apikeys-field rd-apikeys-span2">
+                  <span>{t("apiKeysBaseUrl")}</span>
+                  <Field
+                    value={extBaseUrl}
+                    onChange={(e) => setExtBaseUrl(e.target.value)}
+                    placeholder={t("apiKeyExternalBaseUrlPlaceholder")}
+                  />
+                </label>
+                <label className="rd-apikeys-field rd-apikeys-span2">
+                  <span>{t("apiKeyExternalKey")}</span>
+                  <Field
+                    value={extKey}
+                    onChange={(e) => setExtKey(e.target.value)}
+                    placeholder={t("apiKeyExternalKeyPlaceholder")}
+                  />
+                </label>
+              </>
+            )}
+            {!externalOn && (
+              <>
+                <label className="rd-apikeys-field">
+                  <span>{t("apiKeyGroup")}</span>
+                  <select
+                    className="rd-input"
+                    value={effectiveGroup}
+                    onChange={(e) => {
+                      setGroup(e.target.value);
+                      setModelLimits(new Set());
+                    }}
+                    disabled={loading}
+                  >
+                    {groups.map((g) => (
+                      <option key={g.name} value={g.name}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="rd-apikeys-field">
+                  <span>{t("apiKeyExpiry")}</span>
+                  <select
+                    className="rd-input"
+                    value={String(expirySeconds)}
+                    onChange={(e) => setExpirySeconds(Number(e.target.value))}
+                  >
+                    {CREATE_EXPIRY_OPTIONS.map((o) => (
+                      <option key={o.seconds} value={String(o.seconds)}>
+                        {t(o.key)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="rd-apikeys-field">
+                  <span>{t("apiKeyCount")}</span>
+                  <Field
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={String(count)}
+                    onChange={(e) =>
+                      setCount(
+                        Math.max(1, Math.min(20, Number(e.target.value) || 1)),
+                      )
+                    }
+                  />
+                </label>
+                {count > 1 && (
+                  <span className="rd-muted rd-small rd-apikeys-span2">
+                    {t("apiKeyCountHint")}
+                  </span>
+                )}
+              </>
             )}
           </div>
 
-          <div className="rd-apikeys-quota">
-            <label className="rd-apikeys-toggle">
-              <Switch checked={unlimited} onCheckedChange={setUnlimited} />
-              <span>{t("apiKeyUnlimited")}</span>
-            </label>
-            {!unlimited && (
-              <label className="rd-apikeys-field rd-apikeys-quota-field">
-                <span>{t("apiKeyQuotaAmount", { unit: quotaUnitLabel })}</span>
-                <Field
-                  type="number"
-                  min={0}
-                  step="any"
-                  value={quotaAmount}
-                  onChange={(e) => setQuotaAmount(e.target.value)}
-                  placeholder={t("apiKeyQuotaPlaceholder")}
-                />
+          {!externalOn && (
+            <div className="rd-apikeys-quota">
+              <label className="rd-apikeys-toggle">
+                <Switch checked={unlimited} onCheckedChange={setUnlimited} />
+                <span>{t("apiKeyUnlimited")}</span>
               </label>
-            )}
-          </div>
+              {!unlimited && (
+                <label className="rd-apikeys-field rd-apikeys-quota-field">
+                  <span>
+                    {t("apiKeyQuotaAmount", { unit: quotaUnitLabel })}
+                  </span>
+                  <Field
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={quotaAmount}
+                    onChange={(e) => setQuotaAmount(e.target.value)}
+                    placeholder={t("apiKeyQuotaPlaceholder")}
+                  />
+                </label>
+              )}
+            </div>
+          )}
 
-          <button
-            type="button"
-            className="rd-link rd-apikeys-advanced-toggle"
-            onClick={() => setAdvancedOpen((v) => !v)}
-          >
-            {t("apiKeyAdvanced")}
-            {advancedOpen ? " ▴" : " ▾"}
-          </button>
-          {advancedOpen && (
+          {!externalOn && (
+            <button
+              type="button"
+              className="rd-link rd-apikeys-advanced-toggle"
+              onClick={() => setAdvancedOpen((v) => !v)}
+            >
+              {t("apiKeyAdvanced")}
+              {advancedOpen ? " ▴" : " ▾"}
+            </button>
+          )}
+          {!externalOn && advancedOpen && (
             <div className="rd-apikeys-advanced">
               <label className="rd-apikeys-toggle">
                 <Switch
@@ -645,12 +739,14 @@ export function ApiKeysSection({
 
           <div className="rd-apikeys-edit-actions">
             <Action primary type="submit" disabled={!canSubmit}>
-              {create.isPending ? (
+              {(externalOn ? addExt : create).isPending ? (
                 <Loader2 size={13} className="rd-spin" />
               ) : null}
-              {count > 1
-                ? t("apiKeyCreateBatch", { count })
-                : t("apiKeyCreate")}
+              {externalOn
+                ? t("apiKeyExternalSubmit")
+                : count > 1
+                  ? t("apiKeyCreateBatch", { count })
+                  : t("apiKeyCreate")}
             </Action>
             <Action
               type="button"
@@ -726,7 +822,33 @@ export function ApiKeysSection({
             </li>
           ),
         )}
-        {tokens.isSuccess && items.length === 0 && (
+        {extItems.map((cred) => (
+          <li key={cred.id} className="rd-apikeys-item">
+            <div className="rd-apikeys-item-main">
+              <strong>{cred.name}</strong>
+              <span className="rd-apikeys-ext-badge">
+                {t("apiKeyExternalBadge")}
+              </span>
+              <span className="rd-muted">
+                {cred.baseUrl} · {maskExtKey(cred.key)} ·{" "}
+                {formatCreated(cred.createdAt)}
+              </span>
+            </div>
+            <span className="rd-apikeys-status rd-muted" />
+            <CopyButton text={cred.key} label={t("copyKey")} />
+            <button
+              type="button"
+              className="rd-path-action rd-apikeys-revoke"
+              title={t("apiKeyRevoke")}
+              aria-label={t("apiKeyRevoke")}
+              disabled={removeExt.isPending}
+              onClick={() => setRemovingExt(cred)}
+            >
+              <Trash2 size={14} />
+            </button>
+          </li>
+        ))}
+        {tokens.isSuccess && items.length === 0 && extItems.length === 0 && (
           <li className="rd-muted">{t("apiKeysEmpty")}</li>
         )}
       </ul>
@@ -745,6 +867,24 @@ export function ApiKeysSection({
           const token = revoking;
           setRevoking(null);
           if (token) revoke.mutate(token.id);
+        }}
+      />
+      <ConfirmDialog
+        open={removingExt != null}
+        onOpenChange={(open) => {
+          if (!open) setRemovingExt(null);
+        }}
+        title={t("apiKeyExternalRemoveTitle", {
+          name: removingExt?.name ?? "",
+        })}
+        body={t("apiKeyExternalRemoveWarning")}
+        confirmLabel={t("apiKeyRevoke")}
+        danger
+        busy={removeExt.isPending}
+        onConfirm={() => {
+          const cred = removingExt;
+          setRemovingExt(null);
+          if (cred) removeExt.mutate(cred.id);
         }}
       />
     </section>

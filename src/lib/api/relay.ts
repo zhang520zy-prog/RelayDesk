@@ -256,6 +256,15 @@ export interface RelayCreatedToken {
   key: string;
 }
 
+/** 本地登记的外部凭据：来自其它中转服务的已有 Key，仅本地保存用于展示/复制 */
+export interface ExternalCredential {
+  id: string;
+  name: string;
+  baseUrl: string;
+  key: string;
+  createdAt: number;
+}
+
 /** 令牌编辑补丁；未传字段保持原值。expiredTime -1 = 永久，status 1=启用 2=禁用 */
 export interface RelayTokenUpdate {
   name?: string;
@@ -896,6 +905,22 @@ export const relayApi = {
 
   async updateApiToken(id: number, patch: RelayTokenUpdate): Promise<void> {
     return await invoke("relay_update_api_token", { id, patch });
+  },
+
+  async listExternalCredentials(): Promise<ExternalCredential[]> {
+    return await invoke("list_external_credentials");
+  },
+
+  async addExternalCredential(input: {
+    name: string;
+    baseUrl: string;
+    key: string;
+  }): Promise<ExternalCredential> {
+    return await invoke("add_external_credential", input);
+  },
+
+  async deleteExternalCredential(id: string): Promise<void> {
+    return await invoke("delete_external_credential", { id });
   },
 
   async detectTargetInstallations(): Promise<RelayTargetInstall[]> {

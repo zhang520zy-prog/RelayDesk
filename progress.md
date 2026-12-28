@@ -173,3 +173,11 @@
 **删代码后必须跑 `cargo test` 不是 `cargo check`**：cfg(test) 代码 check 不编译，测试里的结构体字面量/函数引用只在 test 编译时报错。CI Backend Checks 抓到了（exit 101），本地漏了。
 
 **正则批量改结构体字面量危险**：`ClaudeModelConfig{...}` 的正则 `[^}]*` 在嵌套 `}` 处截断、在 `..Default::default()` 后插入字段造成语法错误。教训：多行结构体字面量编辑走逐项精确替换或直接手工，别套正则。
+
+## 2026-12-27 v3.26.0 发布收官 + 外部凭据录入
+
+**发布**：v3.26.0 全量上线（GitHub 19 资产 + gitee 20 资产 + latest.json feed）。途中两个坑复发并已记入流程：①`macos-15` runner 标签退役（排队 15min 被取消，改 `macos-latest`）②CI→gitee 资产上传带宽卡死（25min/2 文件），走本机手动镜像（下载 GH 资产→逐个传 gitee→重写 feed），几分钟完成；gitee 有 1GB 附件配额，需先删旧 release。
+
+**外部凭据录入**：通用凭据表单新增"录入已有 Key（其它中转服务）"开关——默认关=本站创建原流程；开启后隐藏分组/配额等本站字段，露出可编辑 Base URL + Key 输入，存本地 settings KV `external_credentials`（命令 list/add/delete_external_credential），列表混排打"外部"徽标、掩码显示、复制给全量。
+
+**图标双层套娃教训**：第三方交付的 .icns 若自带 ~9% 透明边距，macOS Dock 会再垫一层系统底板变"双层图"。各平台正确底：macOS/iOS/Android launcher=不透明满出血方板（系统自裁圆角），Windows ico/磁贴/Linux/tray/应用内=透明平标。

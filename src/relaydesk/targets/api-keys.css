@@ -240,3 +240,26 @@
   margin-left: auto;
   flex-shrink: 0;
 }
+
+/* 录入已有 Key 开关：与高级设置同层的次级行 */
+.rd-apikeys-ext-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--rd-font-caption);
+  color: var(--rd-muted, inherit);
+  cursor: pointer;
+}
+
+/* 外部凭据徽标：区别于本站 token，提示该条仅为本地登记 */
+.rd-apikeys-ext-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border: 1px solid var(--rd-border);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--rd-accent);
+  background: var(--rd-soft);
+}
