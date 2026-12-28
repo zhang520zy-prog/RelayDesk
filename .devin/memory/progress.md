@@ -1293,3 +1293,9 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 修复(fafd30d8)：Dock 双层图根因=icns 圆角矩形只占画布82%+透明边→macOS 套系统底板；重建 icon.icns/ iOS/ Android launcher 用满出血白底母版(rd-fullbleed)；Windows ico/磁贴/Linux/tray/应用内保持透明平标。应用内 mark：移除旧 logo planet/trail/sheen 叠层+裁角，改开关轻摆动画(rd-mark-switch, origin 50% 82%)；sidebar 尺寸规则改打到 .rd-mark 容器(42px)。
 - tag v3.26.0 前移强推到 fafd30d8，release CI 重跑(run 52121144838)；gitee tag+main 同步。本机 Beta 重装+重启(PID 51294)。
 - farion1231/cc-switch=origin 远端=项目 fork 的上游，无写权限也无需发布，忽略。
+
+## 2026-12-28 续18 — v3.26.0 发布排障：macos-15 标签失效 + gitee 镜像再卡死
+- 根因1：release.yml 的 macos-15 runner 两次排队~15min 未分配到 runner 即被 cancel（runner_name 空）——与历史 macos-14 退役同症状。改 macos-latest（与 ci/test-build 一致）→ run 52205318748 五平台全绿。
+- 根因2：mirror-gitee 上传步骤再次卡死（~50min 传 0 个真实资产，US→gitee 带宽问题，v3.25.1 同款）。取消 job 按文档流程本机手动镜像：下载 GH 19 资产 → gitee attach 18 个（macOS.tar.gz/zip 首传撞 1GB 附件配额 → 删除旧 v3.25.0/v3.25.1 release 腾配额后成功）→ 重写 latest.json URL → PUT 到 update-feed 分支。
+- 终态：github+gitee releases/latest→v3.26.0；feed=3.26.0；gitee 只剩 v3.26.0(20 assets)；两端正文含下载对照+系统要求+macOS 未签名说明。GitHub 端旧 release 由 CI 自清理。
+- 教训复用：mirror 上传卡住 = 固定走本机手动镜像，别干等。
