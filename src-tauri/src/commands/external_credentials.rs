@@ -73,7 +73,11 @@ pub async fn add_external_credential(
         key,
         group: group.and_then(|g| {
             let g = g.trim().to_string();
-            if g.is_empty() { None } else { Some(g) }
+            if g.is_empty() {
+                None
+            } else {
+                Some(g)
+            }
         }),
         expired_time,
         unlimited_quota: unlimited_quota.unwrap_or(true),
@@ -95,11 +99,7 @@ pub async fn update_external_credential(
 ) -> Result<(), String> {
     let mut updated = credential;
     updated.name = updated.name.trim().to_string();
-    updated.base_url = updated
-        .base_url
-        .trim()
-        .trim_end_matches('/')
-        .to_string();
+    updated.base_url = updated.base_url.trim().trim_end_matches('/').to_string();
     updated.key = updated.key.trim().to_string();
     if updated.name.is_empty() || updated.base_url.is_empty() || updated.key.is_empty() {
         return Err("name/base_url/key required".to_string());

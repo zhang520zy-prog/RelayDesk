@@ -540,26 +540,27 @@ impl RelayService {
             match RelayClient::login(&saved.base_url, &saved.username, &saved.password).await {
                 Ok(login) => login,
                 Err(e) => {
-                    let definitive = is_auth_error(&e);
-                    let until = if definitive {
-                        // 密码错/账号被禁：永久熔断——继续尝试只会触发风控锁定
-                        now + 100 * 365 * 86_400
-                    } else {
-                        now + 600
+                    let class = classify_relogin_failure(&e);
+                    let (until, label) = match class {
+                        ReloginFailure::Definitive => (
+                            // 密码错/账号被禁：永久熔断——继续尝试只会触发风控锁定
+                            now + 100 * 365 * 86_400,
+                            "凭据被拒，永久熔断",
+                        ),
+                        ReloginFailure::Transient => (now + 600, "传输失败，冷却 10 分钟"),
+                        ReloginFailure::RiskControl => (
+                            // 安全验证挑战是环境状态不是凭据判决——冷却重试，
+                            // 绝不用永久熔断废掉"记住密码"
+                            now + 1800,
+                            "命中安全验证，冷却 30 分钟",
+                        ),
                     };
                     let mut updated = saved.clone();
                     updated.relogin_blocked_until = until;
                     if let Ok(vault) = state.relay_vault.lock() {
                         let _ = vault.upsert(updated);
                     }
-                    log::warn!(
-                        "[Relay] 静默重建失败（{}）",
-                        if definitive {
-                            "凭据被拒，永久熔断"
-                        } else {
-                            "传输失败，冷却 10 分钟"
-                        }
-                    );
+                    log::warn!("[Relay] 静默重建失败（{label}）");
                     return Err(e);
                 }
             };
@@ -783,9 +784,7 @@ impl RelayService {
         let Some(saved) = saved else {
             return Ok(None);
         };
-        match Self::activate_access_token(state, &saved.base_url, true, &saved)
-            .await
-        {
+        match Self::activate_access_token(state, &saved.base_url, true, &saved).await {
             Ok(account) => Ok(Some(account)),
             Err(error) if is_auth_error(&error) || error.to_string() == "relay.session_expired" => {
                 // 不在首次 401 时物理删除记住登录：服务端抖动/会话边界态
@@ -2463,6 +2462,60 @@ fn is_auth_error(error: &AppError) -> bool {
     )
 }
 
+/// 静默重建登录失败的熔断分类。两个方向都不能错：
+/// 把风控/人机验证挑战当凭据死亡 = 永久废掉"记住密码"（挑战是环境状态，
+/// 用户在浏览器侧通过后即解除）；把真密码错误当瞬时失败 = 每 10 分钟
+/// 一次的自动重试持续锤击登录端点，反而触发风控锁定账号。
+#[derive(Debug, PartialEq, Eq)]
+enum ReloginFailure {
+    /// 凭据被确定性拒绝（密码错误/账号禁用封禁）：永久熔断直至手动登录覆盖。
+    Definitive,
+    /// 传输失败/5xx/未知：10 分钟冷却。
+    Transient,
+    /// 风控/人机验证挑战：环境性阻断，30 分钟冷却，绝不永久熔断。
+    RiskControl,
+}
+
+fn classify_relogin_failure(error: &AppError) -> ReloginFailure {
+    let text = match error {
+        AppError::HttpStatus { body, .. } => body.clone(),
+        AppError::Message(msg) => msg.clone(),
+        _ => String::new(),
+    };
+    let lower = text.to_lowercase();
+    // 验证挑战优先于一切状态码判决：403/401 都可能只是验证前置。
+    if text.contains("安全验证")
+        || text.contains("人机验证")
+        || text.contains("风控")
+        || lower.contains("captcha")
+        || lower.contains("turnstile")
+        || lower.contains("verification required")
+    {
+        return ReloginFailure::RiskControl;
+    }
+    // 确定性凭据拒绝。new-api 各分支形态不一：HTTP 401/403 报文、
+    // 或 HTTP 200 + {"success":false,"message":"用户名或密码错误"}（
+    // 经信封解包后只是 AppError::Message）——必须按消息内容识别，
+    // 否则错误密码永远走不到永久熔断。
+    if text.contains("密码")
+        || text.contains("用户名")
+        || text.contains("用户不存在")
+        || text.contains("禁用")
+        || text.contains("封禁")
+        || lower.contains("password")
+        || lower.contains("credential")
+        || lower.contains("banned")
+        || lower.contains("disabled")
+    {
+        return ReloginFailure::Definitive;
+    }
+    // 无报文细节的裸 401/403：登录端点上几乎总是凭据判决。
+    if is_auth_error(error) {
+        return ReloginFailure::Definitive;
+    }
+    ReloginFailure::Transient
+}
+
 /// Clear only the credential session that actually received 401/403. A newer
 /// same-user login is protected by the DAO's exact-session comparison.
 /// 带刷新凭据的会话：单次 401（新模型 15min JWT 到期是常态）不立即销毁——
@@ -4003,6 +4056,18 @@ mod tests {
     async fn relogin_fixture(
         password_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> (String, tokio::task::JoinHandle<()>, Arc<AtomicUsize>) {
+        relogin_fixture_rejecting(password_ok, "status401").await
+    }
+
+    /// `reject_mode` 决定密码不符时登录端点的拒绝形态：
+    /// - `status401`：HTTP 401 + success:false（fixture 原始形态）
+    /// - `envelope200`：HTTP 200 + {"success":false,"message":"用户名或密码错误"}，
+    ///   new-api 部分分支的真实错误密码响应——经信封解包后不含状态码
+    /// - `verify403`：HTTP 403 + 需要安全验证（风控/人机验证挑战前置）
+    async fn relogin_fixture_rejecting(
+        password_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        reject_mode: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>, Arc<AtomicUsize>) {
         use axum::{
             routing::{get, post},
             Json, Router,
@@ -4027,17 +4092,28 @@ mod tests {
                     let good = body.get("password").and_then(Value::as_str) == Some("vault-password")
                         && pw.load(Ordering::SeqCst);
                     if good {
-                        (
+                        return (
                             axum::http::StatusCode::OK,
                             [("set-cookie", "session=rebuilt-chain; Path=/; HttpOnly")],
                             Json(json!({"success":true,"data":{"access_token":"rebuilt-jwt"}})),
-                        )
-                    } else {
-                        (
+                        );
+                    }
+                    match reject_mode {
+                        "envelope200" => (
+                            axum::http::StatusCode::OK,
+                            [("set-cookie", "session=none; Path=/")],
+                            Json(json!({"success":false,"message":"用户名或密码错误，请重新输入"})),
+                        ),
+                        "verify403" => (
+                            axum::http::StatusCode::FORBIDDEN,
+                            [("set-cookie", "session=none; Path=/")],
+                            Json(json!({"success":false,"message":"需要安全验证"})),
+                        ),
+                        _ => (
                             axum::http::StatusCode::UNAUTHORIZED,
                             [("set-cookie", "session=none; Path=/")],
                             Json(json!({"success":false,"message":"wrong password"})),
-                        )
+                        ),
                     }
                 }
             }))
@@ -4118,6 +4194,59 @@ mod tests {
         let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
         assert_eq!(err.to_string(), "relay.saved_login_expired");
         assert_eq!(login_calls.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    /// 风控/人机验证挑战（HTTP 403 需要安全验证）不是凭据死亡判决：
+    /// 只能短时冷却，绝不永久熔断——否则一次验证前置就永久废掉"记住密码"。
+    /// 真实案例：2026-12-29 shenlanqaq 对 system_token 返回 403 需要安全验证。
+    #[tokio::test]
+    async fn risk_control_challenge_never_permanently_fuses() {
+        let pw = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base, server, login_calls) = relogin_fixture_rejecting(pw, "verify403").await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let account = vault_entry_with_password(&base);
+        RelayService::save_remembered(&state, &account, Some("vault-password")).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
+        assert_eq!(err.to_string(), "relay.saved_login_expired");
+        assert_eq!(login_calls.load(Ordering::SeqCst), 1);
+        let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        // 短时冷却（≤30 分钟余量），而非 100 年永久熔断
+        assert!(
+            saved.relogin_blocked_until > now && saved.relogin_blocked_until < now + 86400,
+            "风控挑战必须是短时冷却，实际 blocked_until={}",
+            saved.relogin_blocked_until
+        );
+        server.abort();
+    }
+
+    /// new-api 部分分支的错误密码响应是 HTTP 200 + {"success":false}——
+    /// 信封解包后没有状态码，但消息即凭据判决：必须永久熔断，
+    /// 否则每 10 分钟一次的自动重试会持续锤击登录端点触发风控。
+    #[tokio::test]
+    async fn envelope_wrong_password_permanently_fuses() {
+        let pw = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base, server, login_calls) = relogin_fixture_rejecting(pw, "envelope200").await;
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let account = vault_entry_with_password(&base);
+        RelayService::save_remembered(&state, &account, Some("vault-password")).unwrap();
+        let id = RelayService::saved_logins(&state).unwrap()[0].id.clone();
+        let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
+        assert_eq!(err.to_string(), "relay.saved_login_expired");
+        assert_eq!(login_calls.load(Ordering::SeqCst), 1);
+        // 熔断后第二次不再打登录端点
+        let err = RelayService::restore_saved(&state, &id).await.unwrap_err();
+        assert_eq!(err.to_string(), "relay.saved_login_expired");
+        assert_eq!(login_calls.load(Ordering::SeqCst), 1);
+        let saved = state.relay_vault.lock().unwrap().get(&id).unwrap().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        assert!(
+            saved.relogin_blocked_until > now + 365 * 86_400,
+            "错误密码必须永久熔断，实际 blocked_until={}",
+            saved.relogin_blocked_until
+        );
         server.abort();
     }
 

@@ -1299,3 +1299,19 @@ magpie 式：客户端把路由分组当模型直接选，无需理解内部队�
 - 根因2：mirror-gitee 上传步骤再次卡死（~50min 传 0 个真实资产，US→gitee 带宽问题，v3.25.1 同款）。取消 job 按文档流程本机手动镜像：下载 GH 19 资产 → gitee attach 18 个（macOS.tar.gz/zip 首传撞 1GB 附件配额 → 删除旧 v3.25.0/v3.25.1 release 腾配额后成功）→ 重写 latest.json URL → PUT 到 update-feed 分支。
 - 终态：github+gitee releases/latest→v3.26.0；feed=3.26.0；gitee 只剩 v3.26.0(20 assets)；两端正文含下载对照+系统要求+macOS 未签名说明。GitHub 端旧 release 由 CI 自清理。
 - 教训复用：mirror 上传卡住 = 固定走本机手动镜像，别干等。
+
+## 2026-12-28 续19 — v3.26.0 重发布（含外部凭据+静默修复）+ feed 修复
+- 重发流程：gh release delete v3.26.0 -y → git push relaydesk :refs/tags/v3.26.0 → gitee API DELETE release+tag → tag 重打到 9081dbc8 → push -f 触发 CI。
+- CI 教训新增：gh rerun-failed 在 run 仍 in_progress 时返回 403/404——等 run completed 再 rerun 即 201；ubuntu-22.04 bundling 阶段 `http status: 503` 属瞬态，rerun 成功；macos-26 universal 构建 ~75min 正常，别误判卡死；macos-latest 排队二次取消后用 macos-26 拿到 runner。
+- mirror-gitee 上传第三次卡死——教训升级：不再等 CI，直接本机手动镜像（下载 GH 资产→gitee attach→重写 latest.json URL→PUT update-feed）。
+- **新坑**：gitee contents API PUT 用 `-d "content=$B64"` 会把 base64 里的 `+` 解码成空格 → 落盘 blob 损坏（raw 读回二进制垃圾）。必须 `--data-urlencode "content=$B64"` 或 JSON body。已用正确 PUT 修复，update-feed HEAD=f4278c0f。
+- **验证 feed 别信 raw URL**：raw.gitee.com 走 CDN+signed redirect 有缓存延迟且本机 fake-IP(198.18.x.x) 代理间歇 SSL_ERROR_SYSCALL。权威验证 = `git fetch gitee update-feed && git show FETCH_HEAD:latest.json`（git 协议不受代理抖动影响）。
+- 终态核验：GitHub releases/latest→v3.26.0 (19 assets)；gitee→v3.26.0 (20 assets)；feed version 3.26.0 六平台 URL 全指 gitee；正文含 Win x64/ARM64 下载对照表。
+
+## 2026-12-29 续20 — 掉号根因查明 + 静默重建熔断分类修复
+- 掉号时间线（relaydesk.log 实锤）：12-28 17:33 起站点夜间故障（04:00 多起 502）→ 10 小时 session_refresh_pending；04:02 服务端会话链死亡判死；09:07:46 用户恢复时 vault 密码为空（12-27 功能上线后未重新输过密码，saved-login 恢复不回填密码）→ savedLoginExpired；09:08 手动登录（记住密码勾选）密码首次入库。
+- vault 取证（node 解密只输出元信息，不落明文）：has_password=true、blocked_until=0、token/cookie 都在。
+- 修复（熔断分类双向错误）：`classify_relogin_failure`——风控/人机验证挑战（安全验证/captcha/turnstile，今早 system_token 实测 403 需要安全验证）= RiskControl 30 分钟冷却绝不永久熔断；success:false 信封报文含密码/用户名/禁用/封禁（HTTP 200 无状态码形态）= Definitive 永久熔断；裸 401/403 仍 Definitive；其余 Transient 10 分钟。原逻辑 is_auth_error(401|403) 会把风控挑战永久熔断废掉"记住密码"。
+- 测试：fixture 泛化 reject_mode（status401/envelope200/verify403）；新增 risk_control_challenge_never_permanently_fuses + envelope_wrong_password_permanently_fuses；relay::service 62/62 全绿。
+- 已知遗留 UX 缺口（未修）：legacy vault 条目无密码时，saved-login 一键恢复永远不回填密码——只有被迫手动登录才入库。可考虑恢复成功后一次性提示补录。
+- Codex 跨会话派单报告结论：非 RelayDesk 缺陷。证据：(1) "Historical tool data (inert record" 全库 grep 零命中；(2) 用户 codex config.toml base_url 直连 https://www.shenlanqaq.com/v1——RelayDesk 只在应用凭证时写一次配置，不在 HTTP 数据路径，无"入口/出口报文"可言；(3) 客户端隔离测试已证出站无前缀 → 前缀由中转站（new-api 系）或其上游转换链引入（gpt-6.3-astra 非原生 Responses 模型必有转换）；(4) 即便走我们代理，三条转换链路（chat/anthropic/native passthrough+namespace flatten）都逐字传递 output，不存在捏造前缀的分支；孤儿 function_call_output 在 chat 转换里只会变成 tool_call_id:"" 的 tool 消息。
